@@ -42,11 +42,14 @@ Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 
 ## Orchestrator
 
-**Orchestrator** (the session that plans and delegates): work here runs through the `orchestrator` skill; read it before changing code. Every source change goes through a subagent profile, and every task carries a gate.
+**Orchestrator** (the session that plans and delegates): work here runs through the `orchestrator` skill; read it before changing code, then read [docs/agents/orchestration.md](docs/agents/orchestration.md). Where the two disagree, orchestration.md wins (owner rule, 2026-12-02). In short:
 
-**Generated art is the orchestrator's own work.** Art the orchestrator makes from its own ability (for example, drawing a new character or map that no code can derive from the SWF) is done by the orchestrator, not a worker. Art that code or another model can produce goes to a worker like any other task: `tools/convert/record_screen.py` passes (`actors`, `sets`, `modes`, `shots`) and SWF conversions. The orchestrator owns those passes' flags in its briefs (`actors` keeps `--looks all`).
+- **The orchestrator does all review.** A different model from the author reviews every change. The orchestrator reads the full merged diff of every worker slice before marking it `done`. Do not dispatch `ds-reviewer`; a worker never reviews another worker's code.
+- **The orchestrator does all UI work.** UI code, screen layout, art (generated or scripted passes), pixel checks and `ui-art` tickets are the orchestrator's own hands-on work, not a worker's. The owner still confirms UI.
+- **Workers implement the orchestrator's design.** Non-UI code still goes to `ds-implementer`, through a complete brief in the format in orchestration.md. When a worker builds the wrong thing from a brief, that is the orchestrator's failure (kind `brief`).
+- Every task carries a gate. The orchestrator runs it before merging, and fills in `verified` before `done`.
 
-**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the paragraph above. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. The sections below are reference for you too.
+**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Do not change UI or art files (`scripts/ui/`, `scripts/art/`, `scenes/`, `tools/playground/`, `tests/goldens/`, the art pack) unless your brief names them; if the brief seems to need one, stop and say so under blockers. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. The sections below are reference for you too.
 
 There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root. Godot is `/Applications/Godot.app/Contents/MacOS/Godot` (4.5.stable). Timed 2026-11-18.
 
@@ -82,11 +85,11 @@ There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root
 
 ## Risky areas
 
-These get a `ds-reviewer` pass after merge:
+The orchestrator reviews every slice; on these it also runs the reviewer edge-case list in [docs/agents/orchestration.md](docs/agents/orchestration.md) line by line:
 
 - `scripts/simulation/` (shared damage, scoring, movement, and modes)
 - `scripts/save_store.gd` (persisted settings and unlocks)
-- `scripts/ui/` (owner confirms UI; automated checks do not close those tickets)
+- `scripts/ui/` (orchestrator-only; owner confirms UI; automated checks do not close those tickets)
 - `tests/goldens/` and `tools/compare/` (accepted visual floors)
 - `tools/reference_player/` (original-behavior probes)
 
