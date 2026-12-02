@@ -90,5 +90,9 @@ but it does not replace steps 1–5.
 - Three attempts per slice, counting continues. At the ceiling, mark it `blocked` and re-plan,
   or take the slice yourself if it is UI.
 - Record `brief` failures honestly; they measure the orchestrator, not the worker.
-- Gating from the tunnel shell: worktrees under `~/.devspace/worktrees` are not readable, so
-  gate on the branch ref or a worktree under `.scratch/`, with `HOME=$PWD/.scratch/godot-home`.
+- From the tunnel shell (checked 2026-12-02): git, `gh` and push work, and worker worktrees
+  under `~/.devspace/worktrees` are readable, so gate there directly. Godot's user-data folder
+  is still write-protected, so every Godot run needs `HOME=$PWD/.scratch/godot-home`. Without
+  it, Godot aborts with exit 134. `tools/compare.sh` needs
+  `PATH=$PWD/.scratch/venv312/bin:$PATH`, because the system `python3` has no numpy.
+  `~/.devspace/skills` is read-only: the owner edits the skill.
