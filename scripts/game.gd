@@ -332,6 +332,13 @@ func stop_ai(seat: int) -> void:
 	scheduler.set_controller(roster[seat], func() -> Dictionary: return {"direction": Vector2.ZERO, "bomb_events": []})
 
 
+## The playground only: undo `stop_ai`, giving seat N back the AI controller `_ready` set.
+func resume_ai(seat: int) -> void:
+	var roster: Array = state.get("actors", {}).keys()
+	if seat <= 0 or seat >= roster.size(): return
+	scheduler.set_controller(roster[seat], _ai_command.bind(roster[seat]))
+
+
 ## The comparison loop only (`pickup KIND`, where the case uses the reference player's `pickup`
 ## fixture: the original's pickup class made on the player's cell, `AbstractItem.init`): the
 ## pickup lies on the player's cell, and the round's next step collects it.

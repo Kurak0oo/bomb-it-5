@@ -1,74 +1,102 @@
 extends Node
-## Playground inspector: a checkbox and a read-only panel that show the stage node under a
-## click and, while a round runs, the cell there with its board kind, pickup, bombs, fire and
-## actors. The playground's overlay is 700×510 in stage units, so an overlay-local point is a
-## stage point.
+## Playground inspector: with the playground's Inspect click tool, a click on the stage shows
+## the stage node there (name, SWF path, position, scale, rotation, alpha, metas) and, while a
+## round runs, the cell under the click with its board kind, pickup, bombs, fire and actors.
+## The playground's overlay is 700×510 in stage units, so an overlay-local point is a stage point.
 ##
-## `pick` returns the topmost visible node carrying `swf_path` whose drawn rect contains the
-## point (the later-drawn node wins). Art nodes (`swf_art`) are skipped; a plain Node2D is
-## measured by the art it owns, since a layout node's pixels live in its child sprite.
+## `pick` returns the smallest visible node carrying `swf_path` whose drawn rect contains the
+## point (ties go to the later-drawn node), so a click on the board finds the item or actor and
+## not the backdrop behind it. Art nodes (`swf_art`) are skipped; a plain Node2D is measured by
+## the art it owns (tools/playground/node_rects.gd).
 
 const BoardGeometry := preload("res://tools/playground/board_geometry.gd")
-const PANEL_LINES := 12
-const LINE_HEIGHT := 18
+const NodeRects := preload("res://tools/playground/node_rects.gd")
+const CLICK_INSPECT := 1
+const KEY := "[color=#9aa3b2]%s[/color]"
 
 var playground: Node
+## Turns the Inspect click tool on (the playground's own tool picker does the same).
 var check: CheckBox
-var output: TextEdit
+var output: RichTextLabel
+var copy_button: Button
 var marker: Node2D
 
 var _picked: Dictionary = {}
 var _rect := Rect2()
+var _syncing := false
 
 
 func setup(playground_node: Node) -> void:
 	name = "Inspector"
 	playground = playground_node
-	var box: VBoxContainer = playground.plugin_box
+	var box: VBoxContainer = playground.add_section("Inspector", true) if playground.has_method("add_section") \
+		else playground.plugin_box
+	var row := HBoxContainer.new()
+	box.add_child(row)
 	check = CheckBox.new()
-	check.text = "Inspect (click the stage)"
+	check.text = "Inspect clicks"
+	check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	check.toggled.connect(_on_toggled)
-	box.add_child(check)
-	output = TextEdit.new()
-	output.editable = false
-	output.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	output.custom_minimum_size = Vector2(0, PANEL_LINES * LINE_HEIGHT)
-	output.text = ""
+	row.add_child(check)
+	copy_button = Button.new()
+	copy_button.text = "Copy path"
+	copy_button.disabled = true
+	copy_button.pressed.connect(func() -> void:
+		if not _picked.is_empty():
+			DisplayServer.clipboard_set(String(_picked.path)))
+	row.add_child(copy_button)
+	output = RichTextLabel.new()
+	output.bbcode_enabled = true
+	output.fit_content = true
+	output.selection_enabled = true
+	output.scroll_active = false
+	output.custom_minimum_size = Vector2(0, 40)
+	output.text = "[color=#9aa3b2]Pick the Inspect tool, then click the stage.[/color]"
 	box.add_child(output)
 	marker = Node2D.new()
 	marker.name = "InspectorMarker"
 	marker.draw.connect(_draw_marker)
 	playground.overlay.add_child(marker)
-	playground.overlay.gui_input.connect(_on_overlay_input)
 	playground.case_loaded.connect(_on_case_loaded)
+	if playground.has_signal("stage_clicked"):
+		playground.stage_clicked.connect(_on_stage_clicked)
+		playground.click_tool_changed.connect(_on_tool_changed)
+	else:
+		playground.overlay.gui_input.connect(_on_overlay_input)
 	_set_enabled(false)
 
 
-## The topmost visible node under `stage_point` that carries `swf_path`, or {}.
+## The smallest visible node under `stage_point` that carries `swf_path`, or {}.
 func pick(stage_point: Vector2) -> Dictionary:
 	var candidates: Array[CanvasItem] = []
-	_collect(playground.viewport, candidates)
+	NodeRects.collect(playground.viewport, candidates)
 	var picked := {}
+	var best_area := INF
 	for index in range(candidates.size() - 1, -1, -1):
 		var item := candidates[index]
-		var rect := _rect_of(item)
-		if rect.has_area() and rect.has_point(stage_point):
+		var rect := NodeRects.rect_of(item)
+		if not rect.has_area() or not rect.has_point(stage_point):
+			continue
+		var area := rect.get_area()
+		if area < best_area:
+			best_area = area
 			picked = {"path": String(item.get_meta("swf_path")), "node": item,
 				"metas": _metas_of(item), "matrix": _matrix_of(item)}
 			_rect = rect
-			break
 	if picked.is_empty():
 		_rect = Rect2()
 	_picked = picked
+	copy_button.disabled = picked.is_empty()
 	output.text = _describe(picked, stage_point)
 	marker.queue_redraw()
 	return picked
 
 
 func _set_enabled(on: bool) -> void:
-	playground.overlay.mouse_filter = Control.MOUSE_FILTER_STOP if on else Control.MOUSE_FILTER_IGNORE
 	marker.visible = on
 	marker.queue_redraw()
+	if not playground.has_method("set_click_tool"):
+		playground.overlay.mouse_filter = Control.MOUSE_FILTER_STOP if on else Control.MOUSE_FILTER_IGNORE
 
 
 func _on_toggled(on: bool) -> void:
@@ -76,11 +104,30 @@ func _on_toggled(on: bool) -> void:
 	if not on:
 		_rect = Rect2()
 		marker.queue_redraw()
+	if _syncing or not playground.has_method("set_click_tool"):
+		return
+	if on:
+		playground.set_click_tool(CLICK_INSPECT)
+	elif int(playground.click_tool) == CLICK_INSPECT:
+		playground.set_click_tool(0)
+
+
+func _on_tool_changed(tool: int) -> void:
+	_syncing = true
+	check.button_pressed = tool == CLICK_INSPECT
+	_syncing = false
+	_set_enabled(tool == CLICK_INSPECT)
+
+
+func _on_stage_clicked(tool: int, point: Vector2) -> void:
+	if tool == CLICK_INSPECT:
+		pick(point)
 
 
 func _on_case_loaded(_case: String, _capture: String) -> void:
 	_picked = {}
 	_rect = Rect2()
+	copy_button.disabled = true
 	output.text = ""
 	marker.queue_redraw()
 
@@ -94,82 +141,11 @@ func _on_overlay_input(event: InputEvent) -> void:
 			pick(mouse.position)
 
 
-func _collect(parent: Node, out: Array[CanvasItem]) -> void:
-	for child in parent.get_children():
-		if child is CanvasItem:
-			var item := child as CanvasItem
-			if item.has_meta("swf_path") and not item.has_meta("swf_art") and item.is_visible_in_tree():
-				out.append(item)
-		_collect(child, out)
-
-
-func _rect_of(item: CanvasItem) -> Rect2:
-	if item is Sprite2D:
-		var sprite := item as Sprite2D
-		if sprite.texture == null:
-			return Rect2()
-		return sprite.get_global_transform() * sprite.get_rect()
-	if item is AnimatedSprite2D:
-		var animated := item as AnimatedSprite2D
-		if animated.sprite_frames == null or animated.sprite_frames.get_frame_count(animated.animation) <= 0:
-			return Rect2()
-		var texture := animated.sprite_frames.get_frame_texture(animated.animation, animated.frame)
-		if texture == null:
-			return Rect2()
-		var local := Rect2(Vector2.ZERO, texture.get_size())
-		if animated.centered:
-			local.position -= texture.get_size() * 0.5
-		local.position += animated.offset
-		return animated.get_global_transform() * local
-	if item is Control:
-		return (item as Control).get_global_rect()
-	return _owned_art_rect(item)
-
-
-## The union of the art drawn by `item` itself (its descendants until a node that belongs to
-## a child layout node, which is measured on its own).
-func _owned_art_rect(item: CanvasItem) -> Rect2:
-	var rect := Rect2()
-	var found := false
-	for child in item.get_children():
-		if not child is CanvasItem:
-			continue
-		var art := child as CanvasItem
-		if art.has_meta("swf_path"):
-			continue
-		var child_rect := _subtree_art_rect(art)
-		if not child_rect.has_area():
-			continue
-		rect = child_rect if not found else rect.merge(child_rect)
-		found = true
-	return rect
-
-
-func _subtree_art_rect(item: CanvasItem) -> Rect2:
-	if item.has_meta("swf_art"):
-		if item is Sprite2D or item is AnimatedSprite2D or item is Control:
-			return _rect_of(item)
-	var rect := Rect2()
-	var found := false
-	for child in item.get_children():
-		if not child is CanvasItem:
-			continue
-		var art := child as CanvasItem
-		if art.has_meta("swf_path"):
-			continue
-		var child_rect := _subtree_art_rect(art)
-		if not child_rect.has_area():
-			continue
-		rect = child_rect if not found else rect.merge(child_rect)
-		found = true
-	return rect
-
-
 func _metas_of(item: CanvasItem) -> Dictionary:
 	var metas := {}
 	for key in item.get_meta_list():
 		var meta := String(key)
-		if meta.begins_with("swf_") and meta != "swf_art":
+		if meta.begins_with("swf_") and meta != "swf_art" and meta != "swf_path":
 			metas[meta] = _jsonable(item.get_meta(key))
 	return metas
 
@@ -180,12 +156,26 @@ func _matrix_of(item: CanvasItem) -> Array:
 
 
 func _describe(picked: Dictionary, point: Vector2) -> String:
-	if picked.is_empty():
-		return "Nothing under (%.1f, %.1f)." % [point.x, point.y]
 	var lines: Array[String] = []
-	lines.append("path: " + String(picked.path))
-	lines.append("matrix: " + JSON.stringify(picked.matrix))
-	lines.append("metas: " + JSON.stringify(picked.metas))
+	if picked.is_empty():
+		lines.append("Nothing under (%.1f, %.1f)." % [point.x, point.y])
+	else:
+		var node: CanvasItem = picked.node
+		var path := String(picked.path)
+		lines.append("[b]%s[/b]  [color=#9aa3b2]%s[/color]" % [_escape(String(node.name)), node.get_class()])
+		lines.append(_row("path", _short_path(path)))
+		var parts := NodeRects.decompose(picked.matrix)
+		lines.append(_row("pos", "%s, %s" % [_num(parts.x), _num(parts.y)]))
+		lines.append(_row("scale", "%s × %s" % [_num(parts.sx, 3), _num(parts.sy, 3)]))
+		if not is_zero_approx(float(parts.rotation)):
+			lines.append(_row("rot", "%s°" % _num(parts.rotation, 1)))
+		var alpha := node.modulate.a * node.self_modulate.a
+		if not is_equal_approx(alpha, 1.0):
+			lines.append(_row("alpha", _num(alpha, 2)))
+		lines.append(_row("rect", "%s, %s  %s × %s" % [_num(_rect.position.x), _num(_rect.position.y),
+			_num(_rect.size.x), _num(_rect.size.y)]))
+		for key in picked.metas:
+			lines.append(_row(String(key).trim_prefix("swf_"), _escape(_short(picked.metas[key]))))
 	var running = playground.game()
 	if running != null:
 		var board := BoardGeometry.board_layout()
@@ -193,23 +183,63 @@ func _describe(picked: Dictionary, point: Vector2) -> String:
 		var cell := BoardGeometry.stage_to_cell(board, point)
 		var board_cell: Dictionary = snapshot.get("board", {})
 		var pickups: Dictionary = snapshot.get("pickups", {})
-		lines.append("cell: (%d, %d) board: %s" % [cell.x, cell.y,
-			str(board_cell.get(cell, &"floor"))])
-		lines.append("pickup: " + (str(pickups[cell]) if pickups.has(cell) else "none"))
-		var bombs := []
+		lines.append("")
+		lines.append("[b]cell %d, %d[/b]  [color=#9aa3b2]%s[/color]" % [cell.x, cell.y, str(board_cell.get(cell, &"floor"))])
+		if pickups.has(cell):
+			lines.append(_row("pickup", str(pickups[cell])))
 		for bomb in snapshot.get("bombs", []):
 			if bomb is Dictionary and _cell_of(bomb.get("cell", Vector2i(-1, -1))) == cell:
-				bombs.append(_jsonable(bomb))
-		lines.append("bombs: " + JSON.stringify(bombs))
-		var on_fire := Array(snapshot.get("fire", [])).any(func(value): return _cell_of(value) == cell)
-		lines.append("fire: " + ("yes" if on_fire else "no"))
-		var actors := {}
+				lines.append(_row("bomb", _escape(_short(_jsonable(bomb)))))
+		if Array(snapshot.get("fire", [])).any(func(value): return _cell_of(value) == cell):
+			lines.append(_row("fire", "yes"))
 		for id in snapshot.get("actors", {}):
 			var actor = snapshot.actors[id]
 			if actor is Dictionary and _cell_of(actor.get("cell", Vector2i(-1, -1))) == cell:
-				actors[str(id)] = _jsonable(actor)
-		lines.append("actors: " + JSON.stringify(actors))
+				var where: Vector2 = actor.get("position", Vector2.ZERO) if actor.get("position") is Vector2 else Vector2.ZERO
+				lines.append(_row(str(id), "at %s, %s  lives %s" % [_num(where.x, 2), _num(where.y, 2),
+					str(actor.get("lives", "-"))]))
 	return "\n".join(lines)
+
+
+func _row(key: String, value: String) -> String:
+	return (KEY % key) + "  " + value
+
+
+## The last three path segments (the full path is on Copy path).
+func _short_path(path: String) -> String:
+	var parts := path.split("/", false)
+	if parts.size() <= 3:
+		return _escape(path)
+	return "…/" + _escape("/".join(parts.slice(parts.size() - 3)))
+
+
+func _short(value) -> String:
+	var text := JSON.stringify(_round_all(value))
+	return text if text.length() <= 80 else text.substr(0, 79) + "…"
+
+
+func _round_all(value):
+	if value is float:
+		return snappedf(value, 0.01)
+	if value is Array:
+		return value.map(func(item): return _round_all(item))
+	if value is Dictionary:
+		var result := {}
+		for key in value:
+			result[key] = _round_all(value[key])
+		return result
+	return value
+
+
+func _num(value, digits := 1) -> String:
+	var number := snappedf(float(value), pow(10.0, -digits))
+	if is_equal_approx(number, roundf(number)):
+		return str(int(roundf(number)))
+	return String.num(number, digits)
+
+
+func _escape(text: String) -> String:
+	return text.replace("[", "[lb]")
 
 
 func _cell_of(value) -> Vector2i:

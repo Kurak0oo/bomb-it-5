@@ -1,26 +1,43 @@
 extends Control
 ## Dev-only compare playground: loads a tools/compare/cases case through the same CaseRunner the
 ## comparison uses, then lets a person pause, step and play the real game frame by frame. The
-## stage is the comparison's 700×510 SubViewport shown 1:1; a compare capture is the pause point.
+## stage is the comparison's 700×510 SubViewport, drawn scaled to fit (or at 1× / 2×); a compare
+## capture is the pause point.
 ## (The viewport lives under a plain host node and its texture is painted by the container: a
 ## SubViewport parented directly by a SubViewportContainer does not register GUI roots for the
-## runner's `push_input`.)
+## runner's `push_input`. Mouse and key input over the stage are pushed into it here.)
 ## Development only: it is not part of any export and the export presets do not include it.
 ##
 ## Run it with `tools/playground.sh [--case NAME] [--capture NAME]`, or directly:
 ## `godot --path . res://tools/playground/playground.tscn -- --case NAME --capture NAME`.
-## `--capture` stops at that capture's drawn frame; without it the whole case replays. The side
-## panel lists every case, its captures, frame/tick, stepping, play/pause and speed. Keyboard
-## events go to the stage viewport, so the player can move the robot between steps (the shared
-## runner supplies the case's own mouse clicks).
+## `--capture` stops at that capture's drawn frame; without it the whole case replays.
+##
+## Layout: the side bar holds the case, capture and click tool (fixed) above the plugins'
+## collapsible sections (scrolling); under the stage, the timeline (captures as markers, the
+## playhead at the runner's frame) and the transport row.
+##
+## Going back (−1, −10, the timeline, ⏮ Capture) replays the case from the start up to the
+## latest capture at or before the target, then steps forward: the replay is deterministic, so
+## the frame is the same one the comparison reaches, but changes made by hand since the load
+## (keys, spawn tools) are not replayed. The status line says so.
+##
+## Shortcuts (never the game's keys): K play/pause, L / Shift+L step 1 / 10, J / Shift+J back
+## 1 / 10, Home back to the capture. Other keys go to the game while the mouse is over the stage
+## (or after a click on it).
+##
+## Click tool: Game (clicks go to the game), Inspect, Move player, Place pickup. A tool other
+## than Game makes the overlay take the click and emits `stage_clicked(tool, stage_point)`.
 ##
 ## Plugins (tools/playground/<name>.gd, `extends Node`) are optional. Each is instanced when
 ## present and gets `setup(playground)`; it can read and drive the playground through:
 ##   app, game() (the running Game or null), viewport, overlay (700×510 stage units, above the
-##   stage), stage_view, side_panel, plugin_box (empty VBox at the bottom of the panel), runner,
-##   case_name, capture_name;
-##   signals case_loaded(case_name, capture_name) and stepped(frame);
-##   func step(n), func set_playing(on: bool).
+##   stage), stage_view, side_panel, plugin_box, add_section(title, open) (a collapsible group in
+##   plugin_box; returns its content VBox), runner, case_name, capture_name, case_data(),
+##   capture_frames, click_tool, note(text);
+##   signals case_loaded(case_name, capture_name), stepped(frame), stage_clicked(tool, point),
+##   click_tool_changed(tool);
+##   func step(n), func seek(frame), func set_playing(on: bool), func set_click_tool(tool),
+##   func load_case(case, capture, hooks).
 ## Plugins are loaded by path (see PLUGINS), so a checkout without their .godot cache still parses.
 
 const CaseRunnerScript := preload("res://tools/compare/case_runner.gd")
@@ -28,29 +45,52 @@ const GameScript := preload("res://scripts/game.gd")
 const SwfScreen := preload("res://scripts/ui/swf_screen.gd")
 const MAIN_SCENE := preload("res://scenes/main.tscn")
 
+const STAGE_SIZE := Vector2(700, 510)
 const CASES_DIR := "res://tools/compare/cases"
 const SAVE_PATH := "user://playground-save.json"
-const PLUGINS := ["res://tools/playground/inspector.gd", "res://tools/playground/overlays.gd",
-	"res://tools/playground/spawn_panel.gd", "res://tools/playground/reference_peek.gd"]
-const SPEEDS := [["0.25x", 0.25], ["0.5x", 0.5], ["1x", 1.0], ["2x", 2.0], ["4x", 4.0]]
+const PLUGINS := ["res://tools/playground/diff_panel.gd", "res://tools/playground/inspector.gd",
+	"res://tools/playground/overlays.gd", "res://tools/playground/spawn_panel.gd",
+	"res://tools/playground/reference_peek.gd"]
+const SPEEDS := [["Speed 0.25×", 0.25], ["Speed 0.5×", 0.5], ["Speed 1×", 1.0], ["Speed 2×", 2.0], ["Speed 4×", 4.0]]
+const ZOOMS := [["Zoom: fit", 0.0], ["Zoom 1×", 1.0], ["Zoom 2×", 2.0]]
+
+enum { CLICK_GAME, CLICK_INSPECT, CLICK_MOVE, CLICK_PLACE }
+const CLICK_TOOLS := ["Game input", "Inspect", "Move player here", "Place pickup here"]
+
+const ACCENT := Color(0.45, 0.68, 1.0)
+const PANEL := Color(0.14, 0.15, 0.18)
+const SECTION := Color(0.18, 0.19, 0.23)
+const MUTED := Color(0.62, 0.65, 0.7)
 
 signal case_loaded(case_name: String, capture_name: String)
 signal stepped(frame: int)
+signal stage_clicked(tool: int, point: Vector2)
+signal click_tool_changed(tool: int)
 
-@onready var side_panel: VBoxContainer = $Layout/SideBar/SideScroll/side_panel
-@onready var stage_view: SubViewportContainer = $Layout/Stage/stage_view
-@onready var viewport: SubViewport = $Layout/Stage/stage_view/ViewportHost/viewport
-@onready var stage_texture: TextureRect = $Layout/Stage/stage_view/stage_texture
-@onready var overlay: Control = $Layout/Stage/overlay
-@onready var plugin_box: VBoxContainer = $Layout/SideBar/SideScroll/side_panel/plugin_box
-@onready var case_option: OptionButton = $Layout/SideBar/SideScroll/side_panel/case_option
-@onready var capture_option: OptionButton = $Layout/SideBar/SideScroll/side_panel/capture_option
-@onready var load_button: Button = $Layout/SideBar/SideScroll/side_panel/load_button
-@onready var frame_label: Label = $Layout/SideBar/SideScroll/side_panel/frame_label
-@onready var step_one_button: Button = $Layout/SideBar/SideScroll/side_panel/actions/step_one
-@onready var step_ten_button: Button = $Layout/SideBar/SideScroll/side_panel/actions/step_ten
-@onready var play_button: Button = $Layout/SideBar/SideScroll/side_panel/actions/play
-@onready var speed_option: OptionButton = $Layout/SideBar/SideScroll/side_panel/speed_option
+@onready var side_panel: VBoxContainer = $Layout/SideBar/SideColumn/SideScroll/SideMargin/side_panel
+@onready var plugin_box: VBoxContainer = $Layout/SideBar/SideColumn/SideScroll/SideMargin/side_panel/plugin_box
+@onready var stage_area: Control = $Layout/StageColumn/Stage
+@onready var stage_frame: Control = $Layout/StageColumn/Stage/stage_frame
+@onready var stage_view: SubViewportContainer = $Layout/StageColumn/Stage/stage_frame/stage_view
+@onready var viewport: SubViewport = $Layout/StageColumn/Stage/stage_frame/stage_view/ViewportHost/viewport
+@onready var stage_texture: TextureRect = $Layout/StageColumn/Stage/stage_frame/stage_view/stage_texture
+@onready var overlay: Control = $Layout/StageColumn/Stage/stage_frame/overlay
+@onready var case_option: OptionButton = $Layout/SideBar/SideColumn/RunMargin/run_box/case_option
+@onready var capture_option: OptionButton = $Layout/SideBar/SideColumn/RunMargin/run_box/capture_row/capture_option
+@onready var load_button: Button = $Layout/SideBar/SideColumn/RunMargin/run_box/capture_row/load_button
+@onready var click_option: OptionButton = $Layout/SideBar/SideColumn/RunMargin/run_box/click_row/click_option
+@onready var status_label: Label = $Layout/SideBar/SideColumn/RunMargin/run_box/status_label
+@onready var title_label: Label = $Layout/SideBar/SideColumn/RunMargin/run_box/title
+@onready var timeline = $Layout/StageColumn/Transport/TransportMargin/TransportBox/timeline
+@onready var frame_label: Label = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/frame_label
+@onready var to_capture_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/to_capture
+@onready var back_ten_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/back_ten
+@onready var back_one_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/back_one
+@onready var step_one_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/step_one
+@onready var step_ten_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/step_ten
+@onready var play_button: Button = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/play
+@onready var speed_option: OptionButton = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/speed_option
+@onready var zoom_option: OptionButton = $Layout/StageColumn/Transport/TransportMargin/TransportBox/actions/zoom_option
 
 ## The app instanced from the main scene in the stage viewport (the comparison does the same).
 var app: Node = null
@@ -59,6 +99,13 @@ var runner = null
 var case_name := ""
 var capture_name := ""
 var speed := 1.0
+## Stage scale: 0 fits the stage to its area, otherwise a fixed factor.
+var zoom := 0.0
+var click_tool := CLICK_GAME
+## The loaded case's capture frames by name (the runner frame each capture is taken at).
+var capture_frames: Dictionary = {}
+## Frames in the whole loaded case.
+var total_frames := 0
 
 var _cases: Array[Dictionary] = []
 var _loading := false
@@ -69,6 +116,7 @@ var _accum := 0.0
 var _label_clock := 0.0
 var _previous_frame_locked := false
 var _previous_capture_clock := false
+var _note := ""
 
 
 func _ready() -> void:
@@ -78,23 +126,38 @@ func _ready() -> void:
 	_previous_capture_clock = GameScript.capture_clock
 	SwfScreen.frame_locked = true
 	GameScript.capture_clock = true
+	theme = _build_theme()
+	title_label.add_theme_font_size_override("font_size", 16)
+	title_label.add_theme_color_override("font_color", ACCENT)
+	status_label.add_theme_color_override("font_color", MUTED)
+	frame_label.add_theme_color_override("font_color", MUTED)
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.gui_input.connect(_on_overlay_input)
 	# The shared CaseRunner pushes mouse/key events straight into the stage. A SubViewport
 	# parented directly by a SubViewportContainer does not register its GUI roots for
 	# `push_input` (Godot handles its input from the container instead), so the stage keeps the
-	# viewport under a plain Node and paints its texture 1:1 in this container.
+	# viewport under a plain Node and paints its texture in this container.
 	viewport.handle_input_locally = true
 	stage_texture.texture = viewport.get_texture()
+	stage_area.resized.connect(_layout_stage)
 
 	_scan_cases()
-	_build_speed()
+	_build_options()
 	case_option.item_selected.connect(_on_case_selected)
 	capture_option.item_selected.connect(_on_capture_selected)
-	load_button.pressed.connect(_on_load_pressed)
-	step_one_button.pressed.connect(_on_step_one)
-	step_ten_button.pressed.connect(_on_step_ten)
-	play_button.pressed.connect(_on_play_pressed)
-	speed_option.item_selected.connect(_on_speed_selected)
+	load_button.pressed.connect(func() -> void: load_case())
+	to_capture_button.pressed.connect(back_to_capture)
+	back_ten_button.pressed.connect(func() -> void: step_back(10))
+	back_one_button.pressed.connect(func() -> void: step_back(1))
+	step_one_button.pressed.connect(func() -> void: step(1))
+	step_ten_button.pressed.connect(func() -> void: step(10))
+	play_button.pressed.connect(func() -> void: set_playing(not _playing))
+	speed_option.item_selected.connect(func(index: int) -> void: speed = float(speed_option.get_item_metadata(index)))
+	zoom_option.item_selected.connect(func(index: int) -> void:
+		zoom = float(zoom_option.get_item_metadata(index))
+		_layout_stage())
+	click_option.item_selected.connect(func(index: int) -> void: set_click_tool(index))
+	timeline.seek_requested.connect(func(frame: int) -> void: seek(frame))
 	if not _cases.is_empty():
 		case_option.select(0)
 		case_name = String(_cases[0].name)
@@ -102,6 +165,7 @@ func _ready() -> void:
 		capture_name = ""
 	await _replace_app()
 	_setup_plugins()
+	_layout_stage.call_deferred()
 	_refresh_label()
 	_apply_args.call_deferred()
 
@@ -143,6 +207,62 @@ func step(n: int) -> void:
 	await _advance(n)
 
 
+## Go back N frames (a replay from the capture at or before the target; see the class notes).
+func step_back(n: int) -> void:
+	if runner == null:
+		return
+	await seek(int(runner.frame) - n)
+
+
+## Back to the frame of the capture the case was loaded to (or the first capture).
+func back_to_capture() -> void:
+	if runner == null:
+		return
+	var target := int(capture_frames.get(capture_name, -1))
+	if target < 0 and not capture_frames.is_empty():
+		target = int(capture_frames.values().min())
+	if target >= 0:
+		await seek(target)
+
+
+## Go to `target`: forward by stepping, back by replaying to the latest capture at or before it
+## and stepping from there. A target before the first capture stops at the first capture.
+func seek(target: int) -> void:
+	if runner == null or _loading or case_name.is_empty():
+		return
+	set_playing(false)
+	target = clampi(target, 0, maxi(total_frames, int(runner.frame)))
+	if target >= int(runner.frame):
+		await _advance(target - int(runner.frame))
+		return
+	var from := ""
+	var from_frame := -1
+	for name in capture_frames:
+		var at := int(capture_frames[name])
+		if at <= target and at > from_frame:
+			from = name
+			from_frame = at
+	if from.is_empty():
+		if capture_frames.is_empty():
+			note("this case has no capture to go back to")
+			return
+		for name in capture_frames:
+			if from.is_empty() or int(capture_frames[name]) < from_frame or from_frame < 0:
+				from = name
+				from_frame = int(capture_frames[name])
+		target = from_frame
+		note("frame %d is before the first capture: stopped at %s (frame %d)" % [target, from, from_frame])
+	var keep_capture := capture_name
+	await load_case(case_name, from)
+	# The capture the case was loaded to stays the one ⏮ Capture returns to.
+	capture_name = keep_capture if capture_frames.has(keep_capture) else from
+	_sync_options()
+	if target > int(runner.frame):
+		await _advance(target - int(runner.frame))
+	if _note.is_empty() or not _note.begins_with("frame"):
+		note("replayed from %s (frame %d); changes made by hand were not replayed" % [from, from_frame])
+
+
 func set_playing(on: bool) -> void:
 	_playing = on and runner != null and not _loading
 	if not _playing:
@@ -150,9 +270,31 @@ func set_playing(on: bool) -> void:
 	play_button.text = "Pause" if _playing else "Play"
 
 
+func set_click_tool(tool: int) -> void:
+	click_tool = clampi(tool, 0, CLICK_TOOLS.size() - 1)
+	if click_option.selected != click_tool:
+		click_option.select(click_tool)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE if click_tool == CLICK_GAME else Control.MOUSE_FILTER_STOP
+	overlay.mouse_default_cursor_shape = Control.CURSOR_ARROW if click_tool == CLICK_GAME else Control.CURSOR_CROSS
+	click_tool_changed.emit(click_tool)
+
+
+## One line under the case picker, for what the last action did (cleared on the next load).
+func note(text: String) -> void:
+	_note = text
+	status_label.text = text
+
+
+## The loaded case's data, or {}.
+func case_data() -> Dictionary:
+	var entry := _find_case(case_name)
+	return entry.get("data", {})
+
+
 ## Load a compare case and stop at `p_capture`'s drawn frame (an empty capture runs the whole
-## case). With neither argument, the current `case_name`/`capture_name` are used.
-func load_case(p_case = null, p_capture = null) -> void:
+## case). With neither argument, the current `case_name`/`capture_name` are used. `hooks` may
+## carry `on_capture` and `on_trace_tick` Callables for the runner (the diff panel's replay).
+func load_case(p_case = null, p_capture = null, hooks: Dictionary = {}) -> void:
 	if _loading:
 		return
 	var target := case_name if p_case == null else String(p_case)
@@ -170,17 +312,75 @@ func load_case(p_case = null, p_capture = null) -> void:
 	case_name = String(entry.name)
 	capture_name = cap if _has_capture(entry.data, cap) else ""
 	_sync_options()
+	_read_case_frames(entry.data)
+	note("loading %s%s…" % [case_name, (" to " + capture_name) if not capture_name.is_empty() else ""])
 	runner = CaseRunnerScript.new(get_tree(), viewport)
 	runner.stop_at_capture = capture_name
+	if hooks.has("on_capture"):
+		runner.on_capture = hooks.on_capture
+	if hooks.has("on_trace_tick"):
+		runner.on_trace_tick = hooks.on_trace_tick
 	_refresh_label()
+	var restore := _fast_replay(true)
 	await runner.run(entry.data)
+	_fast_replay(false, restore)
 	_loading = false
+	note("")
 	_refresh_label()
 	case_loaded.emit(case_name, capture_name)
 
 
+## The stage's rect in this window's coordinates.
+func stage_rect_global() -> Rect2:
+	return stage_frame.get_global_transform() * Rect2(Vector2.ZERO, STAGE_SIZE)
+
+
+## A window point in stage units.
+func to_stage(global_point: Vector2) -> Vector2:
+	return stage_frame.get_global_transform().affine_inverse() * global_point
+
+
+## A collapsible group in the side panel: a header button over a padded content box (returned).
+func add_section(title: String, open := true) -> VBoxContainer:
+	var panel := PanelContainer.new()
+	panel.name = "Section" + title.replace(" ", "")
+	var style := StyleBoxFlat.new()
+	style.bg_color = SECTION
+	style.set_corner_radius_all(6)
+	style.set_content_margin_all(0)
+	panel.add_theme_stylebox_override("panel", style)
+	plugin_box.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 0)
+	panel.add_child(column)
+	var header := Button.new()
+	header.flat = true
+	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	header.toggle_mode = true
+	header.button_pressed = open
+	header.add_theme_color_override("font_color", ACCENT)
+	header.add_theme_color_override("font_pressed_color", ACCENT)
+	header.add_theme_color_override("font_hover_pressed_color", ACCENT)
+	header.add_theme_font_size_override("font_size", 14)
+	column.add_child(header)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	margin.add_theme_constant_override("margin_top", 2)
+	column.add_child(margin)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 6)
+	margin.add_child(content)
+	var update := func(on: bool) -> void:
+		header.text = ("▾  " if on else "▸  ") + title
+		margin.visible = on
+	header.toggled.connect(update)
+	update.call(open)
+	return content
+
+
 func _advance(frames: int) -> void:
-	if runner == null or _stepping:
+	if runner == null or _stepping or frames <= 0:
 		return
 	_stepping = true
 	var active = runner
@@ -190,6 +390,20 @@ func _advance(frames: int) -> void:
 	if runner == active:
 		stepped.emit(active.frame)
 	_refresh_label()
+
+
+## While a case replays, draw as fast as the machine can: the round follows the stepped frames
+## (`Game.capture_clock`), not the window's clock, so the replay reaches the same state.
+func _fast_replay(on: bool, restore: Dictionary = {}) -> Dictionary:
+	if on:
+		var before := {"max_fps": Engine.max_fps, "vsync": DisplayServer.window_get_vsync_mode()}
+		Engine.max_fps = 0
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		return before
+	if not restore.is_empty():
+		Engine.max_fps = int(restore.max_fps)
+		DisplayServer.window_set_vsync_mode(int(restore.vsync))
+	return {}
 
 
 func _replace_app() -> void:
@@ -205,6 +419,67 @@ func _replace_app() -> void:
 		app.save_path = SAVE_PATH
 	viewport.add_child(app)
 	await get_tree().process_frame
+
+
+## Capture frames and trace spans from the case's own steps (the frames the runner counts).
+func _read_case_frames(case: Dictionary) -> void:
+	capture_frames = {}
+	var captures: Array = []
+	var traces: Array = []
+	var frame := 0
+	for action in case.get("actions", []):
+		if not action is Dictionary:
+			continue
+		var words := String(action.get("godot_command", action.get("command", ""))).split(" ", false)
+		if words.size() == 2 and words[0] == "step":
+			frame += int(words[1])
+		if action.has("capture"):
+			capture_frames[String(action.capture)] = frame
+			captures.append({"name": String(action.capture), "frame": frame})
+		if action.has("trace"):
+			traces.append({"name": String(action.trace), "start": frame, "ticks": int(action.ticks)})
+			frame += int(action.ticks)
+	total_frames = frame
+	timeline.set_case(total_frames, captures, traces)
+
+
+func _layout_stage() -> void:
+	if stage_area == null:
+		return
+	var area := stage_area.size
+	var scale_factor := zoom
+	if scale_factor <= 0.0:
+		scale_factor = maxf(minf((area.x - 24.0) / STAGE_SIZE.x, (area.y - 24.0) / STAGE_SIZE.y), 0.25)
+	stage_frame.scale = Vector2(scale_factor, scale_factor)
+	var drawn := STAGE_SIZE * scale_factor
+	stage_frame.position = Vector2(maxf((area.x - drawn.x) * 0.5, 0.0), maxf((area.y - drawn.y) * 0.5, 0.0))
+	var whole := is_equal_approx(scale_factor, roundf(scale_factor))
+	stage_texture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if whole else CanvasItem.TEXTURE_FILTER_LINEAR
+
+
+func _build_theme() -> Theme:
+	var built := Theme.new()
+	built.default_font_size = 13
+	var side := StyleBoxFlat.new()
+	side.bg_color = PANEL
+	built.set_stylebox("panel", "PanelContainer", side)
+	for type in ["Button", "OptionButton"]:
+		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+			var box := StyleBoxFlat.new()
+			box.bg_color = {"normal": Color(0.24, 0.26, 0.31), "hover": Color(0.3, 0.33, 0.39),
+				"pressed": Color(0.2, 0.32, 0.5), "disabled": Color(0.2, 0.21, 0.24),
+				"focus": Color(0, 0, 0, 0)}[state]
+			if state == "focus":
+				box.border_color = ACCENT
+				box.set_border_width_all(1)
+				box.draw_center = false
+			box.set_corner_radius_all(4)
+			box.content_margin_left = 10
+			box.content_margin_right = 10
+			box.content_margin_top = 5
+			box.content_margin_bottom = 5
+			built.set_stylebox(state, type, box)
+	return built
 
 
 func _scan_cases() -> void:
@@ -269,12 +544,19 @@ func _sync_options() -> void:
 	capture_option.select(selected)
 
 
-func _build_speed() -> void:
+func _build_options() -> void:
 	for entry in SPEEDS:
 		speed_option.add_item(String(entry[0]))
 		speed_option.set_item_metadata(speed_option.item_count - 1, float(entry[1]))
 	speed_option.select(2)
 	speed = 1.0
+	for entry in ZOOMS:
+		zoom_option.add_item(String(entry[0]))
+		zoom_option.set_item_metadata(zoom_option.item_count - 1, float(entry[1]))
+	zoom_option.select(0)
+	for label in CLICK_TOOLS:
+		click_option.add_item(label)
+	click_option.select(CLICK_GAME)
 
 
 func _setup_plugins() -> void:
@@ -305,13 +587,28 @@ func _apply_args() -> void:
 
 func _refresh_label() -> void:
 	var frame: int = int(runner.frame) if runner != null else 0
+	timeline.set_frame(frame)
 	var tick := "-"
 	var running = game()
 	if running != null:
 		var state = running.get("state")
 		if state is Dictionary and not state.is_empty():
 			tick = str(int(running.get_snapshot().get("tick", 0)))
-	frame_label.text = "frame %d  tick %s" % [int(frame), tick]
+	var where := ""
+	var nearest := ""
+	var nearest_frame := -1
+	for name in capture_frames:
+		var at := int(capture_frames[name])
+		if at <= frame and at > nearest_frame:
+			nearest = name
+			nearest_frame = at
+	if not nearest.is_empty():
+		where = "  ·  %s%s" % [nearest, "" if frame == nearest_frame else " +%d" % (frame - nearest_frame)]
+	var of_total := (" / %d" % total_frames) if total_frames > 0 else ""
+	frame_label.text = "frame %d%s  ·  tick %s%s" % [frame, of_total, tick, where]
+	var busy := _loading or runner == null
+	for button in [to_capture_button, back_ten_button, back_one_button, step_one_button, step_ten_button, play_button]:
+		button.disabled = busy
 
 
 func _on_case_selected(index: int) -> void:
@@ -326,35 +623,65 @@ func _on_capture_selected(index: int) -> void:
 	capture_name = "" if index <= 0 else capture_option.get_item_text(index)
 
 
-func _on_load_pressed() -> void:
-	load_case()
-
-
-func _on_step_one() -> void:
-	step(1)
-
-
-func _on_step_ten() -> void:
-	step(10)
-
-
-func _on_play_pressed() -> void:
-	set_playing(not _playing)
-
-
-func _on_speed_selected(index: int) -> void:
-	speed = float(speed_option.get_item_metadata(index))
-
-
-func _input(event: InputEvent) -> void:
+func _on_overlay_input(event: InputEvent) -> void:
+	if click_tool == CLICK_GAME:
+		return
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
 		if mouse.button_index == MOUSE_BUTTON_LEFT and mouse.pressed:
-			_stage_clicked = stage_view.get_global_rect().has_point(mouse.position)
+			stage_clicked.emit(click_tool, mouse.position)
+			overlay.accept_event()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and _shortcut(event as InputEventKey):
+		get_viewport().set_input_as_handled()
+		return
+	var over_stage := stage_rect_global().has_point(get_global_mouse_position())
+	if event is InputEventMouseButton:
+		var mouse := event as InputEventMouseButton
+		if mouse.pressed:
+			_stage_clicked = stage_rect_global().has_point(mouse.position)
+	if event is InputEventMouse and click_tool == CLICK_GAME and viewport != null and over_stage:
+		# Clicks and hovers over the stage go to the game, in stage units.
+		var forwarded := event.duplicate() as InputEventMouse
+		var point := to_stage((event as InputEventMouse).position)
+		forwarded.position = point
+		forwarded.global_position = point
+		viewport.push_input(forwarded)
+		return
 	if event is InputEventKey and viewport != null:
-		if _stage_clicked or stage_view.get_global_rect().has_point(get_global_mouse_position()):
+		if _stage_clicked or over_stage:
 			viewport.push_input(event)
 			get_viewport().set_input_as_handled()
+
+
+## J/K/L/Home drive the transport (none is a game key); true when the event was one.
+func _shortcut(key: InputEventKey) -> bool:
+	if key.echo and key.keycode != KEY_J and key.keycode != KEY_L:
+		return false
+	if key.ctrl_pressed or key.meta_pressed or key.alt_pressed:
+		return false
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		return false
+	match key.keycode:
+		KEY_K:
+			if key.pressed:
+				set_playing(not _playing)
+			return true
+		KEY_L:
+			if key.pressed:
+				step(10 if key.shift_pressed else 1)
+			return true
+		KEY_J:
+			if key.pressed:
+				step_back(10 if key.shift_pressed else 1)
+			return true
+		KEY_HOME:
+			if key.pressed:
+				back_to_capture()
+			return true
+	return false
 
 
 func _arg(args: PackedStringArray, flag: String) -> String:

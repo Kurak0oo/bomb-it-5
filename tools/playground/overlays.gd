@@ -28,7 +28,10 @@ func setup(playground_node: Node) -> void:
 	name = "Overlays"
 	playground = playground_node
 	_font = ThemeDB.fallback_font
-	var box: VBoxContainer = playground.plugin_box
+	var section: VBoxContainer = playground.add_section("Overlays", false) if playground.has_method("add_section") \
+		else playground.plugin_box
+	var box := HFlowContainer.new()
+	section.add_child(box)
 	grid_box = _add_check(box, "Grid")
 	hit_box = _add_check(box, "Hit areas")
 	fire_box = _add_check(box, "Fire")
@@ -43,7 +46,7 @@ func setup(playground_node: Node) -> void:
 	set_process(true)
 
 
-func _add_check(box: VBoxContainer, label: String) -> CheckBox:
+func _add_check(box: Container, label: String) -> CheckBox:
 	var check := CheckBox.new()
 	check.text = label
 	check.button_pressed = false

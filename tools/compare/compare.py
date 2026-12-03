@@ -9,6 +9,9 @@
     compare.py run CASE      record (when the SWF and player are present), then check
     compare.py all           check every case's nodes and traces
     compare.py accept CASE   after the owner accepts a screen: its scores become the floor
+    compare.py diff CASE --dumps DIR
+                             node diffs of Godot dumps already written to DIR (the dev
+                             playground's Diff panel), as JSON on stdout
 
 `check` compares state before pixels: every capture's node diff (and every tick of a
 `trace` action, tools/compare/tick_trace.py) runs first and the report names the first place
@@ -632,45 +635,100 @@ def check(name, godot, pixels=False):
               'golden_sha256': {capture: golden_io.sha256(golden_dir / f'{capture}.json')
                                 for capture in captures}}
     keyframes = case.get('pixel_captures')
+    diffs = diff_dumps(name, out)
+    for capture, entry in diffs['captures'].items():
+        masks = diffs['masks'][capture]
+        # State first: pixels only once the scene's nodes match, and only on the case's
+        # keyframes when it lists them. Without --pixels the per-change loop leaves them
+        # for acceptance.
+        if not entry['node']['passed']:
+            entry['pixel'] = {'passed': None, 'skipped': 'nodes differ: fix the state first'}
+        elif not score_pixels:
+            entry['pixel'] = {'passed': None, 'skipped': 'pixels run at acceptance: check --pixels'}
+        elif keyframes is not None and capture not in keyframes:
+            entry['pixel'] = {'passed': None, 'skipped': 'not one of the case\'s pixel_captures'}
+        else:
+            entry['pixel'] = pixel_entry(case, name, capture, case_path, meta, golden_dir, out, floor, masks)
+        report['captures'][capture] = entry
+        report['passed'] &= entry['node']['passed'] and entry['pixel']['passed'] is not False
+    report['traces'] = diffs['traces']
+    report['passed'] &= all(t['passed'] for t in diffs['traces'].values())
+    report['first_divergence'] = diffs['first_divergence']
+    (WORK / name / 'report.json').write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8')
+    print_report(report)
+    return report
+
+def diff_dumps(name, out, partial=False):
+    """Node diffs of the Godot dumps in `out` against the committed goldens, in case order:
+    what `check` reports before pixels, and what the dev playground's Diff panel shows.
+
+    Returns {'captures': {capture: entry}, 'masks': {capture: pixel masks}, 'traces':
+    {trace: summary}, 'first_divergence'}. With `partial`, a capture without a dump is left
+    out and a trace stops at its first tick without one (the playground diffs one capture,
+    or a replay that stopped early); `check` needs every dump."""
+    _case_path, case, _captures = load_case(name)
+    golden_dir = GOLDENS / name
+    result = {'captures': {}, 'masks': {}, 'traces': {}}
     order = []  # (label, tick, node diff) in case order, for the first divergence
     for action in case['actions']:
         if 'capture' in action:
             capture = action['capture']
+            dump = out / f'{capture}.nodes.json'
+            if partial and not dump.is_file():
+                continue
             golden = golden_io.load(golden_dir / f'{capture}.json')
-            actual = json.loads((out / f'{capture}.nodes.json').read_text(encoding='utf-8'))
+            actual = json.loads(dump.read_text(encoding='utf-8'))
             entry, masks = node_entry(case, name, capture, golden, actual)
-            # State first: pixels only once the scene's nodes match, and only on the case's
-            # keyframes when it lists them. Without --pixels the per-change loop leaves them
-            # for acceptance.
-            if not entry['node']['passed']:
-                entry['pixel'] = {'passed': None, 'skipped': 'nodes differ: fix the state first'}
-            elif not score_pixels:
-                entry['pixel'] = {'passed': None, 'skipped': 'pixels run at acceptance: check --pixels'}
-            elif keyframes is not None and capture not in keyframes:
-                entry['pixel'] = {'passed': None, 'skipped': 'not one of the case\'s pixel_captures'}
-            else:
-                entry['pixel'] = pixel_entry(case, name, capture, case_path, meta, golden_dir, out, floor, masks)
-            report['captures'][capture] = entry
-            report['passed'] &= entry['node']['passed'] and entry['pixel']['passed'] is not False
+            result['captures'][capture] = entry
+            result['masks'][capture] = masks
             order.append((capture, None, entry['node']))
         if 'trace' in action:
             trace_name = action['trace']
             scenes = traces.decode(golden_io.load(golden_dir / f'{trace_name}.trace.json'))
             ticks = []
             for tick, golden in enumerate(scenes):
-                actual = json.loads((out / f'{trace_name}.t{tick:04d}.nodes.json').read_text(encoding='utf-8'))
+                dump = out / f'{trace_name}.t{tick:04d}.nodes.json'
+                if partial and not dump.is_file():
+                    break
+                actual = json.loads(dump.read_text(encoding='utf-8'))
                 entry, _masks = node_entry(case, name, trace_name, golden, actual)
                 ticks.append((trace_name, tick, entry['node']))
+            if partial and not ticks:
+                continue
             failed = [t for t in ticks if not t[2]['passed']]
-            report['traces'][trace_name] = {'ticks': len(ticks), 'passed': not failed,
+            result['traces'][trace_name] = {'ticks': len(ticks), 'passed': not failed,
                                             'failed_ticks': [t[1] for t in failed],
                                             'first_divergence': traces.first_divergence(ticks)}
-            report['passed'] &= not failed
             order += ticks
-    report['first_divergence'] = traces.first_divergence(order)
-    (WORK / name / 'report.json').write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8')
-    print_report(report)
-    return report
+    result['first_divergence'] = traces.first_divergence(order)
+    return result
+
+
+def playground_diff(name, out):
+    """`diff_dumps` of whatever dumps `out` holds, for the dev playground's Diff panel: each
+    capture's node diff plus, for every missing or mismatched node, the golden's stage bounds
+    (`render_bounds`, else `stage_bounds`, else a small box at its matrix origin) so the panel
+    can outline where the original drew it."""
+    diffs = diff_dumps(name, out, partial=True)
+    captures = {}
+    for capture, entry in diffs['captures'].items():
+        golden = golden_io.load(GOLDENS / name / f'{capture}.json')
+        by_path = {n['path']: n for n in golden['nodes']}
+        node = entry['node']
+        wanted = node['missing'] + [m['path'] for m in node['mismatches']]
+        bounds = {}
+        for path in wanted:
+            ref = by_path.get(path, {})
+            box = ref.get('render_bounds') or ref.get('stage_bounds')
+            if not box and ref.get('stage_matrix'):
+                x, y = ref['stage_matrix'][4], ref['stage_matrix'][5]
+                box = [x - 4, y - 4, x + 4, y + 4]
+            if box:
+                bounds[path] = box
+        captures[capture] = dict(entry, bounds=bounds)
+    return {'case': name, 'captures': captures, 'traces': diffs['traces'],
+            'first_divergence': diffs['first_divergence']}
+
 
 def print_report(report):
     print(f'{"PASS" if report["passed"] else "FAIL"}: {report["case"]}')
@@ -753,7 +811,7 @@ def accept(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['record', 'check', 'run', 'all', 'accept'])
+    parser.add_argument('action', choices=['record', 'check', 'run', 'all', 'accept', 'diff'])
     parser.add_argument('case', nargs='?')
     parser.add_argument('--player', type=Path, default=default_player())
     parser.add_argument('--swf', type=Path, default=DEFAULT_SWF)
@@ -762,6 +820,8 @@ def main():
                         help='record only the local reference capture; leave tests/goldens untouched')
     parser.add_argument('--pixels', action='store_true',
                         help='also score SSIM/ΔE for captures whose nodes match (needed before accept)')
+    parser.add_argument('--dumps', type=Path,
+                        help='with diff: the directory of Godot node dumps to diff')
     args = parser.parse_args()
     if args.action != 'all' and not args.case:
         parser.error('this action needs a case')
@@ -772,6 +832,11 @@ def main():
         return 0
     if args.action == 'accept':
         accept(args.case)
+        return 0
+    if args.action == 'diff':
+        if args.dumps is None:
+            parser.error('diff needs --dumps DIR')
+        print(json.dumps(playground_diff(args.case, args.dumps)))
         return 0
     if args.action == 'run':
         if args.swf.is_file() and args.player.is_file():

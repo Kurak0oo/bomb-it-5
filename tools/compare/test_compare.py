@@ -7,6 +7,7 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -767,6 +768,46 @@ class StateFirstCheck(unittest.TestCase):
             report, _ = self.run_check(pixels=True)
         self.assertEqual([c.args[2] for c in pixel.call_args_list], ['end'])
         self.assertIn('pixel_captures', report['captures']['start']['pixel']['skipped'])
+
+
+class PlaygroundDiff(StateFirstCheck):
+    """`compare.py diff CASE --dumps DIR`: the same node diff as `check`, over whatever dumps
+    the dev playground wrote."""
+
+    def test_partial_dumps_diff_only_what_is_there(self):
+        for file in ('end.nodes.json', 'steps.t0002.nodes.json'):
+            (self.godot / file).unlink()
+        result = compare.diff_dumps('walk', self.godot, partial=True)
+        self.assertEqual(list(result['captures']), ['start'])
+        self.assertEqual(result['traces']['steps']['ticks'], 2)
+        self.assertIsNone(result['first_divergence'])
+
+    def test_partial_diff_names_the_first_divergence(self):
+        self.write_godot('steps.t0001.nodes.json', 9)
+        (self.godot / 'end.nodes.json').unlink()
+        result = compare.diff_dumps('walk', self.godot, partial=True)
+        self.assertEqual((result['first_divergence']['at'], result['first_divergence']['tick']), ('steps', 1))
+
+    def test_full_diff_still_needs_every_dump(self):
+        (self.godot / 'end.nodes.json').unlink()
+        with self.assertRaises(FileNotFoundError):
+            compare.diff_dumps('walk', self.godot)
+
+    def test_playground_diff_gives_golden_bounds_of_failing_nodes(self):
+        self.write_godot('start.nodes.json', 9)
+        result = compare.playground_diff('walk', self.godot)
+        start = result['captures']['start']
+        self.assertFalse(start['node']['passed'])
+        self.assertEqual(list(start['bounds']), ['/root1/p'])
+        self.assertEqual(result['first_divergence']['at'], 'start')
+
+    def test_main_diff_prints_json(self):
+        argv = ['compare.py', 'diff', 'walk', '--dumps', str(self.godot)]
+        with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(compare.main(), 0)
+        result = json.loads(printed.getvalue())
+        self.assertEqual(sorted(result['captures']), ['end', 'start'])
+        self.assertTrue(result['traces']['steps']['passed'])
 
 
 class PixelsOnRequest(unittest.TestCase):
