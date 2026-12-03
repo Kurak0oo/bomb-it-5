@@ -16,10 +16,20 @@ extends Control
 ## collapsible sections (scrolling); under the stage, the timeline (captures as markers, the
 ## playhead at the runner's frame) and the transport row.
 ##
-## Going back (−1, −10, the timeline, ⏮ Capture) replays the case from the start up to the
-## latest capture at or before the target, then steps forward: the replay is deterministic, so
-## the frame is the same one the comparison reaches, but changes made by hand since the load
-## (keys, spawn tools) are not replayed. The status line says so.
+## The case keeps running under the playground: the runner pauses at the loaded frame
+## (`CaseRunner.pause_frame`) and stepping on resumes it, so the case's own later keys and
+## fixtures still happen at their frames, as in the comparison. Past the case's last action,
+## steps are plain frames. Going back (−1, −10, the timeline, ⏮ Capture) replays the case from
+## the start and pauses at the target: the replay is deterministic, so any frame is the one the
+## comparison reaches (a trace tick T is frame start + T + 1).
+##
+## Changes made by hand since the load go into the journal with the runner frame they happened
+## at: keys and clicks sent to the game, and every plugin action recorded with
+## `record_action(kind, args)` (the plugin registers how to redo it with
+## `register_action(kind, callable)`). Going back and stepping forward again redo them at their
+## frames, so the replayed round is the one the person made. A new change drops the journal's
+## later entries (a new branch, as an undo history does). Loading a case clears the journal.
+## Input sent while playing is recorded at the frame it arrived, which can be one frame off.
 ##
 ## Shortcuts (never the game's keys): K play/pause, L / Shift+L step 1 / 10, J / Shift+J back
 ## 1 / 10, Home back to the capture. Other keys go to the game while the mouse is over the stage
@@ -33,7 +43,8 @@ extends Control
 ##   app, game() (the running Game or null), viewport, overlay (700×510 stage units, above the
 ##   stage), stage_view, side_panel, plugin_box, add_section(title, open) (a collapsible group in
 ##   plugin_box; returns its content VBox), runner, case_name, capture_name, case_data(),
-##   capture_frames, click_tool, note(text);
+##   capture_frames, trace_spans, journal, click_tool, note(text), record_action(kind, args),
+##   register_action(kind, callable);
 ##   signals case_loaded(case_name, capture_name), stepped(frame), stage_clicked(tool, point),
 ##   click_tool_changed(tool);
 ##   func step(n), func seek(frame), func set_playing(on: bool), func set_click_tool(tool),
@@ -106,6 +117,13 @@ var click_tool := CLICK_GAME
 var capture_frames: Dictionary = {}
 ## Frames in the whole loaded case.
 var total_frames := 0
+## The loaded case's traces: [{name, start, ticks}]; tick T's scene is at frame start + T + 1.
+var trace_spans: Array = []
+## Changes made by hand since the load: [{frame, kind, args}] in the order they were made.
+var journal: Array[Dictionary] = []
+
+var _handlers: Dictionary = {}
+var _replaying := false
 
 var _cases: Array[Dictionary] = []
 var _loading := false
@@ -225,8 +243,8 @@ func back_to_capture() -> void:
 		await seek(target)
 
 
-## Go to `target`: forward by stepping, back by replaying to the latest capture at or before it
-## and stepping from there. A target before the first capture stops at the first capture.
+## Go to `target`: forward by stepping, back by replaying the case from the start and pausing
+## there (the case's own keys and fixtures replay with it, and the journal is redone).
 func seek(target: int) -> void:
 	if runner == null or _loading or case_name.is_empty():
 		return
@@ -235,32 +253,25 @@ func seek(target: int) -> void:
 	if target >= int(runner.frame):
 		await _advance(target - int(runner.frame))
 		return
-	var from := ""
-	var from_frame := -1
-	for name in capture_frames:
-		var at := int(capture_frames[name])
-		if at <= target and at > from_frame:
-			from = name
-			from_frame = at
-	if from.is_empty():
-		if capture_frames.is_empty():
-			note("this case has no capture to go back to")
-			return
-		for name in capture_frames:
-			if from.is_empty() or int(capture_frames[name]) < from_frame or from_frame < 0:
-				from = name
-				from_frame = int(capture_frames[name])
-		target = from_frame
-		note("frame %d is before the first capture: stopped at %s (frame %d)" % [target, from, from_frame])
+	# Pause at the earliest journalled frame up to the target, so it can be redone there.
+	var start := target
+	for entry in journal:
+		start = mini(start, int(entry.frame))
 	var keep_capture := capture_name
-	await load_case(case_name, from)
+	await _load(case_name, keep_capture, {}, start)
+	if runner == null:
+		return
 	# The capture the case was loaded to stays the one ⏮ Capture returns to.
-	capture_name = keep_capture if capture_frames.has(keep_capture) else from
+	capture_name = keep_capture
 	_sync_options()
+	_stepping = true
+	_apply_journal_at(int(runner.frame))
+	_stepping = false
 	if target > int(runner.frame):
 		await _advance(target - int(runner.frame))
-	if _note.is_empty() or not _note.begins_with("frame"):
-		note("replayed from %s (frame %d); changes made by hand were not replayed" % [from, from_frame])
+	var redone := journal.filter(func(entry): return int(entry.frame) <= target).size()
+	note("replayed the case to frame %d%s" % [int(runner.frame),
+		"" if journal.is_empty() else ", redoing %d of %d changes made by hand" % [redone, journal.size()]])
 
 
 func set_playing(on: bool) -> void:
@@ -285,8 +296,25 @@ func note(text: String) -> void:
 	status_label.text = text
 
 
+## Journal a change made by hand at the current frame (see the class notes). Plugins call this
+## after doing the change; nothing is recorded while the journal itself is being redone.
+func record_action(kind: String, args: Array = []) -> void:
+	if _replaying or _loading or runner == null:
+		return
+	var frame := int(runner.frame)
+	var later := journal.filter(func(entry): return int(entry.frame) > frame).size()
+	if later > 0:
+		journal = journal.filter(func(entry): return int(entry.frame) <= frame)
+		note("a new change at frame %d dropped %d later change(s)" % [frame, later])
+	journal.append({"frame": frame, "kind": kind, "args": args})
+
+
+## How to redo a journalled `kind`: `callable.callv(args)`.
+func register_action(kind: String, callable: Callable) -> void:
+	_handlers[kind] = callable
+
+
 ## The loaded case's data, or {}.
-func case_data() -> Dictionary:
 	var entry := _find_case(case_name)
 	return entry.get("data", {})
 
@@ -297,6 +325,16 @@ func case_data() -> Dictionary:
 func load_case(p_case = null, p_capture = null, hooks: Dictionary = {}) -> void:
 	if _loading:
 		return
+	journal.clear()
+	await _load(p_case, p_capture, hooks)
+
+
+## Load the case and pause at `pause_at` (a frame), else at `p_capture`'s frame, else run it
+## to the end. The runner keeps the case running while paused, so stepping on replays the
+## case's own later actions.
+func _load(p_case, p_capture, hooks: Dictionary, pause_at := -1) -> void:
+	if _loading:
+		return
 	var target := case_name if p_case == null else String(p_case)
 	var cap := capture_name if p_capture == null else String(p_capture)
 	var entry := _find_case(target)
@@ -305,24 +343,33 @@ func load_case(p_case = null, p_capture = null, hooks: Dictionary = {}) -> void:
 		return
 	_loading = true
 	set_playing(false)
+	var previous = runner
 	runner = null
 	while _stepping:
 		await get_tree().process_frame
+	if previous != null:
+		previous.cancel()
 	await _replace_app()
 	case_name = String(entry.name)
 	capture_name = cap if _has_capture(entry.data, cap) else ""
 	_sync_options()
 	_read_case_frames(entry.data)
 	note("loading %s%s…" % [case_name, (" to " + capture_name) if not capture_name.is_empty() else ""])
-	runner = CaseRunnerScript.new(get_tree(), viewport)
-	runner.stop_at_capture = capture_name
+	var active = CaseRunnerScript.new(get_tree(), viewport)
+	runner = active
+	if pause_at >= 0:
+		active.pause_frame = pause_at
+	elif not capture_name.is_empty():
+		active.pause_frame = int(capture_frames[capture_name])
 	if hooks.has("on_capture"):
-		runner.on_capture = hooks.on_capture
+		active.on_capture = hooks.on_capture
 	if hooks.has("on_trace_tick"):
-		runner.on_trace_tick = hooks.on_trace_tick
+		active.on_trace_tick = hooks.on_trace_tick
 	_refresh_label()
 	var restore := _fast_replay(true)
-	await runner.run(entry.data)
+	# Not awaited: `run` stays suspended at each pause until `resume_to`.
+	active.run(entry.data)
+	await _wait_runner(active)
 	_fast_replay(false, restore)
 	_loading = false
 	note("")
@@ -384,12 +431,47 @@ func _advance(frames: int) -> void:
 		return
 	_stepping = true
 	var active = runner
-	await active.step(frames)
+	var goal := int(active.frame) + frames
+	# Stop at each journalled frame on the way and redo what was done there.
+	while runner == active and int(active.frame) < goal:
+		var next := goal
+		for entry in journal:
+			var at := int(entry.frame)
+			if at > int(active.frame) and at < next:
+				next = at
+		if active.running:
+			# The case is still replaying: let it run its own actions up to `next`.
+			active.resume_to(next)
+			await _wait_runner(active)
+		if runner == active and not active.running and int(active.frame) < next:
+			# Past the case's last action: plain frames.
+			await active.step(next - int(active.frame))
+		if runner != active:
+			break
+		_apply_journal_at(int(active.frame))
 	_stepping = false
 	# A load may have replaced the runner while the step awaited the next frame.
 	if runner == active:
 		stepped.emit(active.frame)
 	_refresh_label()
+
+
+## Until the runner pauses or the case ends.
+func _wait_runner(active) -> void:
+	while active.running and not active.is_paused:
+		await get_tree().process_frame
+
+
+func _apply_journal_at(frame: int) -> void:
+	_replaying = true
+	for entry in journal:
+		if int(entry.frame) != frame:
+			continue
+		if String(entry.kind) == "input":
+			viewport.push_input((entry.args[0] as InputEvent).duplicate())
+		elif _handlers.has(entry.kind):
+			(_handlers[entry.kind] as Callable).callv(entry.args)
+	_replaying = false
 
 
 ## While a case replays, draw as fast as the machine can: the round follows the stepped frames
@@ -427,6 +509,7 @@ func _read_case_frames(case: Dictionary) -> void:
 	var captures: Array = []
 	var traces: Array = []
 	var frame := 0
+	trace_spans = traces
 	for action in case.get("actions", []):
 		if not action is Dictionary:
 			continue
@@ -605,7 +688,8 @@ func _refresh_label() -> void:
 	if not nearest.is_empty():
 		where = "  ·  %s%s" % [nearest, "" if frame == nearest_frame else " +%d" % (frame - nearest_frame)]
 	var of_total := (" / %d" % total_frames) if total_frames > 0 else ""
-	frame_label.text = "frame %d%s  ·  tick %s%s" % [frame, of_total, tick, where]
+	var by_hand := ("  ·  %d by hand" % journal.size()) if not journal.is_empty() else ""
+	frame_label.text = "frame %d%s  ·  tick %s%s%s" % [frame, of_total, tick, where, by_hand]
 	var busy := _loading or runner == null
 	for button in [to_capture_button, back_ten_button, back_one_button, step_one_button, step_ten_button, play_button]:
 		button.disabled = busy
@@ -649,10 +733,14 @@ func _input(event: InputEvent) -> void:
 		forwarded.position = point
 		forwarded.global_position = point
 		viewport.push_input(forwarded)
+		if forwarded is InputEventMouseButton:
+			record_action("input", [forwarded.duplicate()])
 		return
 	if event is InputEventKey and viewport != null:
 		if _stage_clicked or over_stage:
 			viewport.push_input(event)
+			if not (event as InputEventKey).echo:
+				record_action("input", [event.duplicate()])
 			get_viewport().set_input_as_handled()
 
 
@@ -691,6 +779,8 @@ func _arg(args: PackedStringArray, flag: String) -> String:
 
 func _exit_tree() -> void:
 	_playing = false
+	if runner != null:
+		runner.cancel()
 	runner = null
 	# Restore the static hooks the comparison owns (`godot_capture.gd` does the same on exit).
 	SwfScreen.frame_locked = _previous_frame_locked

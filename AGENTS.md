@@ -67,7 +67,7 @@ There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root
   `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_check.gd`,
   `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_plugins_check.gd`,
   `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_tools_check.gd`,
-  `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_features_check.gd` (about 11 s; it runs `compare.py diff`, so it needs `.scratch/venv312` or `PLAYGROUND_PYTHON`).
+  `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_features_check.gd` (about 32 s; it runs `compare.py diff`, which needs only `python3`).
   Each prints its own PASS line. Pixel scoring is `compare.py check --pixels` at acceptance only.
 
 - Launch gate (before any other check): `GODOT=... tools/launch_gate.sh` boots the main scene and every generated screen headless for 120 frames and fails on any script or engine error (about 20 s). It always passes `--quit-after` and never `-d`; a headless run without `--quit-after` never ends, and one under `-d` stops at an interactive `debug>` prompt on a script error.

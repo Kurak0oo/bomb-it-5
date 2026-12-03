@@ -1,18 +1,21 @@
 extends Node
 ## Dev playground plugin: the comparison's node diff against the committed golden, on the stage.
 ##
-## "Diff this capture" writes the stage's node dump (CaseRunner.write_nodes, the dump
-## godot_capture.gd writes) for the capture at or before the current frame and runs
+## "Diff this frame" writes the stage's node dump (CaseRunner.write_nodes, the dump
+## godot_capture.gd writes) under the name of the scene the golden holds for this frame: a trace
+## tick when the frame is inside a trace (tick T is frame start + T + 1), else the capture at or
+## before it (a capture on the frame itself wins over a trace tick on it). Then it runs
 ## `tools/compare/compare.py diff CASE --dumps DIR`: the same node diff `compare.py check`
 ## reports, with the golden's bounds for each missing or mismatched node. The rows list missing,
 ## extra and off nodes; selecting one outlines where the original drew it (yellow) and where the
 ## Godot node is (magenta).
 ##
 ## "Find first divergence" replays the whole case writing every capture and trace tick's dump,
-## as the comparison does, then loads the first capture at or after the first divergence.
+## as the comparison does, then goes to the diverging frame itself (a capture, or a trace's tick)
+## and shows that scene's rows.
 ##
 ## Dumps go to `<repo>/.scratch/playground/diff/<case>/`. Python: PLAYGROUND_PYTHON, else
-## `.scratch/venv312/bin/python` (numpy), else python3.
+## `.scratch/venv312/bin/python`, else python3 (the node diff needs no numpy).
 
 const NodeRects := preload("res://tools/playground/node_rects.gd")
 const GOLDEN_COLOUR := Color(1.0, 0.85, 0.1, 0.95)
@@ -44,7 +47,7 @@ func setup(playground_node: Node) -> void:
 	var row := HBoxContainer.new()
 	box.add_child(row)
 	diff_button = Button.new()
-	diff_button.text = "Diff this capture"
+	diff_button.text = "Diff this frame"
 	diff_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diff_button.pressed.connect(func() -> void: diff_current())
 	row.add_child(diff_button)
@@ -75,26 +78,54 @@ func setup(playground_node: Node) -> void:
 	playground.case_loaded.connect(_on_case_loaded)
 
 
-## Diff the stage against the golden of the capture at or before the current frame. Returns the
-## parsed result ({} on failure; the summary says why).
+## Diff the stage against the golden scene for the current frame (see the class notes).
+## Returns the parsed result ({} on failure; the summary says why).
 func diff_current() -> Dictionary:
 	if _busy or playground.runner == null or String(playground.case_name).is_empty():
 		return {}
-	var capture := _capture_at(int(playground.runner.frame))
-	if capture.is_empty():
-		_set_summary("No capture at or before frame %d." % int(playground.runner.frame))
+	var frame := int(playground.runner.frame)
+	var scene := scene_at(frame)
+	if scene.is_empty():
+		_set_summary("No golden scene at or before frame %d." % frame)
 		return {}
-	var at := int(playground.capture_frames[capture])
 	var out := _clean_dir()
-	playground.runner.write_nodes(out.path_join(capture + ".nodes.json"))
+	playground.runner.write_nodes(out.path_join(String(scene.label) + ".nodes.json"))
 	var parsed := _run_diff(out)
 	if parsed.is_empty():
 		return {}
-	_show(parsed, capture)
-	if int(playground.runner.frame) != at:
-		summary.text += "\nThe stage is at frame %d, the capture at %d: differences may only be timing." \
-			% [int(playground.runner.frame), at]
+	_show(parsed, String(scene.label))
+	if frame != int(scene.frame):
+		summary.text += "\nThe stage is at frame %d, %s at %d: differences may only be timing." \
+			% [frame, String(scene.label), int(scene.frame)]
 	return parsed
+
+
+## The golden scene for `frame`: {label, frame}, a trace tick (`<trace>.tNNNN`) when the frame
+## is inside a trace, else the latest capture at or before it; {} when there is none.
+func scene_at(frame: int) -> Dictionary:
+	# A trace's last tick and the capture after it share a frame: the capture wins.
+	for name in playground.capture_frames:
+		if int(playground.capture_frames[name]) == frame:
+			return {"label": String(name), "frame": frame}
+	for span in playground.trace_spans:
+		var tick := frame - int(span.start) - 1
+		if tick >= 0 and tick < int(span.ticks):
+			return {"label": "%s.t%04d" % [String(span.name), tick], "frame": frame}
+	var capture := _capture_at(frame)
+	if capture.is_empty():
+		return {}
+	return {"label": capture, "frame": int(playground.capture_frames[capture])}
+
+
+## The runner frame of a first-divergence entry ({at, tick}), or -1.
+func frame_of(first: Dictionary) -> int:
+	var at := String(first.get("at", ""))
+	if playground.capture_frames.has(at) and first.get("tick") == null:
+		return int(playground.capture_frames[at])
+	for span in playground.trace_spans:
+		if String(span.name) == at and first.get("tick") != null:
+			return int(span.start) + int(first.tick) + 1
+	return -1
 
 
 ## Replay the whole case writing every dump the comparison writes, diff them all, then load the
@@ -124,13 +155,16 @@ func find_first_divergence() -> void:
 		_show(parsed, "")
 		_set_summary("Every capture and trace tick matches its golden.")
 		return
-	var target := _capture_for(String(first.get("at", "")))
-	if target.is_empty():
+	var target := frame_of(first)
+	if target < 0:
 		_show(parsed, "")
 		return
-	await playground.load_case(case_name, target)
-	_show(parsed, target)
-	var where := String(first.at) + ((" tick %d" % int(first.tick)) if first.get("tick") != null else "")
+	_busy = true
+	await playground.seek(target)
+	_busy = false
+	var label := String(first.at) if first.get("tick") == null else "%s.t%04d" % [String(first.at), int(first.tick)]
+	_show(parsed, label)
+	var where := String(first.at) + ((" tick %d (frame %d)" % [int(first.tick), target]) if first.get("tick") != null else "")
 	summary.text = "First divergence: %s\n%s\n%s" % [where, "\n".join(PackedStringArray(Array(first.get("problems", [])).slice(0, 4).map(func(p): return "• " + str(p)))), summary.text]
 
 
@@ -158,7 +192,11 @@ func _show(parsed: Dictionary, capture: String) -> void:
 	_godot_rect = Rect2()
 	var captures: Dictionary = parsed.get("captures", {})
 	var lines: Array[String] = []
+	var tick_label := RegEx.create_from_string("\\.t\\d{4}$")
 	for name in captures:
+		# Trace ticks are summed up on their trace's line; only the shown one gets its own.
+		if tick_label.search(String(name)) != null and name != capture:
+			continue
 		var node: Dictionary = captures[name].get("node", {})
 		lines.append("%s %s: %d/%d matched, %d missing, %d extra, %d off" % ["✔" if node.get("passed", false) else "✘",
 			name, int(node.get("matched", 0)), int(node.get("reference_nodes", 0)), Array(node.get("missing", [])).size(),
@@ -237,23 +275,6 @@ func _capture_at(frame: int) -> String:
 			best = name
 			best_frame = at
 	return best
-
-
-## The capture to load for a divergence at `label` (a capture, or a trace: the next capture
-## after it; the first-divergence tick is reached from there by stepping back).
-func _capture_for(label: String) -> String:
-	if playground.capture_frames.has(label):
-		return label
-	var data: Dictionary = playground.case_data()
-	var after := false
-	for action in data.get("actions", []):
-		if not action is Dictionary:
-			continue
-		if after and action.has("capture"):
-			return String(action.capture)
-		if String(action.get("trace", "")) == label:
-			after = true
-	return ""
 
 
 func _clean_dir() -> String:

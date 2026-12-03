@@ -6,7 +6,11 @@ extends Node
 ##
 ## With the playground's "Move player here" or "Place pickup here" click tool, a click on the
 ## board moves the player to that cell or puts the chosen pickup there. Stop AI N toggles to
-## Resume AI N (`Game.resume_ai`, playground only).
+## Resume AI N (`Game.resume_ai`, playground only); the label follows `Game.stopped_ai`, so a seat
+## the case stopped (`ai-stop`) can be resumed too.
+##
+## Every action is journalled with the playground (`record_action`), so going back and stepping
+## forward redoes it at its frame.
 ##
 ## The controls follow the loaded app: disabled on the title screen and while the round has no
 ## actors (`state.actors` empty), re-checked on `case_loaded` and `stepped`.
@@ -23,8 +27,6 @@ var _playground = null
 var _kind_option: OptionButton
 var _give_button: Button
 var _stop_buttons: Array[Button] = []
-## Seats whose AI this panel stopped (cleared on a load: the new round has its AI back).
-var _stopped: Dictionary = {}
 var _spin_x: SpinBox
 var _spin_y: SpinBox
 var _move_button: Button
@@ -61,7 +63,7 @@ func setup(playground) -> void:
 		button.text = "Stop AI %d" % seat
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.pressed.connect(func() -> void:
-			if _stopped.has(seat):
+			if _is_stopped(seat):
 				resume_ai(seat)
 			else:
 				stop_ai(seat))
@@ -103,6 +105,12 @@ func setup(playground) -> void:
 	_controls.append_array(_stop_buttons)
 	playground.case_loaded.connect(_on_case_loaded)
 	playground.stepped.connect(_on_stepped)
+	if playground.has_method("register_action"):
+		playground.register_action("give", func(kind: StringName) -> void: give(kind))
+		playground.register_action("place", func(cell: Vector2i, kind: StringName) -> void: place_pickup(cell, kind))
+		playground.register_action("stop_ai", func(seat: int) -> void: stop_ai(seat))
+		playground.register_action("resume_ai", func(seat: int) -> void: resume_ai(seat))
+		playground.register_action("move", func(cell: Vector2i) -> void: move_player(cell))
 	_refresh_enabled()
 
 
@@ -113,6 +121,7 @@ func give(kind: StringName) -> void:
 	if running == null:
 		return
 	running.give_pickup(kind)
+	_record("give", [kind])
 	_note("frame %d: gave %s" % [_frame(), kind])
 
 
@@ -122,6 +131,7 @@ func place_pickup(cell: Vector2i, kind: StringName) -> void:
 	if running == null:
 		return
 	running.simulation.pickups()[cell] = kind
+	_record("place", [cell, kind])
 	_note("frame %d: placed %s at %d,%d" % [_frame(), kind, cell.x, cell.y])
 
 
@@ -131,7 +141,7 @@ func stop_ai(seat: int) -> void:
 	if running == null:
 		return
 	running.stop_ai(seat)
-	_stopped[seat] = true
+	_record("stop_ai", [seat])
 	_refresh_stop_labels()
 	_note("frame %d: stopped AI %d" % [_frame(), seat])
 
@@ -142,7 +152,7 @@ func resume_ai(seat: int) -> void:
 	if running == null:
 		return
 	running.resume_ai(seat)
-	_stopped.erase(seat)
+	_record("resume_ai", [seat])
 	_refresh_stop_labels()
 	_note("frame %d: resumed AI %d" % [_frame(), seat])
 
@@ -153,6 +163,7 @@ func move_player(cell: Vector2i) -> void:
 	if running == null:
 		return
 	running.reposition_human(cell)
+	_record("move", [cell])
 	_spin_x.value = cell.x
 	_spin_y.value = cell.y
 	_note("frame %d: moved player to %d,%d" % [_frame(), cell.x, cell.y])
@@ -213,10 +224,24 @@ func _note(line: String) -> void:
 	_log.text = "\n".join(_lines)
 
 
+func _record(kind: String, args: Array) -> void:
+	if _playground.has_method("record_action"):
+		_playground.record_action(kind, args)
+
+
+## Whether the running round's AI at roster seat N is stopped (by this panel or by the case).
+func _is_stopped(seat: int) -> bool:
+	var running = _game()
+	if running == null:
+		return false
+	var stopped = running.get("stopped_ai")
+	return stopped is Dictionary and stopped.has(seat)
+
+
 func _refresh_stop_labels() -> void:
 	for index in _stop_buttons.size():
 		var seat := index + 1
-		_stop_buttons[index].text = ("Resume AI %d" if _stopped.has(seat) else "Stop AI %d") % seat
+		_stop_buttons[index].text = ("Resume AI %d" if _is_stopped(seat) else "Stop AI %d") % seat
 
 
 func _refresh_enabled() -> void:
@@ -229,10 +254,10 @@ func _refresh_enabled() -> void:
 
 
 func _on_case_loaded(_case_name: String, _capture_name: String) -> void:
-	_stopped.clear()
 	_refresh_stop_labels()
 	_refresh_enabled()
 
 
 func _on_stepped(_frame_number: int) -> void:
+	_refresh_stop_labels()
 	_refresh_enabled()

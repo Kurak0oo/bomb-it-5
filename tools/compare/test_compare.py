@@ -782,6 +782,12 @@ class PlaygroundDiff(StateFirstCheck):
         self.assertEqual(result['traces']['steps']['ticks'], 2)
         self.assertIsNone(result['first_divergence'])
 
+    def test_partial_diff_reads_a_lone_trace_tick(self):
+        for file in ('steps.t0000.nodes.json', 'steps.t0001.nodes.json'):
+            (self.godot / file).unlink()
+        result = compare.diff_dumps('walk', self.godot, partial=True)
+        self.assertEqual(result['traces']['steps']['ticks'], 1)
+
     def test_partial_diff_names_the_first_divergence(self):
         self.write_godot('steps.t0001.nodes.json', 9)
         (self.godot / 'end.nodes.json').unlink()
@@ -806,8 +812,16 @@ class PlaygroundDiff(StateFirstCheck):
         with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(compare.main(), 0)
         result = json.loads(printed.getvalue())
-        self.assertEqual(sorted(result['captures']), ['end', 'start'])
+        self.assertEqual(sorted(result['captures']), ['end', 'start', 'steps.t0000', 'steps.t0001', 'steps.t0002'])
         self.assertTrue(result['traces']['steps']['passed'])
+
+    def test_playground_diff_lists_trace_ticks_with_bounds(self):
+        self.write_godot('steps.t0001.nodes.json', 9)
+        result = compare.playground_diff('walk', self.godot)
+        tick = result['captures']['steps.t0001']
+        self.assertFalse(tick['node']['passed'])
+        self.assertEqual(list(tick['bounds']), ['/root1/p'])
+        self.assertTrue(result['captures']['steps.t0000']['node']['passed'])
 
 
 class PixelsOnRequest(unittest.TestCase):

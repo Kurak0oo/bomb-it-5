@@ -54,6 +54,8 @@ var bindings: Dictionary = SaveStore.DEFAULT_KEYS.duplicate()
 var replica := false
 ## The step before `state`, for drawing between steps (#79); never fed back to the round.
 var previous_state: Dictionary = {}
+## Roster seats whose AI `stop_ai` stopped (the comparison's `ai-stop N`), until `resume_ai`.
+var stopped_ai: Dictionary = {}
 ## The replica round clock's second source (#80): the wall clock unless checks inject one.
 static var seconds_source: Callable
 ## The comparison loop steps the host itself (`capture_step`, one call per captured frame):
@@ -330,6 +332,7 @@ func stop_ai(seat: int) -> void:
 	var roster: Array = state.get("actors", {}).keys()
 	if seat <= 0 or seat >= roster.size(): return
 	scheduler.set_controller(roster[seat], func() -> Dictionary: return {"direction": Vector2.ZERO, "bomb_events": []})
+	stopped_ai[seat] = true
 
 
 ## The playground only: undo `stop_ai`, giving seat N back the AI controller `_ready` set.
@@ -337,6 +340,7 @@ func resume_ai(seat: int) -> void:
 	var roster: Array = state.get("actors", {}).keys()
 	if seat <= 0 or seat >= roster.size(): return
 	scheduler.set_controller(roster[seat], _ai_command.bind(roster[seat]))
+	stopped_ai.erase(seat)
 
 
 ## The comparison loop only (`pickup KIND`, where the case uses the reference player's `pickup`

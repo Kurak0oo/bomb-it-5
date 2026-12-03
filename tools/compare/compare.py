@@ -39,7 +39,13 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))  # tools/, for replay_reference
 import golden_io  # noqa: E402
 import nodes  # noqa: E402
-import pixels  # noqa: E402
+try:
+    import pixels  # noqa: E402
+except ImportError as _pixels_error:  # numpy or Pillow missing: node diffs (`diff`) still work
+    class _MissingPixels:
+        def __getattr__(self, name, error=_pixels_error):
+            raise ImportError(f'pixel scoring needs numpy and Pillow: {error}')
+    pixels = _MissingPixels()
 import tick_trace as traces  # noqa: E402
 
 CASES = HERE / 'cases'
@@ -664,8 +670,8 @@ def diff_dumps(name, out, partial=False):
 
     Returns {'captures': {capture: entry}, 'masks': {capture: pixel masks}, 'traces':
     {trace: summary}, 'first_divergence'}. With `partial`, a capture without a dump is left
-    out and a trace stops at its first tick without one (the playground diffs one capture,
-    or a replay that stopped early); `check` needs every dump."""
+    out, and so is a trace tick without one (the playground diffs one capture or tick, or a
+    replay that stopped early); `check` needs every dump."""
     _case_path, case, _captures = load_case(name)
     golden_dir = GOLDENS / name
     result = {'captures': {}, 'masks': {}, 'traces': {}}
@@ -689,10 +695,12 @@ def diff_dumps(name, out, partial=False):
             for tick, golden in enumerate(scenes):
                 dump = out / f'{trace_name}.t{tick:04d}.nodes.json'
                 if partial and not dump.is_file():
-                    break
+                    continue
                 actual = json.loads(dump.read_text(encoding='utf-8'))
                 entry, _masks = node_entry(case, name, trace_name, golden, actual)
                 ticks.append((trace_name, tick, entry['node']))
+                if partial:  # the playground shows one tick's rows and the golden's bounds
+                    result.setdefault('ticks', {})[f'{trace_name}.t{tick:04d}'] = (entry, golden)
             if partial and not ticks:
                 continue
             failed = [t for t in ticks if not t[2]['passed']]
@@ -713,21 +721,28 @@ def playground_diff(name, out):
     captures = {}
     for capture, entry in diffs['captures'].items():
         golden = golden_io.load(GOLDENS / name / f'{capture}.json')
-        by_path = {n['path']: n for n in golden['nodes']}
-        node = entry['node']
-        wanted = node['missing'] + [m['path'] for m in node['mismatches']]
-        bounds = {}
-        for path in wanted:
-            ref = by_path.get(path, {})
-            box = ref.get('render_bounds') or ref.get('stage_bounds')
-            if not box and ref.get('stage_matrix'):
-                x, y = ref['stage_matrix'][4], ref['stage_matrix'][5]
-                box = [x - 4, y - 4, x + 4, y + 4]
-            if box:
-                bounds[path] = box
-        captures[capture] = dict(entry, bounds=bounds)
+        captures[capture] = dict(entry, bounds=_golden_bounds(entry, golden))
+    # A trace tick is listed like a capture, under `<trace>.tNNNN` (its dump's name).
+    for label, (entry, golden) in diffs.get('ticks', {}).items():
+        captures[label] = dict(entry, bounds=_golden_bounds(entry, golden))
     return {'case': name, 'captures': captures, 'traces': diffs['traces'],
             'first_divergence': diffs['first_divergence']}
+
+
+def _golden_bounds(entry, golden):
+    """The golden's stage box of each missing or mismatched node of a diff entry."""
+    by_path = {n['path']: n for n in golden['nodes']}
+    node = entry['node']
+    bounds = {}
+    for path in node['missing'] + [m['path'] for m in node['mismatches']]:
+        ref = by_path.get(path, {})
+        box = ref.get('render_bounds') or ref.get('stage_bounds')
+        if not box and ref.get('stage_matrix'):
+            x, y = ref['stage_matrix'][4], ref['stage_matrix'][5]
+            box = [x - 4, y - 4, x + 4, y + 4]
+        if box:
+            bounds[path] = box
+    return bounds
 
 
 def print_report(report):

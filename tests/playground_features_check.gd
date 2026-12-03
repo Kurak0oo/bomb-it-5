@@ -2,7 +2,11 @@ extends SceneTree
 ## The dev playground's transport, click tools and panels (tools/playground/playground.gd and its
 ## plugins): the timeline's capture frames, going back by deterministic replay (the frame and
 ## round state match the forward run), the J/K/L/Home shortcuts, the click tools' overlay and
-## board actions, Resume AI, the reference Difference mode and the diff panel's node diff.
+## board actions, Resume AI (also for a seat the case stopped), the reference Difference mode,
+## the diff panel's node diff, the journal of changes made by hand (redone when going back and
+## forward again, dropped past a new change), and the runner that keeps the case running: a
+## trace tick reached by going back, and the capture after the trace reached by stepping on,
+## both match their goldens.
 ##
 ## WALK_FRAME is tests/playground_check.gd's (godot_capture's walk dump, frame 707).
 const PLAYGROUND := preload("res://tools/playground/playground.tscn")
@@ -100,8 +104,15 @@ func _run() -> void:
 		_expect(NodeRectsArea.of(picked.node) < 300.0 * 300.0,
 			"the pick is smaller than the board (%s)" % String(picked.path))
 
-	# Resume AI undoes Stop AI.
+	# A seat the case itself stopped (`ai-stop`) offers Resume too.
 	var spawn = playground.get_node("SpawnPanel")
+	var case_stopped: Dictionary = running.stopped_ai
+	_expect(not case_stopped.is_empty(), "the cinema bomb case stops AI seats (%s)" % str(case_stopped.keys()))
+	for seat in case_stopped:
+		_expect(spawn._stop_buttons[int(seat) - 1].text == "Resume AI %d" % int(seat),
+			"seat %d, stopped by the case, offers Resume AI" % int(seat))
+
+	# Resume AI undoes Stop AI.
 	spawn.stop_ai(1)
 	_expect(spawn._stop_buttons[0].text == "Resume AI 1", "Stop AI 1 turns into Resume AI 1")
 	spawn.resume_ai(1)
@@ -129,7 +140,68 @@ func _run() -> void:
 	if result.get("captures", {}).has("walk"):
 		var node: Dictionary = result.captures.walk.node
 		_expect(int(node.get("reference_nodes", 0)) > 0, "the walk diff counts the golden's nodes")
+
+	# Changes made by hand are journalled and redone when going back and forward again.
+	await playground.load_case("gameplay-cinema-bomb", "walk")
+	running = playground.game()
+	playground.runner.key("down", false)
+	await playground.step(1)
+	var start_frame := int(playground.runner.frame)
+	var moved_to := _next_floor(running.get_snapshot(), running.get_snapshot().actors[&"human"].cell)
+	spawn.move_player(moved_to)
+	await playground.step(2)
+	playground._stage_clicked = true
+	await _game_key(playground, KEY_RIGHT, true)
+	await playground.step(6)
+	await _game_key(playground, KEY_RIGHT, false)
+	await playground.step(3)
+	var end_frame := int(playground.runner.frame)
+	var by_hand: Dictionary = playground.game().get_snapshot()
+	_expect(playground.journal.size() == 3, "the move and the key press and release are journalled (%d)" % playground.journal.size())
+	await playground.seek(start_frame - 5)
+	await playground.seek(end_frame)
+	var redone: Dictionary = playground.game().get_snapshot()
+	_expect(int(redone.tick) == int(by_hand.tick) and redone.actors[&"human"].position == by_hand.actors[&"human"].position,
+		"back and forward again redoes the move and the keys (%s vs %s)" % [redone.actors[&"human"].position, by_hand.actors[&"human"].position])
+	spawn.give(&"speed")
+	_expect(playground.journal.size() == 4, "a new change is journalled")
+	await playground.seek(start_frame + 1)
+	spawn.give(&"power")
+	# Kept: the move at start_frame; dropped: the key press and release and the speed pickup.
+	_expect(playground.journal.size() == 2 and String(playground.journal[-1].kind) == "give",
+		"a change after going back drops the later entries (%d)" % playground.journal.size())
+
+	# The runner keeps the case running: frames past a capture and inside a trace are the
+	# comparison's own, so a trace tick diffs against its golden tick.
+	await playground.load_case("gameplay-cinema-walk-stop", "stop")
+	var span: Dictionary = {}
+	for entry in playground.trace_spans:
+		if String(entry.name) == "release":
+			span = entry
+	_expect(not span.is_empty(), "the walk-stop case has the release trace")
+	if not span.is_empty():
+		_expect(diff.frame_of({"at": "release", "tick": 5}) == int(span.start) + 6, "tick 5 of release is frame start + 6")
+		await playground.seek(int(span.start) + 6)
+		_expect(int(playground.runner.frame) == int(span.start) + 6, "going back reaches a frame before the first capture")
+		var tick_result: Dictionary = diff.diff_current()
+		var tick_entry: Dictionary = tick_result.get("captures", {}).get("release.t0005", {})
+		_expect(not tick_entry.is_empty() and bool(tick_entry.node.passed),
+			"release tick 5, reached by going back, matches its golden tick (%s)" % diff.summary.text.left(300))
+		await playground.seek(int(playground.capture_frames["stop"]))
+		var stop_result: Dictionary = diff.diff_current()
+		var stop_entry: Dictionary = stop_result.get("captures", {}).get("stop", {})
+		_expect(not stop_entry.is_empty() and bool(stop_entry.node.passed),
+			"stepping on through the trace replays the case's own actions: stop matches its golden (%s)" % diff.summary.text.left(300))
 	_finish()
+
+
+func _game_key(playground, keycode: Key, pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = keycode
+	event.physical_keycode = keycode
+	event.pressed = pressed
+	root.push_input(event)
+	await process_frame
 
 
 func _key(playground, keycode: Key, shift: bool) -> void:

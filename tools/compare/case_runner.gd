@@ -48,6 +48,21 @@ var on_capture: Callable
 var on_trace_tick: Callable
 ## When non-empty, `run` stops at that capture's frame-drawn point (the playground pauses).
 var stop_at_capture := ""
+## The playground's pause point (-1: none, as in the comparison). While `run` runs, it waits
+## before advancing the frame past `pause_frame`, once every case action at that frame has run
+## (a capture's draw and dump, and the keys and fixtures listed after it), emits `paused`, and
+## goes on after `resume_to`. Waiting adds window frames but no game frames: the round and
+## the screens are stepped by `step` (`Game.capture_clock`, `SwfScreen.frame_locked`).
+var pause_frame := -1
+## True while `run` is replaying the case's actions (paused or not).
+var running := false
+## True while `run` waits at `pause_frame`.
+var is_paused := false
+var _cancelled := false
+
+signal paused
+signal finished
+signal _resumed
 
 
 func _init(p_tree: SceneTree, p_viewport: SubViewport) -> void:
@@ -56,8 +71,40 @@ func _init(p_tree: SceneTree, p_viewport: SubViewport) -> void:
 
 
 func run(case: Dictionary) -> void:
+	running = true
+	await _run_actions(case)
+	running = false
+	is_paused = false
+	finished.emit()
+
+
+## Go on from a pause and pause again before frame `target` is passed (-1: run to the end).
+func resume_to(target: int) -> void:
+	pause_frame = target
+	if is_paused:
+		_resumed.emit()
+
+
+## End a paused `run` without the rest of the case (the playground's next load).
+func cancel() -> void:
+	_cancelled = true
+	pause_frame = -1
+	if is_paused:
+		_resumed.emit()
+
+
+func _maybe_pause() -> void:
+	while running and not _cancelled and pause_frame >= 0 and frame >= pause_frame:
+		is_paused = true
+		paused.emit()
+		await _resumed
+	is_paused = false
+
+
+func _run_actions(case: Dictionary) -> void:
 	var actions: Array = case.actions
 	for step_index in actions.size():
+		if _cancelled: return
 		var action: Dictionary = actions[step_index]
 		if action.has("command") or action.has("godot_command"):
 			# `godot_command` replaces the input where an owner edit moved its target
@@ -127,6 +174,8 @@ func run(case: Dictionary) -> void:
 			# A trace (tools/compare/tick_trace.py): one frame at a time, the scene after each, as
 			# `step 1` and a capture would, without the PNG (traces compare state only).
 			for tick in int(action.ticks):
+				if pause_frame >= 0: await _maybe_pause()
+				if _cancelled: return
 				_between_frames = false
 				await tree.process_frame
 				frame += 1
@@ -142,6 +191,11 @@ func run(case: Dictionary) -> void:
 func step(frames: int) -> void:
 	_between_frames = false
 	for i in frames:
+		if pause_frame >= 0:
+			await _maybe_pause()
+			if _cancelled: return
+			# Keys pushed while paused (`key`) must not count as this frame's.
+			_between_frames = false
 		await tree.process_frame
 		frame += 1
 		tick_capture_frame()
