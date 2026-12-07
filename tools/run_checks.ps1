@@ -44,6 +44,8 @@ $suites = @(
     @{ Script = 'res://tests/ai_trace_check.gd'; Success = '^PASS: \d+ ai trace checks$' }
     @{ Script = 'res://tests/avm_random_check.gd'; Success = '^PASS: \d+ avm random checks$' }
     @{ Script = 'res://tests/session_file_check.gd'; Success = '^PASS: \d+ session file checks$' }
+    @{ Script = 'res://tests/state_image_check.gd'; Success = '^PASS: \d+ state image checks$' }
+    @{ Script = 'res://tests/case_runner_resume_check.gd'; Success = '^PASS: \d+ case runner resume checks$' }
     @{ Script = 'res://tools/playthrough_check.gd'; Success = '^PASS: \d+ full-board playthrough checks ' }
     @{ Script = 'res://tools/smoke_playthrough.gd'; Success = '^PASS: smoke playthrough '; Args = @('--fixed-fps', '35') }
 )
