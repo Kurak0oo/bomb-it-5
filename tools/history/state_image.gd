@@ -13,14 +13,18 @@ class_name StateImage extends RefCounted
 ## while the image exists. A freed node or object is reported in `missing`.
 ##
 ## Config keys (all optional; a missing key means empty):
-##  "skip_vars":      {script_path: Array[String]}
+##  "skip_vars":      {script_path: Array[String]} ("*" applies to every script)
 ##  "by_reference":   {script_path: Array[String]}
 ##  "keep_keys":      {script_path: {var_name: Array[String]}}
 ##  "skip_props":     {class_name: Array[String]}
 ##  "root_skip_props": Array[String]
 ##  "static_vars":    {script_path: Array[String]}
 ##  "frame_stamps":   {script_path: Array[String]}
+##  "skip_children_of": Array[String] (a script path whose nodes are captured alone)
 ##  "retire":         Callable(node: Node)
+##
+## Data stored by reference (by_reference vars, keep_keys entries) is opaque: it is never
+## walked, hashed, compared element-wise, serialised or counted, only kept as a reference.
 ##
 ## The only static is the per-(class, script) property-name cache.
 
@@ -30,6 +34,22 @@ const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
 	TYPE_PACKED_STRING_ARRAY, TYPE_PACKED_VECTOR2_ARRAY, TYPE_PACKED_VECTOR3_ARRAY,
 	TYPE_PACKED_VECTOR4_ARRAY, TYPE_PACKED_COLOR_ARRAY]
+
+## Float/int component counts behind the byte estimate for vector-like built-ins.
+const _LEAF_COMPONENTS := {
+	TYPE_VECTOR2: 2, TYPE_VECTOR2I: 2, TYPE_RECT2: 4, TYPE_RECT2I: 4,
+	TYPE_VECTOR3: 3, TYPE_VECTOR3I: 3, TYPE_TRANSFORM2D: 6,
+	TYPE_VECTOR4: 4, TYPE_VECTOR4I: 4, TYPE_PLANE: 4, TYPE_QUATERNION: 4,
+	TYPE_AABB: 6, TYPE_BASIS: 9, TYPE_TRANSFORM3D: 12, TYPE_PROJECTION: 16,
+	TYPE_COLOR: 4,
+}
+
+const _PACKED_ELEMENT_BYTES := {
+	TYPE_PACKED_BYTE_ARRAY: 1, TYPE_PACKED_INT32_ARRAY: 4, TYPE_PACKED_INT64_ARRAY: 8,
+	TYPE_PACKED_FLOAT32_ARRAY: 4, TYPE_PACKED_FLOAT64_ARRAY: 8,
+	TYPE_PACKED_VECTOR2_ARRAY: 8, TYPE_PACKED_VECTOR3_ARRAY: 12,
+	TYPE_PACKED_VECTOR4_ARRAY: 16, TYPE_PACKED_COLOR_ARRAY: 16,
+}
 
 ## The capture's Engine.get_process_frames().
 var capture_frame: int = 0
@@ -45,13 +65,20 @@ var _static_records: Array = []
 var _static_seen: Dictionary = {}
 var _static_paths: Dictionary = {}
 var _detached_index: int = 0
-var _stats: Dictionary = {"nodes": 0, "objects": 0, "values": 0, "shared": 0, "copied": 0}
+var _stat_nodes: int = 0
+var _stat_objects: int = 0
+var _stat_values: int = 0
+var _stat_shared: int = 0
+var _stat_copied: int = 0
 var _added_bytes: int = 0
 var _prev_nodes: Dictionary = {}
 var _prev_objects: Dictionary = {}
 var _identity: Dictionary = {}
 var _copy_stack: Array = []
 var _reaching: bool = false
+var _skip_children_config: Array = []
+var _skip_props_config: Dictionary = {}
+var _root_skip_props_config: Array = []
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
@@ -111,10 +138,12 @@ func restore(stamp_base: int) -> Dictionary:
 					target.add_child(node)
 				report.reparented += 1
 		# Live children the image does not know are retired, whatever the node's level.
-		for child in node.get_children(false):
-			if not _node_by_id.has(child.get_instance_id()):
-				node.remove_child(child)
-				_retire(child, report)
+		# A skip_children_of node's children are outside the image and stay untouched.
+		if not record.get("skip_children", false):
+			for child in node.get_children(false):
+				if not _node_by_id.has(child.get_instance_id()):
+					node.remove_child(child)
+					_retire(child, report)
 		if not record.is_root:
 			if node.get_parent() != null:
 				var last: int = node.get_parent().get_child_count(false) - 1
@@ -133,28 +162,34 @@ func restore(stamp_base: int) -> Dictionary:
 		if String(record.ref.name) != record.name:
 			record.ref.name = record.name
 
-	# c. Properties, in captured order.
+	# c. Properties, in captured order. Nodes and plain objects (a built-in class with
+	#    storage properties, e.g. RandomNumberGenerator.seed/state) both get them.
 	for record in _records:
-		if record.kind != "node" or skipped.has(record.id) or not is_instance_valid(record.ref):
+		if record.kind != "node" and record.kind != "object":
 			continue
-		var node: Node = record.ref
+		if skipped.has(record.id) or not is_instance_valid(record.ref):
+			continue
+		var object = record.ref
 		for name in record.props:
 			var entry: Dictionary = record.props[name]
 			var fresh = _restore_value(entry.value, [])
-			if _safe_equal(node.get(name), fresh):
-				continue
+			var cyclic: bool = entry.get("cycle", false)
 			var usage := int(entry.get("usage", 0))
-			var old = node.get(name)
-			node.set(name, fresh)
+			if not cyclic and _safe_equal(object.get(name), fresh):
+				continue
+			var old = object.get(name)
+			object.set(name, fresh)
 			if usage & PROPERTY_USAGE_READ_ONLY:
 				_add_missing(missing, missing_seen, record.path + "." + name + " (read-only)")
 				continue
-			if _safe_equal(node.get(name), old) and not _safe_equal(old, fresh):
+			# A cyclic value is flagged at capture and never compared with ==.
+			if not cyclic and _safe_equal(object.get(name), old) and not _safe_equal(old, fresh):
 				_add_missing(missing, missing_seen, record.path + "." + name + " (read-only)")
 				continue
 			report.props_set += 1
 
-	# d. Member vars: always set, so aliasing is rebuilt.
+	# d. Member vars: every captured var is set so aliasing is rebuilt; no value is read
+	#    back. A getter-only var is still reported as read-only.
 	for record in _records:
 		if record.kind == "shader" or skipped.has(record.id) or not is_instance_valid(record.ref):
 			continue
@@ -166,13 +201,8 @@ func restore(stamp_base: int) -> Dictionary:
 				value = entry.value
 			if entry.get("stamp", "") == "rel":
 				value = int(entry.value) + stamp_base
-			var usage := int(entry.get("usage", 0))
-			var old = object.get(name)
 			object.set(name, value)
-			if usage & PROPERTY_USAGE_READ_ONLY or entry.get("read_only", false):
-				_add_missing(missing, missing_seen, record.path + "." + name + " (read-only)")
-				continue
-			if _safe_equal(object.get(name), old) and not _safe_equal(old, value):
+			if int(entry.get("usage", 0)) & PROPERTY_USAGE_READ_ONLY or entry.get("read_only", false):
 				_add_missing(missing, missing_seen, record.path + "." + name + " (read-only)")
 				continue
 			report.vars_set += 1
@@ -275,19 +305,33 @@ static func diff(a: StateImage, b: StateImage, limit := 20) -> Array[String]:
 	return result
 
 
-## Bytes this image adds on top of `previous`: 64 per node/object record plus the
-## serialized size of every value it newly copied.
+## Bytes this image adds on top of `previous`: 64 per node/object record plus the size of
+## every value it newly copied (containers, leaves and references; kept data is one
+## reference). Values shared with `previous` add nothing.
 func added_bytes() -> int:
 	return _added_bytes
 
 
+## Instance ids of every node record in the image (roots, descendants and detached roots).
+func node_ids() -> PackedInt64Array:
+	var ids := PackedInt64Array()
+	for record in _records:
+		if record.kind == "node":
+			ids.append(int(record.id))
+	return ids
+
+
 ## Counts: {"nodes": int, "objects": int, "values": int, "shared": int, "copied": int}.
 func stats() -> Dictionary:
-	return _stats.duplicate()
+	return {"nodes": _stat_nodes, "objects": _stat_objects, "values": _stat_values,
+		"shared": _stat_shared, "copied": _stat_copied}
 
 
 func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 	_config = config.duplicate(true)
+	_skip_children_config = _config.get("skip_children_of", [])
+	_skip_props_config = _config.get("skip_props", {})
+	_root_skip_props_config = _config.get("root_skip_props", [])
 	_previous = previous
 	_prev_nodes = previous._node_by_id if previous != null else {}
 	_prev_objects = previous._object_by_id if previous != null else {}
@@ -299,7 +343,11 @@ func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 	_static_seen = {}
 	_static_paths = {}
 	_detached_index = 0
-	_stats = {"nodes": 0, "objects": 0, "values": 0, "shared": 0, "copied": 0}
+	_stat_nodes = 0
+	_stat_objects = 0
+	_stat_values = 0
+	_stat_shared = 0
+	_stat_copied = 0
 	_added_bytes = 0
 	_identity = {}
 	_copy_stack = []
@@ -345,20 +393,24 @@ func _capture_node(node: Node, parent_record, child_index: int, detached: bool, 
 		"parent_id": 0 if parent_record == null else int(parent_record.id),
 		"index": child_index, "name": String(node.name), "path": path,
 		"is_root": parent_record == null, "detached": detached, "script_path": "",
-		"props": {}, "vars": {}, "params": {}, "signals": []}
+		"props": {}, "vars": {}, "params": {}, "signals": [], "skip_children": false}
 	_node_by_id[id] = record
 	_records.append(record)
-	_stats.nodes += 1
+	_stat_nodes += 1
 	_added_bytes += 64
 	var script: Script = node.get_script() as Script
 	var script_path := "" if script == null else script.resource_path
 	record.script_path = script_path
 	if script != null:
 		_note_script(script, script_path)
+		if not _skip_children_config.is_empty():
+			record.skip_children = _name_in(_skip_children_config, script_path)
 	var is_root: bool = parent_record == null
 	_capture_node_props(record, node, script_path, is_root)
 	_capture_member_vars(record, node, script_path)
 	_capture_signals(record, node)
+	if record.skip_children:
+		return record
 	var children := node.get_children(false)
 	for i in children.size():
 		_capture_node(children[i], record, i, detached, root_index, path)
@@ -369,22 +421,61 @@ func _capture_node_props(record: Dictionary, node: Node, script_path: String, is
 	var previous_record = _prev_nodes.get(record.id) if _previous != null else null
 	var cache := _property_cache_for(node)
 	var node_class := String(node.get_class())
+	var meta_names: Array[String] = []
+	for meta_name in node.get_meta_list():
+		meta_names.append("metadata/" + String(meta_name))
+	var previous_props: Dictionary = {}
+	var same: bool = previous_record != null and previous_record.has("props")
+	var filtering := not _skip_props_config.is_empty() or (is_root and not _root_skip_props_config.is_empty())
+	if same:
+		previous_props = previous_record.props
+		var wanted := 0
+		for property in cache.props:
+			var name := String(property.name)
+			if name == "script" or name.begins_with("metadata/"):
+				# Metadata lives on the instance, not the (class, script) cache: it is
+				# added from get_meta_list() below for this node only.
+				continue
+			if filtering and _prop_skipped(node_class, name, is_root):
+				continue
+			wanted += 1
+			var previous_entry = previous_props.get(name)
+			if previous_entry == null or previous_entry.get("cycle", false) \
+					or node.get(name) != previous_entry.value:
+				same = false
+				break
+		if same:
+			for name in meta_names:
+				if filtering and _prop_skipped(node_class, name, is_root):
+					continue
+				wanted += 1
+				var previous_entry = previous_props.get(name)
+				if previous_entry == null or previous_entry.get("cycle", false) \
+						or node.get(name) != previous_entry.value:
+					same = false
+					break
+		if same and previous_props.size() != wanted:
+			same = false
+	if same:
+		# Every property is unchanged: reuse the previous record's entries wholesale.
+		record.props = previous_props
+		_stat_values += previous_props.size()
+		_stat_shared += previous_props.size()
+		_reach_section(previous_props, record.path)
+		return
 	for property in cache.props:
 		var name := String(property.name)
 		if name == "script" or name.begins_with("metadata/"):
-			# Metadata lives on the instance, not the (class, script) cache: it is added
-			# from get_meta_list() below for this node only.
 			continue
-		if _prop_skipped(node_class, name, is_root):
+		if filtering and _prop_skipped(node_class, name, is_root):
 			continue
-		record.props[name] = _make_entry(node.get(name), record.path + "." + name,
-			script_path, previous_record, "props", name, "prop", int(property.usage))
-	for meta_name in node.get_meta_list():
-		var name := "metadata/" + String(meta_name)
-		if _prop_skipped(node_class, name, is_root):
+		record.props[name] = _make_entry(node.get(name), record.path, name,
+			script_path, previous_record, "props", "prop", int(property.usage))
+	for name in meta_names:
+		if filtering and _prop_skipped(node_class, name, is_root):
 			continue
-		record.props[name] = _make_entry(node.get(name), record.path + "." + name,
-			script_path, previous_record, "props", name, "prop", PROPERTY_USAGE_STORAGE)
+		record.props[name] = _make_entry(node.get(name), record.path, name,
+			script_path, previous_record, "props", "prop", PROPERTY_USAGE_STORAGE)
 
 
 func _capture_member_vars(record: Dictionary, object: Object, script_path: String) -> void:
@@ -392,15 +483,55 @@ func _capture_member_vars(record: Dictionary, object: Object, script_path: Strin
 	var previous_record = _prev_nodes.get(record.id) if _previous != null else null
 	if record.kind == "object":
 		previous_record = _prev_objects.get(record.id) if _previous != null else null
+	var previous_vars: Dictionary = {}
+	var same: bool = previous_record != null and previous_record.has("vars")
+	if same:
+		previous_vars = previous_record.vars
+		var wanted := 0
+		for property in cache.vars:
+			var name := String(property.name)
+			if _has_config_name("skip_vars", script_path, name) or _has_config_name("skip_vars", "*", name):
+				continue
+			wanted += 1
+			if not previous_vars.has(name) or not _entry_matches(object.get(name), previous_vars[name],
+					_keep_keys(script_path, name)):
+				same = false
+				break
+		if same and previous_vars.size() != wanted:
+			same = false
+	if same:
+		# Every member var is unchanged: reuse the previous record's entries wholesale.
+		record.vars = previous_vars
+		_stat_values += previous_vars.size()
+		_stat_shared += previous_vars.size()
+		_reach_section(previous_vars, record.path)
+		return
 	for property in cache.vars:
 		var name := String(property.name)
-		if _has_config_name("skip_vars", script_path, name):
+		if _has_config_name("skip_vars", script_path, name) or _has_config_name("skip_vars", "*", name):
 			continue
-		var entry := _make_entry(object.get(name), record.path + "." + name,
-			script_path, previous_record, "vars", name, "var", int(property.usage))
+		var entry := _make_entry(object.get(name), record.path, name,
+			script_path, previous_record, "vars", "var", int(property.usage))
 		if cache.getter_only.has(name):
 			entry["read_only"] = true
 		record.vars[name] = entry
+
+
+## A reused section still has to give every object it references a record in this image.
+func _reach_section(section: Dictionary, base_path: String) -> void:
+	for name in section:
+		var entry: Dictionary = section[name]
+		if entry.has("objects"):
+			for found in entry.objects:
+				_reach_object(found, base_path + "." + String(name))
+
+
+func _entry_matches(live: Variant, entry: Dictionary, keep_keys: Array) -> bool:
+	if entry.get("cycle", false):
+		return false
+	if entry.get("by_ref", false):
+		return is_same(live, entry.value)
+	return _opaque_equal(live, entry.value, _kept_set(keep_keys))
 
 
 func _capture_shader(record: Dictionary, material: ShaderMaterial) -> void:
@@ -413,17 +544,25 @@ func _capture_shader(record: Dictionary, material: ShaderMaterial) -> void:
 		if name.is_empty():
 			continue
 		record.params[name] = _make_entry(material.get_shader_parameter(name),
-			record.path + ".param:" + name, "", previous_record, "params", name, "param", 0)
+			record.path, name, "", previous_record, "params", "param", 0, "param:" + name)
 
 
 func _capture_object(record: Dictionary, object: Object) -> void:
 	record.vars = {}
 	record.params = {}
+	record.props = {}
 	var script: Script = object.get_script() as Script
 	var script_path := "" if script == null else script.resource_path
 	record.script_path = script_path
 	if script != null:
 		_note_script(script, script_path)
+	var previous_record = _prev_objects.get(record.id) if _previous != null else null
+	for property in _property_cache_for(object).props:
+		var name := String(property.name)
+		if name == "script":
+			continue
+		record.props[name] = _make_entry(object.get(name), record.path, name,
+			script_path, previous_record, "props", "prop", int(property.usage))
 	_capture_member_vars(record, object, script_path)
 	_capture_signals(record, object)
 
@@ -459,17 +598,17 @@ func _note_script(script: Script, script_path: String) -> void:
 		if not static_names.has(key):
 			continue
 		var path := "static:%s.%s" % [script_path, key]
-		var entry := _make_entry(script.get(key), path, script_path, null, "statics", key, "static",
-			int(static_names[key]))
+		var entry := _make_entry(script.get(key), "static:" + script_path, key, script_path,
+			null, "statics", "static", int(static_names[key]))
 		_static_records.append({"script": script, "script_path": script_path, "name": key,
 			"path": path, "entry": entry})
 
 
-func _make_entry(value: Variant, path: String, script_path: String, previous_record,
-		section: String, name: String, field_kind: String, usage: int) -> Dictionary:
-	_stats.values += 1
-	var entry := {"value": null, "objects": [], "shared": false, "copied": false,
-		"by_ref": false, "stamp": "", "usage": usage, "bytes": 0}
+func _make_entry(value: Variant, record_path: String, name: String, script_path: String,
+		previous_record, section: String, field_kind: String, usage: int,
+		path_name: String = "") -> Dictionary:
+	_stat_values += 1
+	var entry := {"value": null, "by_ref": false, "stamp": "", "usage": usage, "bytes": 0}
 	var stamp := ""
 	if field_kind == "var" or field_kind == "static":
 		if _name_in(_config.get("frame_stamps", {}).get(script_path, []), name) and typeof(value) == TYPE_INT:
@@ -480,146 +619,279 @@ func _make_entry(value: Variant, path: String, script_path: String, previous_rec
 				stamp = "raw"
 	entry.stamp = stamp
 	if field_kind != "prop" and field_kind != "param" and _has_config_name("by_reference", script_path, name):
+		# Opaque: the live reference is the stored value, counted as one reference.
 		entry.value = value
 		entry.by_ref = true
+		entry.bytes = 8
+		_added_bytes += 8
 		return entry
 	var previous_entry = null
 	if previous_record != null and previous_record.has(section):
 		previous_entry = previous_record[section].get(name)
-	if previous_entry != null and not previous_entry.by_ref and _shareable(value, previous_entry.value):
-		entry.value = previous_entry.value
-		entry.objects = previous_entry.objects
-		entry.shared = true
-		_stats.shared += 1
-		_register_identity(value, entry.value, entry.objects)
-		for found in entry.objects:
-			_reach_object(found, path)
+	var has_previous := previous_entry != null
+	if has_previous:
+		has_previous = not previous_entry.get("by_ref", false) and not previous_entry.get("cycle", false)
+	var previous_value = previous_entry.value if has_previous else null
+	var kind := typeof(value)
+	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY and kind != TYPE_OBJECT and not (kind in _PACKED_TYPES):
+		# Fast path for the common leaf: no copy pass, no alias bookkeeping.
+		if has_previous and typeof(previous_value) == kind and previous_value == value:
+			entry.value = previous_value
+			_stat_shared += 1
+			return entry
+		entry.value = value
+		entry.bytes = _leaf_bytes(value)
+		_stat_copied += 1
+		_added_bytes += entry.bytes
 		return entry
 	var keep := _keep_keys(script_path, name) if field_kind == "var" else []
-	var copied := _copy_value(value, path, keep)
+	var path_name_used := path_name if not path_name.is_empty() else name
+	var copied := _copy_value(value, record_path + "." + path_name_used, keep, previous_value, has_previous)
 	entry.value = copied.value
-	entry.objects = copied.objects
-	entry.copied = true
 	entry.bytes = copied.bytes
-	_stats.copied += 1
+	if not copied.objects.is_empty():
+		entry.objects = copied.objects
+	if copied.cycle:
+		entry.cycle = true
+	if copied.reused:
+		_stat_shared += 1
+	else:
+		_stat_copied += 1
 	_added_bytes += copied.bytes
 	return entry
 
 
-func _shareable(live: Variant, stored: Variant) -> bool:
-	var kind := typeof(live)
-	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
-		return false
-	if typeof(stored) != kind:
-		return false
-	if kind == TYPE_ARRAY:
-		if (live as Array).is_empty():
-			return false
-		if (live as Array).is_typed() != (stored as Array).is_typed():
-			return false
-		if (live as Array).is_typed():
-			var a: Array = live
-			var b: Array = stored
-			if a.get_typed_builtin() != b.get_typed_builtin():
-				return false
-			if a.get_typed_class_name() != b.get_typed_class_name():
-				return false
-			if a.get_typed_script() != b.get_typed_script():
-				return false
-	else:
-		if (live as Dictionary).is_empty():
-			return false
-	if _has_cycle(live) or _has_cycle(stored):
-		return false
-	return live == stored
-
-
-func _register_identity(original: Variant, copy: Variant, found: Array) -> void:
-	var key := _hash_key(original)
+func _register_identity_at(key: int, original: Variant, copy: Variant, found: Array) -> Array:
+	var flag := [false]
 	var bucket: Array = _identity.get(key, [])
-	bucket.append([original, copy, found])
+	bucket.append([original, copy, found, flag])
 	_identity[key] = bucket
+	return flag
 
 
-func _copy_value(value: Variant, path: String, keep_keys: Array) -> Dictionary:
+func _copy_value(value: Variant, path: String, keep_keys: Array, previous_value: Variant = null,
+		has_previous: bool = false) -> Dictionary:
 	var found: Array = []
-	var copy = _copy_inner(value, path, keep_keys, found)
-	var size := 0
-	if not _has_cycle(value):
-		size = var_to_bytes(copy).size()
-	return {"value": copy, "objects": found, "bytes": size}
+	var state := {"bytes": 0, "cycle": false, "reused": false}
+	var copy = _copy_inner(value, path, _kept_set(keep_keys), found, state,
+		previous_value, has_previous, true)
+	return {"value": copy, "objects": found, "bytes": int(state.bytes),
+		"cycle": bool(state.cycle), "reused": bool(state.reused)}
 
 
-func _copy_inner(value: Variant, path: String, keep_keys: Array, found: Array) -> Variant:
+## Copy a value, rebuilding the aliasing inside one capture. When `has_previous` is set the
+## previous image's stored value is passed down in parallel: any value equal to it (with
+## kept data compared by reference only) is reused instead of copied, so an unchanged
+## subtree adds no bytes. Cycles are found by the copy stack; an entry that met one is
+## flagged by the caller and never shared or compared again.
+func _copy_inner(value: Variant, path: String, kept: Variant, found: Array, state: Dictionary,
+		previous_value: Variant = null, has_previous: bool = false, top: bool = false) -> Variant:
 	var kind := typeof(value)
 	if kind == TYPE_ARRAY:
 		var source: Array = value
 		if source.is_empty():
+			if has_previous and typeof(previous_value) == TYPE_ARRAY \
+					and (previous_value as Array).is_empty() \
+					and _arrays_compatible(source, previous_value):
+				if top:
+					state.reused = true
+				return previous_value
+			state.bytes = int(state.bytes) + 16
 			return source.duplicate(false)
 		for pair in _copy_stack:
 			if is_same(pair[0], source):
+				state.cycle = true
+				for stacked in _copy_stack:
+					stacked[2][0] = true
 				return pair[1]
-		var key := _hash_key(source)
+		var key := _hash_key(source, kept)
 		var bucket: Array = _identity.get(key, [])
 		for pair in bucket:
 			if is_same(pair[0], source):
 				found.append_array(pair[2])
+				if pair[3][0]:
+					state.cycle = true
 				return pair[1]
+		var shared: Array = []
+		var can_share := has_previous and typeof(previous_value) == TYPE_ARRAY
+		if can_share:
+			can_share = _arrays_compatible(source, previous_value) \
+				and _opaque_equal(source, previous_value, kept, shared)
+		if can_share:
+			for shared_object in shared:
+				_reach_object(shared_object, path)
+			found.append_array(shared)
+			_register_identity_at(key, source, previous_value, shared)
+			if top:
+				state.reused = true
+			return previous_value
 		var copy: Array = source.duplicate(false)
 		var here: Array = []
-		_register_identity(source, copy, here)
-		_copy_stack.append([source, copy])
+		var flag := _register_identity_at(key, source, copy, here)
+		_copy_stack.append([source, copy, flag])
+		state.bytes = int(state.bytes) + 16
+		var has_previous_array := has_previous and typeof(previous_value) == TYPE_ARRAY
+		var previous_array: Array = previous_value if has_previous_array else []
 		for i in source.size():
-			copy[i] = _copy_inner(source[i], path + "[" + str(i) + "]", keep_keys, here)
+			var child_previous = null
+			var child_has := false
+			if has_previous_array and i < previous_array.size():
+				child_previous = previous_array[i]
+				child_has = true
+			copy[i] = _copy_inner(source[i], path + "[" + str(i) + "]", kept, here, state,
+				child_previous, child_has)
 		_copy_stack.pop_back()
 		found.append_array(here)
 		return copy
 	if kind == TYPE_DICTIONARY:
 		var source: Dictionary = value
 		if source.is_empty():
+			if has_previous and typeof(previous_value) == TYPE_DICTIONARY \
+					and (previous_value as Dictionary).is_empty():
+				if top:
+					state.reused = true
+				return previous_value
+			state.bytes = int(state.bytes) + 16
 			return source.duplicate(false)
 		for pair in _copy_stack:
 			if is_same(pair[0], source):
+				state.cycle = true
+				for stacked in _copy_stack:
+					stacked[2][0] = true
 				return pair[1]
-		var key := _hash_key(source)
+		var key := _hash_key(source, kept)
 		var bucket: Array = _identity.get(key, [])
 		for pair in bucket:
 			if is_same(pair[0], source):
 				found.append_array(pair[2])
+				if pair[3][0]:
+					state.cycle = true
 				return pair[1]
+		var shared: Array = []
+		var can_share := has_previous and typeof(previous_value) == TYPE_DICTIONARY \
+			and _opaque_equal(source, previous_value, kept, shared)
+		if can_share:
+			for shared_object in shared:
+				_reach_object(shared_object, path)
+			found.append_array(shared)
+			_register_identity_at(key, source, previous_value, shared)
+			if top:
+				state.reused = true
+			return previous_value
 		var copy: Dictionary = source.duplicate(false)
 		var here: Array = []
-		_register_identity(source, copy, here)
-		_copy_stack.append([source, copy])
+		var flag := _register_identity_at(key, source, copy, here)
+		_copy_stack.append([source, copy, flag])
+		state.bytes = int(state.bytes) + 16
+		var has_previous_dict := has_previous and typeof(previous_value) == TYPE_DICTIONARY
+		var previous_dict: Dictionary = previous_value if has_previous_dict else {}
 		for dict_key in source:
 			if typeof(dict_key) == TYPE_OBJECT:
 				if _reaching:
 					_reach_object(dict_key, path)
 				here.append(dict_key)
-			var kept := false
-			for listed in keep_keys:
-				if String(listed) == String(dict_key):
-					kept = true
-					break
-			if kept:
+			if kept != null and (kept as Dictionary).has(dict_key):
 				copy[dict_key] = source[dict_key]
-			else:
-				copy[dict_key] = _copy_inner(source[dict_key],
-					path + "[" + String(dict_key) + "]", keep_keys, here)
+				state.bytes = int(state.bytes) + 8
+				continue
+			var child_previous = null
+			var child_has := false
+			if has_previous_dict and previous_dict.has(dict_key):
+				child_previous = previous_dict[dict_key]
+				child_has = true
+			copy[dict_key] = _copy_inner(source[dict_key],
+				path + "[" + String(dict_key) + "]", kept, here, state, child_previous, child_has)
 		_copy_stack.pop_back()
 		found.append_array(here)
 		return copy
 	if kind in _PACKED_TYPES:
+		if has_previous and typeof(previous_value) == kind and previous_value == value:
+			if top:
+				state.reused = true
+			return previous_value
 		# Godot shares a packed array's buffer through a Dictionary/Array; capture a real
 		# copy so a later in-place append cannot mutate the image's captured state.
+		state.bytes = int(state.bytes) + _packed_bytes(value)
 		return value.duplicate()
 	if kind == TYPE_OBJECT:
 		var object: Object = value
 		if _reaching:
 			_reach_object(object, path)
 		found.append(object)
+		if has_previous and typeof(previous_value) == TYPE_OBJECT and is_same(previous_value, object):
+			if top:
+				state.reused = true
+			return previous_value
+		state.bytes = int(state.bytes) + 8
 		return object
+	if has_previous and typeof(previous_value) == kind and previous_value == value:
+		if top:
+			state.reused = true
+		return previous_value
+	state.bytes = int(state.bytes) + _leaf_bytes(value)
 	return value
+
+
+## Kept dictionary entries are stored by reference and never descended into.
+func _kept_set(keep_keys: Array) -> Variant:
+	if keep_keys.is_empty():
+		return null
+	var kept := {}
+	for listed in keep_keys:
+		kept[String(listed)] = true
+	return kept
+
+
+func _arrays_compatible(a: Array, b: Array) -> bool:
+	if a.is_typed() != b.is_typed():
+		return false
+	if a.is_typed():
+		if a.get_typed_builtin() != b.get_typed_builtin():
+			return false
+		if a.get_typed_class_name() != b.get_typed_class_name():
+			return false
+		if a.get_typed_script() != b.get_typed_script():
+			return false
+	return true
+
+
+## Equality of a live value and a stored copy with kept data opaque: containers compare
+## their non-kept values, kept entries must be the same reference. The stored side never
+## contains a cycle (a cyclic entry is never offered for sharing), so this terminates.
+func _opaque_equal(a: Variant, b: Variant, kept: Variant, objects: Variant = null) -> bool:
+	var kind := typeof(a)
+	if kind != typeof(b):
+		return false
+	if kind == TYPE_ARRAY:
+		var left: Array = a
+		var right: Array = b
+		if left.size() != right.size() or not _arrays_compatible(left, right):
+			return false
+		for i in left.size():
+			if not _opaque_equal(left[i], right[i], kept, objects):
+				return false
+		return true
+	if kind == TYPE_DICTIONARY:
+		var left: Dictionary = a
+		var right: Dictionary = b
+		if left.size() != right.size():
+			return false
+		for key in left:
+			if not right.has(key):
+				return false
+			if kept != null and (kept as Dictionary).has(key):
+				if not is_same(left[key], right[key]):
+					return false
+			elif not _opaque_equal(left[key], right[key], kept, objects):
+				return false
+		return true
+	if kind == TYPE_OBJECT:
+		if not is_same(a, b):
+			return false
+		if objects != null and a != null and is_instance_valid(a):
+			(objects as Array).append(a)
+		return true
+	return a == b
 
 
 func _reach_object(object: Object, path: String) -> void:
@@ -652,7 +924,7 @@ func _reach_object(object: Object, path: String) -> void:
 		"params": {}, "signals": []}
 	_object_by_id[record.id] = record
 	_records.append(record)
-	_stats.objects += 1
+	_stat_objects += 1
 	_added_bytes += 64
 	if object is ShaderMaterial:
 		record.kind = "shader"
@@ -664,7 +936,8 @@ func _reach_object(object: Object, path: String) -> void:
 
 func _restore_value(value: Variant, keep_keys: Array) -> Variant:
 	var found: Array = []
-	return _copy_inner(value, "", keep_keys, found)
+	var state := {"bytes": 0, "cycle": false, "reused": false}
+	return _copy_inner(value, "", _kept_set(keep_keys), found, state)
 
 
 func _restore_signals(record: Dictionary, report: Dictionary) -> void:
@@ -725,14 +998,13 @@ func _add_missing(missing: Array[String], seen: Dictionary, line: String) -> voi
 
 func _prop_skipped(node_class: String, name: String, is_root: bool) -> bool:
 	if is_root:
-		for listed in _config.get("root_skip_props", []):
+		for listed in _root_skip_props_config:
 			if String(listed) == name:
 				return true
-	var table: Dictionary = _config.get("skip_props", {})
-	for listed_class in table:
+	for listed_class in _skip_props_config:
 		var parent := String(listed_class)
 		if node_class == parent or ClassDB.is_parent_class(parent, node_class):
-			for listed in table[listed_class]:
+			for listed in _skip_props_config[listed_class]:
 				if String(listed) == name:
 					return true
 	return false
@@ -788,47 +1060,68 @@ func _property_cache_for(object: Object) -> Dictionary:
 	return built
 
 
-func _hash_key(value: Variant) -> int:
-	if _has_cycle(value):
-		return -1
-	return value.hash()
+## Alias-table key: a shallow mix of the immediate children, skipping keep-key entries so
+## a record's key never hashes its timeline arrays. Nested containers contribute their type
+## only (the bucket is resolved exactly with is_same), which keeps the key free of any deep
+## walk and safe on cyclic values.
+func _hash_key(value: Variant, kept: Variant = null) -> int:
+	var kind := typeof(value)
+	if kind == TYPE_ARRAY:
+		var source: Array = value
+		var h := (17 + kind * 31) * 1000003 + source.size()
+		for item in source:
+			var item_kind := typeof(item)
+			var part: int = hash(item) if item_kind != TYPE_ARRAY and item_kind != TYPE_DICTIONARY else 17 + item_kind * 31
+			h = (h * 1000003 + part) & 0x7FFFFFFF
+		return h
+	if kind == TYPE_DICTIONARY:
+		var source: Dictionary = value
+		var h := (17 + kind * 31) * 1000003 + source.size()
+		for dict_key in source:
+			if kept != null and (kept as Dictionary).has(dict_key):
+				continue
+			var key_kind := typeof(dict_key)
+			var key_part: int = hash(dict_key) if key_kind != TYPE_ARRAY and key_kind != TYPE_DICTIONARY else 17 + key_kind * 31
+			h = (h * 1000003 + key_part) & 0x7FFFFFFF
+			var child = source[dict_key]
+			var child_kind := typeof(child)
+			var child_part: int = hash(child) if child_kind != TYPE_ARRAY \
+				and child_kind != TYPE_DICTIONARY else 17 + child_kind * 31
+			h = (h * 1000003 + child_part) & 0x7FFFFFFF
+		return h
+	return hash(value)
 
 
-## Deep equality that does not recurse into a self-containing container (Godot reports
-## "max recursion" from Array/Dictionary ==). A cyclic value is never considered equal
-## for the read-only probe, which is conservative and keeps the restore path quiet.
+## Plain equality for the property probe. Callers skip entries whose copy met a cycle.
 func _safe_equal(a: Variant, b: Variant) -> bool:
-	if _has_cycle(a) or _has_cycle(b):
-		return false
 	return a == b
 
 
-func _has_cycle(value: Variant) -> bool:
-	var ancestors: Array = []
-	return _has_cycle_from(value, ancestors)
-
-
-func _has_cycle_from(value: Variant, ancestors: Array) -> bool:
+## Approximate bytes a freshly copied value adds. Containers count their own header and
+## each leaf; references count one pointer. Kept data is one reference.
+func _leaf_bytes(value: Variant) -> int:
 	var kind := typeof(value)
-	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
-		return false
-	for ancestor in ancestors:
-		if is_same(ancestor, value):
-			return true
-	ancestors.append(value)
-	var cyclic := false
-	if kind == TYPE_ARRAY:
+	if kind == TYPE_NIL:
+		return 0
+	if kind == TYPE_BOOL or kind == TYPE_INT or kind == TYPE_FLOAT:
+		return 8
+	if kind == TYPE_STRING or kind == TYPE_STRING_NAME or kind == TYPE_NODE_PATH:
+		return 4 + String(value).to_utf8_buffer().size()
+	if _LEAF_COMPONENTS.has(kind):
+		return 8 * int(_LEAF_COMPONENTS[kind])
+	if kind == TYPE_OBJECT or kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+		return 8
+	return 8
+
+
+func _packed_bytes(value: Variant) -> int:
+	var kind := typeof(value)
+	if kind == TYPE_PACKED_STRING_ARRAY:
+		var total := 0
 		for item in value:
-			if _has_cycle_from(item, ancestors):
-				cyclic = true
-				break
-	else:
-		for key in value:
-			if _has_cycle_from(value[key], ancestors):
-				cyclic = true
-				break
-	ancestors.pop_back()
-	return cyclic
+			total += 4 + String(item).to_utf8_buffer().size()
+		return total
+	return int(value.size()) * int(_PACKED_ELEMENT_BYTES.get(kind, 1))
 
 
 func _build_view() -> Dictionary:
@@ -843,19 +1136,35 @@ func _build_view() -> Dictionary:
 			key = key + "#" + str(suffix)
 		var fields := {}
 		for name in record.props:
-			fields["prop:" + String(name)] = _token(record.props[name].value)
+			fields["prop:" + String(name)] = _token_entry(record.props[name], [])
 		for name in record.vars:
-			fields["var:" + String(name)] = _token(record.vars[name].value)
+			fields["var:" + String(name)] = _token_entry(record.vars[name],
+				_keep_keys(record.script_path, name))
 		for name in record.params:
-			fields["param:" + String(name)] = _token(record.params[name].value)
+			fields["param:" + String(name)] = _token_entry(record.params[name], [])
 		fields["signals"] = _signals_token(record.signals)
 		records[key] = {"path": record.path, "name": record.name, "fields": fields}
 		order.append(key)
 	var statics := {}
 	for static_record in _static_records:
 		var key := "static:%s.%s" % [static_record.script_path, static_record.name]
-		statics[key] = _token(static_record.entry.value)
+		statics[key] = _token_entry(static_record.entry, [])
 	return {"order": order, "records": records, "statics": statics}
+
+
+## One field's token: a relative frame stamp depends on when the capture ran, a value
+## stored by reference is one native hash. Kept dictionary entries are tokenised the same
+## way inside `_token`.
+func _token_entry(entry: Dictionary, keep_keys: Array) -> String:
+	if String(entry.get("stamp", "")) == "rel":
+		return "stamp:past"
+	if entry.get("by_ref", false):
+		return _token_kept(entry.value)
+	return _token(entry.value, null, _kept_set(keep_keys))
+
+
+func _token_kept(value: Variant) -> String:
+	return "kept:" + str(hash(value))
 
 
 func _signals_token(signals: Array) -> String:
@@ -867,7 +1176,7 @@ func _signals_token(signals: Array) -> String:
 	return "|".join(parts)
 
 
-func _token(value: Variant, seen = null) -> String:
+func _token(value: Variant, seen = null, kept: Variant = null) -> String:
 	if seen == null:
 		seen = []
 	var kind := typeof(value)
@@ -887,7 +1196,7 @@ func _token(value: Variant, seen = null) -> String:
 		seen.append(source)
 		var parts: Array[String] = []
 		for item in source:
-			parts.append(_token(item, seen))
+			parts.append(_token(item, seen, kept))
 		seen.pop_back()
 		return "[" + ",".join(parts) + "]"
 	if kind == TYPE_DICTIONARY:
@@ -898,7 +1207,10 @@ func _token(value: Variant, seen = null) -> String:
 		seen.append(source)
 		var pairs: Array = []
 		for key in source:
-			pairs.append([_token(key, seen), _token(source[key], seen)])
+			if kept != null and (kept as Dictionary).has(key):
+				pairs.append([_token(key, seen, kept), _token_kept(source[key])])
+			else:
+				pairs.append([_token(key, seen, kept), _token(source[key], seen, kept)])
 		pairs.sort_custom(func(a, b): return String(a[0]) < String(b[0]))
 		seen.pop_back()
 		var parts: Array[String] = []
