@@ -4,6 +4,11 @@ extends RefCounted
 ## runs the main scene in a 700×510 SubViewport (the original stage, one unit per pixel),
 ## replays a case's input commands frame by frame and, at each `capture`, asks the caller to
 ## write the node dump and a PNG.
+## `position()` reports the frame start a step or trace is waiting on, and `run_from` starts a
+## runner again from such a position, so the playground's history can restore a keyframe and
+## let the case go on without replaying it. `wants_frame` is true only from just before the
+## runner's `tree.process_frame` await until it resumes, which is the only point a position
+## means anything.
 ## Run with `--fixed-fps <swf rate>` so every frame advances by exactly one SWF frame. The
 ## round host is stepped by the case's frames too (`Game.capture_clock`), not by the window's
 ## own `_process`: a delayed or occluded draw must not give the round extra ticks.
@@ -46,6 +51,13 @@ var log: Array = []
 var on_capture: Callable
 ## Called with (trace name, tick) after each trace tick's frame is drawn.
 var on_trace_tick: Callable
+## True only while the runner waits at a frame start, just before `tree.process_frame`
+## resumes: the point `position` describes.
+var wants_frame := false
+## The action being run, its part ("step" or "trace") and the frames of it done so far.
+var _action_index := 0
+var _phase := "step"
+var _done := 0
 ## When non-empty, `run` stops at that capture's frame-drawn point (the playground pauses).
 var stop_at_capture := ""
 ## The playground's pause point (-1: none, as in the comparison). While `run` runs, it waits
@@ -78,6 +90,28 @@ func run(case: Dictionary) -> void:
 	finished.emit()
 
 
+## Start `case` again from `position()`: `frame`, the between-frames flags and the action's
+## part (`phase`, `done` frames into it) come from `pos`; later actions run as in `run`.
+func run_from(case: Dictionary, pos: Dictionary) -> void:
+	frame = int(pos.get("frame", 0))
+	_between_frames = bool(pos.get("between_frames", false))
+	_capture_frame_ticked = bool(pos.get("capture_frame_ticked", false))
+	running = true
+	await _run_actions(case, int(pos.get("action_index", 0)), String(pos.get("phase", "step")),
+		int(pos.get("done", 0)))
+	running = false
+	is_paused = false
+	finished.emit()
+
+
+## Where the runner stands at a frame start. Meaningful only while `wants_frame` is true:
+## then `action_index` is the action being run, `phase` its part ("step" or "trace") and
+## `done` the frames already completed in it, with the frame and flags `run_from` restores.
+func position() -> Dictionary:
+	return {"action_index": _action_index, "phase": _phase, "done": _done, "frame": frame,
+		"between_frames": _between_frames, "capture_frame_ticked": _capture_frame_ticked}
+
+
 ## Go on from a pause and pause again before frame `target` is passed (-1: run to the end).
 func resume_to(target: int) -> void:
 	pause_frame = target
@@ -101,18 +135,28 @@ func _maybe_pause() -> void:
 	is_paused = false
 
 
-func _run_actions(case: Dictionary) -> void:
+## Replay the case's actions from `start_index`. `start_phase`/`start_done` resume inside that
+## action's part (a `run_from` position) and are ignored on the later actions.
+func _run_actions(case: Dictionary, start_index := 0, start_phase := "step", start_done := 0) -> void:
 	var actions: Array = case.actions
-	for step_index in actions.size():
+	for step_index in range(start_index, actions.size()):
 		if _cancelled: return
 		var action: Dictionary = actions[step_index]
-		if action.has("command") or action.has("godot_command"):
+		_action_index = step_index
+		# A `run_from` in a trace resumes after the action's command and capture parts.
+		var resuming := step_index == start_index
+		var in_trace := resuming and start_phase == "trace"
+		if not in_trace and (action.has("command") or action.has("godot_command")):
 			# `godot_command` replaces the input where an owner edit moved its target
 			# (the case says why); the reference player always runs `command`.
+			_phase = "step"
+			_done = 0
 			var words: PackedStringArray = String(action.get("godot_command", action.get("command"))).split(" ", false)
 			match words[0]:
 				"step":
-					await step(int(words[1]))
+					var total := int(words[1])
+					var done := start_done if resuming else 0
+					await step(maxi(0, total - done), done)
 				"click":
 					var at := Vector2(float(words[1]), float(words[2]))
 					mouse_move(at)
@@ -161,7 +205,7 @@ func _run_actions(case: Dictionary) -> void:
 					log.append({"frame": frame, "note": "seed %s applied to the app's Math.random" % words[1]})
 				_:
 					log.append({"frame": frame, "note": "ignored command " + " ".join(words)})
-		if action.has("capture"):
+		if not in_trace and action.has("capture"):
 			if not _between_frames: await wait_frame_drawn()
 			_between_frames = true
 			var name: String = action.capture
@@ -173,11 +217,15 @@ func _run_actions(case: Dictionary) -> void:
 		if action.has("trace"):
 			# A trace (tools/compare/tick_trace.py): one frame at a time, the scene after each, as
 			# `step 1` and a capture would, without the PNG (traces compare state only).
-			for tick in int(action.ticks):
+			_phase = "trace"
+			_done = start_done if in_trace else 0
+			for tick in range(_done, int(action.ticks)):
 				if pause_frame >= 0: await _maybe_pause()
 				if _cancelled: return
 				_between_frames = false
+				wants_frame = true
 				await tree.process_frame
+				wants_frame = false
 				frame += 1
 				tick_capture_frame()
 				await wait_frame_drawn()
@@ -185,10 +233,13 @@ func _run_actions(case: Dictionary) -> void:
 				if on_trace_tick.is_valid():
 					on_trace_tick.call(action.trace, tick)
 				if tree.paused: tree.paused = false
+				_done = tick + 1
 
 
-## The `step N` loop: advance N frames, one host round step each.
-func step(frames: int) -> void:
+## The `step N` loop: advance N frames, one host round step each. `done` is the frames of the
+## part already completed when a `run_from` position resumes it mid-step.
+func step(frames: int, done := 0) -> void:
+	_done = done
 	_between_frames = false
 	for i in frames:
 		if pause_frame >= 0:
@@ -196,9 +247,12 @@ func step(frames: int) -> void:
 			if _cancelled: return
 			# Keys pushed while paused (`key`) must not count as this frame's.
 			_between_frames = false
+		wants_frame = true
 		await tree.process_frame
+		wants_frame = false
 		frame += 1
 		tick_capture_frame()
+		_done += 1
 
 
 ## Finish the current captured frame at its host pre-draw point. The capture window is kept
