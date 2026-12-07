@@ -14,13 +14,15 @@ extends Node
 ## as the comparison does, then goes to the diverging frame itself (a capture, or a trace's tick)
 ## and shows that scene's rows.
 ##
-## Dumps go to `<repo>/.scratch/playground/diff/<case>/`. Python: PLAYGROUND_PYTHON, else
+## Dumps go to the playground session's temporary folder (`session_dir`/diff/<case>/), deleted
+## with the session. Python: PLAYGROUND_PYTHON, else
 ## `.scratch/venv312/bin/python`, else python3 (the node diff needs no numpy).
 
 const NodeRects := preload("res://tools/playground/node_rects.gd")
 const GOLDEN_COLOUR := Color(1.0, 0.85, 0.1, 0.95)
 const GODOT_COLOUR := Color(1.0, 0.2, 0.9, 0.95)
 const ROW_LIMIT := 200
+const FREE_PLAY_NOTE := "Nothing to compare in free play: a diff needs a case's golden. Pick a case in the Compare tab and Load it."
 
 var playground: Node
 var diff_button: Button
@@ -81,7 +83,10 @@ func setup(playground_node: Node) -> void:
 ## Diff the stage against the golden scene for the current frame (see the class notes).
 ## Returns the parsed result ({} on failure; the summary says why).
 func diff_current() -> Dictionary:
-	if _busy or playground.runner == null or String(playground.case_name).is_empty():
+	if _busy or playground.runner == null:
+		return {}
+	if playground.get("mode") == "free" or String(playground.case_name).is_empty():
+		_set_summary(FREE_PLAY_NOTE)
 		return {}
 	var frame := int(playground.runner.frame)
 	var scene := scene_at(frame)
@@ -131,7 +136,10 @@ func frame_of(first: Dictionary) -> int:
 ## Replay the whole case writing every dump the comparison writes, diff them all, then load the
 ## capture at or after the first divergence.
 func find_first_divergence() -> void:
-	if _busy or String(playground.case_name).is_empty():
+	if _busy:
+		return
+	if playground.get("mode") == "free" or String(playground.case_name).is_empty():
+		_set_summary(FREE_PLAY_NOTE)
 		return
 	_busy = true
 	_set_buttons(false)
@@ -252,9 +260,23 @@ func _on_row_selected(index: int) -> void:
 	marker.queue_redraw()
 
 
-func _on_case_loaded(_case: String, capture: String) -> void:
+func _on_case_loaded(case_loaded_name: String, capture: String) -> void:
 	if _busy:
 		return
+	if case_loaded_name.is_empty():
+		# Free play: no golden to diff against.
+		_capture = ""
+		rows.clear()
+		_row_data.clear()
+		rows.visible = false
+		detail.visible = false
+		_golden_rect = Rect2()
+		_godot_rect = Rect2()
+		marker.queue_redraw()
+		_set_buttons(false)
+		summary.text = FREE_PLAY_NOTE
+		return
+	_set_buttons(true)
 	if capture != _capture:
 		rows.clear()
 		_row_data.clear()
@@ -280,7 +302,11 @@ func _capture_at(frame: int) -> String:
 
 
 func _clean_dir() -> String:
-	var out := ProjectSettings.globalize_path("res://").path_join(".scratch/playground/diff").path_join(String(playground.case_name))
+	# In the session's temporary folder (deleted with the session), never the workspace.
+	var base := String(playground.get("session_dir"))
+	if base.is_empty():
+		base = OS.get_temp_dir().path_join("bomb-it-playground")
+	var out := base.path_join("diff").path_join(String(playground.case_name))
 	DirAccess.make_dir_recursive_absolute(out)
 	var dir := DirAccess.open(out)
 	if dir != null:

@@ -173,6 +173,10 @@ func set_mode(index: int) -> void:
 
 func _on_case_loaded(case_name: String, capture_name: String) -> void:
 	_clear_reference()
+	# Free play has no original frame to show.
+	_mode_option.disabled = case_name.is_empty()
+	if case_name.is_empty() and _mode_option.selected != OFF:
+		set_mode(OFF)
 	if capture_name.is_empty():
 		_refresh_status()
 		return
@@ -316,6 +320,9 @@ func _clear_reference() -> void:
 
 
 func _refresh_status() -> void:
+	if _playground.get("mode") == "free":
+		_status.text = "Nothing to compare in free play: the original's frame belongs to a case's load point. Load one in the Compare tab."
+		return
 	if _texture == null:
 		_status.text = "no local reference (record on the SWF machine)"
 		return

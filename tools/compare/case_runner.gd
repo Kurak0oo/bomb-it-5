@@ -54,6 +54,9 @@ var on_trace_tick: Callable
 ## True only while the runner waits at a frame start, just before `tree.process_frame`
 ## resumes: the point `position` describes.
 var wants_frame := false
+## When set, the runner's own input events go through it instead of `viewport.push_input`
+## (the playground runs the app only on game frames and turns it on for the push).
+var push_input: Callable
 ## The action being run, its part ("step" or "trace") and the frames of it done so far.
 var _action_index := 0
 var _phase := "step"
@@ -332,7 +335,7 @@ func mouse_move(at: Vector2) -> void:
 	var event := InputEventMouseMotion.new()
 	event.position = at
 	event.global_position = at
-	viewport.push_input(event)
+	_push(event)
 
 
 func mouse_button(at: Vector2, pressed: bool) -> void:
@@ -341,7 +344,7 @@ func mouse_button(at: Vector2, pressed: bool) -> void:
 	event.position = at
 	event.global_position = at
 	event.pressed = pressed
-	viewport.push_input(event)
+	_push(event)
 
 
 func key(name: String, pressed: bool) -> void:
@@ -349,7 +352,12 @@ func key(name: String, pressed: bool) -> void:
 	event.keycode = KEYS.get(name, KEY_NONE)
 	event.physical_keycode = event.keycode
 	event.pressed = pressed
-	viewport.push_input(event)
+	_push(event)
+
+
+func _push(event: InputEvent) -> void:
+	if push_input.is_valid(): push_input.call(event)
+	else: viewport.push_input(event)
 
 
 ## Frames the case steps from after action `at` until its capture `capture`.
