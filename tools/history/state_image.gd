@@ -1934,13 +1934,51 @@ func _safe_equal(a: Variant, b: Variant) -> bool:
 	return a == b
 
 
+## Godot names a node added without a name `@<Class>@<n>`, where n is a process-wide
+## counter: the number says how many unnamed nodes the process made before, not what the
+## state is. The digest/diff view drops it wherever it appears in a path or a name, so a
+## rebuilt run or a keyframe image of the same state has the same keys. Names cannot
+## contain '@', so only generated names match; an object record path such as
+## `0/R/@Node2D@12.var:peer` is normalised too.
+func _view_auto_names(text: String) -> String:
+	var out := text
+	var search := 0
+	while true:
+		var first := out.find("@", search)
+		if first < 0:
+			break
+		var i := first + 1
+		if i < out.length() and _auto_name_char(out.unicode_at(i), true):
+			i += 1
+			while i < out.length() and _auto_name_char(out.unicode_at(i), false):
+				i += 1
+			if i < out.length() and out.unicode_at(i) == 64:  # '@'
+				var digits := i + 1
+				var end := digits
+				while end < out.length() and out.unicode_at(end) >= 48 \
+						and out.unicode_at(end) <= 57:
+					end += 1
+				if end > digits:
+					out = out.substr(0, i + 1) + out.substr(end)
+					search = i + 1
+					continue
+		search = first + 1
+	return out
+
+
+static func _auto_name_char(code: int, first: bool) -> bool:
+	if code == 95 or (code >= 65 and code <= 90) or (code >= 97 and code <= 122):
+		return true
+	return not first and code >= 48 and code <= 57
+
+
 func _build_view() -> Dictionary:
 	var records := {}
 	var order: Array = []
 	var shared_state := {"shared": {}}
 	for i in _records.size():
 		var record: Array = _records[i]
-		var key := str(record[R_PATH])
+		var key := _view_auto_names(String(record[R_PATH]))
 		if records.has(key):
 			var suffix := 2
 			while records.has(key + "#" + str(suffix)):
@@ -1969,7 +2007,8 @@ func _build_view() -> Dictionary:
 			connections.append({"name": String(desc[0]), "callable": signals.values[j],
 				"flags": int(desc[1])})
 		fields["signals"] = _signals_token(connections)
-		records[key] = {"path": record[R_PATH], "name": record[R_NAME], "fields": fields}
+		records[key] = {"path": _view_auto_names(String(record[R_PATH])),
+			"name": _view_auto_names(String(record[R_NAME])), "fields": fields}
 		order.append(key)
 	var statics := {}
 	if _static_blob != null:
@@ -2049,23 +2088,27 @@ func _token(value: Variant, seen = null, kept: Variant = null) -> String:
 	return var_to_str(value)
 
 
-func _token_object(object: Object, seen = null) -> String:
-	if object == null:
+## `object` is untyped on purpose: a Node freed after capture reaches here as a Variant
+## whose class is no longer a subclass of the typed parameter, and the check below must
+## win over the call's argument check.
+func _token_object(object, seen = null) -> String:
+	if typeof(object) != TYPE_OBJECT:
 		return "null"
 	if not is_instance_valid(object):
 		return "freed"
-	var id := object.get_instance_id()
+	var id := int(object.get_instance_id())
 	for i in _records.size():
 		if int(_records[i][R_ID]) == id and String(_records[i][R_KIND]) == "node":
-			return String(_records[i][R_PATH])
+			return _view_auto_names(String(_records[i][R_PATH]))
 	if object is Node:
 		var node: Node = object
 		if node.is_inside_tree():
-			return "node:" + str(node.get_path())
-		return "node:detached:" + str(node.get_class()) + ":" + str(id)
+			return "node:" + _view_auto_names(str(node.get_path()))
+		return "node:detached:" + str(node.get_class()) + ":" \
+			+ _view_auto_names(String(node.name))
 	for i in _records.size():
 		if int(_records[i][R_ID]) == id and String(_records[i][R_KIND]) != "node":
-			return "obj:" + String(_records[i][R_PATH])
+			return "obj:" + _view_auto_names(String(_records[i][R_PATH]))
 	if object is Resource:
 		var resource: Resource = object
 		if not resource.resource_path.is_empty():
