@@ -1015,3 +1015,59 @@ class AcceptGuards(unittest.TestCase):
                 mock.patch.object(compare.sys, 'argv', ['compare.py', 'check', 'walk', '--pixels']):
             self.assertEqual(compare.main(), 0)
         checked.assert_called_once_with('walk', mock.ANY, pixels=True)
+
+
+class OwnerFrames(unittest.TestCase):
+    """`godot_owner_frames`: the owner's clip frame at a capture, over the original's."""
+
+    def test_sets_the_frame_on_the_suffix_matched_node_only(self):
+        clip = ref_node('/root1/panel/clip', frame=2, render_bounds=[1, 2, 3, 4])
+        other = ref_node('/root1/other', frame=2, render_bounds=[5, 6, 7, 8])
+        scene = golden(clip, other)
+        changed, masks = nodes.apply_owner_frames(scene, {'clip': {'frame': 1, 'why': 'owner'}})
+        by_path = {n['path']: n for n in changed['nodes']}
+        self.assertEqual(by_path['/root1/panel/clip']['frame'], 1)
+        self.assertEqual(by_path['/root1/other']['frame'], 2)
+        self.assertEqual(masks, [[1, 2, 3, 4]])
+        # The input scene and its nodes are left untouched.
+        self.assertEqual(scene['nodes'][1]['frame'], 2)
+        self.assertEqual(clip['frame'], 2)
+
+    def test_unmatched_suffix_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, 'godot_owner_frames: nope matches no node'):
+            nodes.apply_owner_frames(golden(ref_node('/root1/clip')), {'nope': {'frame': 1, 'why': 'owner'}})
+
+
+class OwnerFramesCheck(StateFirstCheck):
+    """`compare.check` compares Godot against the owner's frame when the case declares it."""
+
+    def write_end(self, frame):
+        (self.godot / 'end.nodes.json').write_text(
+            json.dumps(godot(ref_node('/root1/p', 0, 0, frame=frame))), encoding='utf-8')
+
+    def declare_owner_frame(self):
+        self.case['godot_owner_frames'] = {'end': {'p': {'frame': 1, 'why': 'owner'}}}
+        self.case_path.write_text(json.dumps(self.case), encoding='utf-8')
+        meta_path = self.goldens / 'walk' / 'meta.json'
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        meta['case_sha256'] = compare.reference_sha256(self.case_path)
+        meta_path.write_text(json.dumps(meta), encoding='utf-8')
+
+    def test_owner_frame_is_compared_instead_of_the_goldens_frame(self):
+        compare.golden_io.dump(golden(ref_node('/root1/p', 0, 0, frame=2)),
+                               self.goldens / 'walk' / 'end.json')
+        self.write_end(1)
+        report, _ = self.run_check()
+        self.assertFalse(report['passed'])
+        self.assertFalse(report['captures']['end']['node']['passed'])
+
+        self.declare_owner_frame()
+        report, printed = self.run_check()
+        self.assertTrue(report['passed'], report)
+        self.assertEqual(report['captures']['end']['owner_frames'], ['p'])
+        self.assertIn('owner frames expected', printed)
+
+    def test_reference_sha256_ignores_owner_frames(self):
+        before = compare.reference_sha256(self.case_path)
+        self.declare_owner_frame()
+        self.assertEqual(compare.reference_sha256(self.case_path), before)

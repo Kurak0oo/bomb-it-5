@@ -549,6 +549,10 @@ def node_entry(case, name, capture, golden, actual):
     both sides share; returns the report entry and the regions the pixel score leaves out."""
     edits, masks = owner_edits(name, capture)
     golden = nodes.apply_owner_edits(golden, edits)
+    frames = case.get('godot_owner_frames', {}).get(capture, {})
+    if frames:
+        golden, frame_masks = nodes.apply_owner_frames(golden, frames)
+        masks = masks + frame_masks
     golden, placeholder_masks = localize_golden(golden)
     masks = masks + placeholder_masks
     # What neither side can reproduce (a screen's random effects, and the text, clip frames
@@ -590,6 +594,8 @@ def node_entry(case, name, capture, golden, actual):
         entry['node']['passed'] &= all(e['passed'] for e in effects.values())
     if edits.get('removed') or edits.get('moved'):
         entry['owner_edits'] = {'removed': sorted(edits.get('removed', {})), 'moved': sorted(edits.get('moved', {}))}
+    if frames:
+        entry['owner_frames'] = sorted(frames)
     return entry, masks
 
 
@@ -697,7 +703,7 @@ def diff_dumps(name, out, partial=False):
                 if partial and not dump.is_file():
                     continue
                 actual = json.loads(dump.read_text(encoding='utf-8'))
-                entry, _masks = node_entry(case, name, trace_name, golden, actual)
+                entry, _masks = node_entry(case, name, f'{trace_name}.t{tick:04d}', golden, actual)
                 ticks.append((trace_name, tick, entry['node']))
                 if partial:  # the playground shows one tick's rows and the golden's bounds
                     result.setdefault('ticks', {})[f'{trace_name}.t{tick:04d}'] = (entry, golden)
@@ -763,6 +769,9 @@ def print_report(report):
             e = entry['owner_edits']
             print(f'  {capture}: owner edits expected: {len(e["removed"])} removed, {len(e["moved"])} moved '
                   '(excluded from the pixel score)')
+        if entry.get('owner_frames'):
+            print(f'  {capture}: owner frames expected: {len(entry["owner_frames"])} clip(s) on the owner\'s '
+                  'frame (excluded from the pixel score)')
         print(f'  {capture}: nodes {n["matched"]}/{n["reference_nodes"]} matched, {len(n["missing"])} missing, '
               f'{len(n["extra"])} extra, {len(n["mismatches"])} off'
               + (f'; Godot has {n["godot_unmapped_visible"]} unmapped visible nodes' if n['godot_unmapped_visible'] else ''))
