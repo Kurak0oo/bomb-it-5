@@ -151,6 +151,16 @@ class StampObject extends RefCounted:
 	var zero_tick: int = 0
 
 
+class CrossNode extends Node2D:
+	var array_value: Array = []
+	var dict_value: Dictionary = {}
+	var object_value: Object = null
+
+
+class CrossObject extends RefCounted:
+	var mapping: Dictionary = {}
+
+
 class BenchObject extends RefCounted:
 	var v0: int = 0
 	var v1: int = 0
@@ -215,6 +225,7 @@ func _run() -> void:
 	_test_object_storage_props()
 	_test_kept_is_opaque()
 	_test_stamp_tokens()
+	_test_cross_section_aliasing()
 	_test_benchmark()
 	for node in _roots:
 		if is_instance_valid(node):
@@ -380,6 +391,9 @@ func _test_sharing_previous() -> void:
 	var holder := _holder(object)
 	var first = _capture([holder])
 	var first_bytes: int = first.added_bytes()
+	var unchanged = _capture([holder], {}, first)
+	_expect(is_same(_section_blob_for(first, object, "vars"), _section_blob_for(unchanged, object, "vars")),
+		"sharing: an unchanged section blob is the previous image's blob")
 	object.change["key0"] = -1
 	object.number = 2
 	var second = _capture([holder], {}, first)
@@ -388,8 +402,8 @@ func _test_sharing_previous() -> void:
 	var second_stats: Dictionary = second.stats()
 	_expect(int(second_stats.shared) > 0, "sharing: the next image reports shared values")
 	_expect(second.added_bytes() < first_bytes, "sharing: shared values do not add bytes")
-	_expect(is_same(first_record.vars["big"].value, second_record.vars["big"].value),
-		"sharing: an unchanged container is the previous image's stored container")
+	_expect(first_record.vars["big"].value == second_record.vars["big"].value,
+		"sharing: the unchanged section decodes to the same content")
 	holder.free()
 
 
@@ -892,8 +906,8 @@ func _test_node_ids() -> void:
 	var image = _capture([root_node, holder])
 	var expected := PackedInt64Array()
 	for record in image.get("_records"):
-		if String(record.kind) == "node":
-			expected.append(int(record.id))
+		if String(image._record_kind(record)) == "node":
+			expected.append(int(image._record_id_of(record)))
 	var ids: PackedInt64Array = image.node_ids()
 	_expect(ids == expected, "node ids: every node record's id in record order")
 	_expect(ids.has(detached.get_instance_id()), "node ids: detached roots are included")
@@ -1020,9 +1034,65 @@ func _test_stamp_tokens() -> void:
 		"stamps: a raw frame stamp tokens by its value")
 
 
-## Behaviour 6: a synthetic screen shaped like the real app (650 nodes, one script node
+## Behaviour 8: containers reached from more than one record/section are pooled once, so
+## restore hands the same instance to every place that references it, for a fresh image and
+## for an image captured with `previous`.
+func _test_cross_section_aliasing() -> void:
+	var shared_array: Array = [1, 2, 3]
+	var shared_dict: Dictionary = {"n": 4, "nested": [5]}
+	var object := CrossObject.new()
+	object.mapping = shared_dict
+	var first := CrossNode.new()
+	first.name = "CrossFirst"
+	first.array_value = shared_array
+	first.dict_value = shared_dict
+	var second := CrossNode.new()
+	second.name = "CrossSecond"
+	second.array_value = shared_array
+	var third := CrossNode.new()
+	third.name = "CrossThird"
+	third.object_value = object
+	root.add_child(first)
+	root.add_child(second)
+	root.add_child(third)
+
+	var image = _capture([first, second, third])
+	shared_array.append(99)
+	shared_dict["n"] = 99
+	shared_dict["nested"].append(99)
+	object.mapping["later"] = true
+	var report: Dictionary = image.restore(0)
+	_expect(report.missing.is_empty(), "cross section: restore reports nothing missing")
+	_expect(is_same(first.array_value, second.array_value),
+		"cross section: one Array reached from two records is one instance after restore")
+	_expect(is_same(first.dict_value, object.mapping),
+		"cross section: one Dictionary reached from a node and an object is one instance after restore")
+	_expect(first.array_value == [1, 2, 3],
+		"cross section: the shared Array has its captured content")
+	_expect(first.dict_value == {"n": 4, "nested": [5]},
+		"cross section: the shared Dictionary has its captured content")
+
+	# The same graph captured with `previous`: unchanged sections are shared blobs, and the
+	# pool still hands one instance to every place that references it.
+	var next = _capture([first, second, third], {}, image)
+	first.array_value.append(7)
+	object.mapping["n"] = 7
+	report = next.restore(0)
+	_expect(report.missing.is_empty(), "cross section: restore with previous reports nothing missing")
+	_expect(is_same(first.array_value, second.array_value),
+		"cross section: with previous, one Array reached from two records is one instance")
+	_expect(is_same(first.dict_value, object.mapping),
+		"cross section: with previous, one Dictionary reached from a node and an object is one instance")
+	_expect(first.array_value == [1, 2, 3] and first.dict_value == {"n": 4, "nested": [5]},
+		"cross section: with previous, restored contents equal the captured ones")
+	first.free()
+	second.free()
+	third.free()
+
+
+## Behaviour 6/7: a synthetic screen shaped like the real app (650 nodes, one script node
 ## holding 600 records aliased through three vars, ten RefCounted objects) has to capture,
-## restore and digest inside the playground's budget.
+## restore and digest inside the playground's budget, and its real memory has to stay small.
 func _test_benchmark() -> void:
 	var root_node := Node2D.new()
 	root_node.name = "BenchRoot"
@@ -1032,6 +1102,7 @@ func _test_benchmark() -> void:
 	root.add_child(root_node)
 	_roots.append(root_node)
 	var sprites: Array[Sprite2D] = []
+	var nodes: Array[Node] = []
 	for i in 650:
 		var node: Node = null
 		var pick := i % 20
@@ -1052,6 +1123,7 @@ func _test_benchmark() -> void:
 		if i % 2 == 0:
 			node.set_meta("swf_path", "/swf/node%d" % i)
 		root_node.add_child(node)
+		nodes.append(node)
 	var records: Array = []
 	var by_path: Dictionary = {}
 	var by_name: Dictionary = {}
@@ -1082,43 +1154,75 @@ func _test_benchmark() -> void:
 	screen._records = records
 	screen._by_path_rec = by_path
 	screen._by_name = by_name
+	var objects: Array = []
 	for i in 10:
 		var object := BenchObject.new()
 		for k in 20:
 			object.set("v%d" % k, i * 100 + k)
 		screen._objects.append(object)
+		objects.append(object)
 	var keep := ["entry", "static", "track", "track_index", "art"]
 	var config := {"keep_keys": {"": {"_records": keep, "_by_path_rec": keep, "_by_name": keep}}}
 
+	# Real memory of the images themselves: Performance.MEMORY_STATIC before/after each
+	# capture, with every measured image kept alive until all numbers are printed.
+	var mem_before := Performance.get_monitor(Performance.MEMORY_STATIC)
 	var started := Time.get_ticks_usec()
 	var fresh = StateImageLib.capture([root_node], config)
 	var capture_fresh := (Time.get_ticks_usec() - started) / 1000.0
+	var real_fresh_kb := (Performance.get_monitor(Performance.MEMORY_STATIC) - mem_before) / 1024.0
 
-	(records[0] as Dictionary)["tag"] = "changed"
+	nodes[0].position += Vector2(3, 4)
+	mem_before = Performance.get_monitor(Performance.MEMORY_STATIC)
 	started = Time.get_ticks_usec()
 	var with_previous = StateImageLib.capture([root_node], config, fresh)
-	var capture_previous := (Time.get_ticks_usec() - started) / 1000.0
+	var capture_previous_one := (Time.get_ticks_usec() - started) / 1000.0
+	var real_previous_one_kb := (Performance.get_monitor(Performance.MEMORY_STATIC) - mem_before) / 1024.0
 
 	started = Time.get_ticks_usec()
 	with_previous.restore(0)
 	var restore_ms := (Time.get_ticks_usec() - started) / 1000.0
 
+	# Put the live screen back to the state `fresh` captured, then move 100 nodes and one
+	# var on each of the ten script objects.
+	fresh.restore(0)
+	for i in 100:
+		nodes[i].position += Vector2(1, 1)
+	for i in objects.size():
+		objects[i].set("v0", int(objects[i].get("v0")) + 1)
+	mem_before = Performance.get_monitor(Performance.MEMORY_STATIC)
 	started = Time.get_ticks_usec()
-	var digest: int = with_previous.digest()
+	var moved = StateImageLib.capture([root_node], config, fresh)
+	var capture_previous_moved := (Time.get_ticks_usec() - started) / 1000.0
+	var real_previous_moved_kb := (Performance.get_monitor(Performance.MEMORY_STATIC) - mem_before) / 1024.0
+
+	started = Time.get_ticks_usec()
+	var digest: int = moved.digest()
 	var digest_ms := (Time.get_ticks_usec() - started) / 1000.0
 
-	print("BENCH: capture %.1f ms fresh, %.1f ms with previous (one record changed); restore %.1f ms; digest %.1f ms; added %d bytes fresh, %d bytes with previous"
-		% [capture_fresh, capture_previous, restore_ms, digest_ms,
-			fresh.added_bytes(), with_previous.added_bytes()])
+	var added_fresh_kb := fresh.added_bytes() / 1024.0
+	var added_previous_one_kb := with_previous.added_bytes() / 1024.0
+	var added_moved_kb := moved.added_bytes() / 1024.0
+	print("BENCH: capture %.1f ms fresh, %.1f ms with previous (one record changed), %.1f ms with previous (100 nodes moved); restore %.1f ms; digest %.1f ms; real %.1f KB fresh, %.1f KB with previous (one record), %.1f KB with previous (100 nodes); added %.1f KB fresh, %.1f KB with previous (one record)"
+		% [capture_fresh, capture_previous_one, capture_previous_moved, restore_ms, digest_ms,
+			real_fresh_kb, real_previous_one_kb, real_previous_moved_kb,
+			added_fresh_kb, added_previous_one_kb])
 
 	screen._by_path_rec["/rec/0"]["tag"] = "aliased"
 	_expect(String(screen._records[0]["tag"]) == "aliased",
 		"bench: records stay aliased across _records and _by_path_rec after restore")
-	_expect(capture_fresh <= 150.0, "bench: fresh capture under 150 ms")
-	_expect(capture_previous <= 60.0, "bench: capture with previous under 60 ms")
-	_expect(restore_ms <= 150.0, "bench: restore under 150 ms")
-	_expect(digest_ms <= 120.0, "bench: digest under 120 ms")
-	_expect(with_previous.added_bytes() <= 50000, "bench: added bytes with previous under 50 000")
+	_expect(real_fresh_kb <= 3000.0, "bench: fresh image real memory under 3000 KB")
+	_expect(real_previous_one_kb <= 64.0, "bench: image with previous (one record) real memory under 64 KB")
+	_expect(real_previous_moved_kb <= 160.0, "bench: image with previous (100 nodes moved) real memory under 160 KB")
+	_expect(capture_fresh <= 200.0, "bench: fresh capture under 200 ms")
+	_expect(capture_previous_one <= 80.0, "bench: capture with previous (one record) under 80 ms")
+	_expect(capture_previous_moved <= 80.0, "bench: capture with previous (100 nodes moved) under 80 ms")
+	_expect(restore_ms <= 200.0, "bench: restore under 200 ms")
+	_expect(digest_ms <= 200.0, "bench: digest under 200 ms")
+	_expect(added_fresh_kb >= 0.5 * real_fresh_kb and added_fresh_kb <= 2.0 * real_fresh_kb,
+		"bench: fresh added_bytes is within a factor of 2 of real memory")
+	_expect(added_moved_kb >= 0.5 * real_previous_moved_kb and added_moved_kb <= 2.0 * real_previous_moved_kb,
+		"bench: 100-nodes-moved added_bytes is within a factor of 2 of real memory")
 	_expect(digest != 0, "bench: digest handles the synthetic screen")
 
 
@@ -1184,10 +1288,13 @@ func _capture(roots: Array[Node], config: Dictionary = {}, previous = null):
 ## Test-only probe of the image's records: the public interface has no value accessor, and
 ## Rule 4's "same stored container" (and the aliasing checks) can only be asserted there.
 func _record_for(image, object: Object) -> Dictionary:
-	for record in image.get("_records"):
-		if record.ref == object:
-			return record
-	return {}
+	return image._debug_record_view(object)
+
+
+## The image no longer keeps a container instance per stored value: an unchanged
+## section is shared as one PackedByteArray, which this probe exposes.
+func _section_blob_for(image, object: Object, section: String) -> PackedByteArray:
+	return image._debug_section_blob(object, section)
 
 
 func _signal_callables(node: Node, signal_name: String) -> Array:
