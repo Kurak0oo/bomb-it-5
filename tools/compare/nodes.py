@@ -114,6 +114,27 @@ def apply_owner_edits(golden, edits):
     return dict(golden, nodes=nodes)
 
 
+def apply_owner_frames(golden, frames):
+    """The golden with the owner's clip frame at each named node (a path suffix, matched by
+    `path_endswith`); returns the new golden and the render bounds of what changed, for the
+    pixel score. A suffix that matches no node is an error, so a stale declaration fails."""
+    wanted = {}
+    for suffix, info in frames.items():
+        matched = [n for n in golden['nodes'] if path_endswith(n['path'], suffix)]
+        if not matched:
+            raise ValueError(f'godot_owner_frames: {suffix} matches no node')
+        for node in matched:
+            wanted[node['path']] = info['frame']
+    nodes, masks = [], []
+    for node in golden['nodes']:
+        if node['path'] in wanted:
+            node = dict(node, frame=wanted[node['path']])
+            if node.get('render_bounds'):
+                masks.append(node['render_bounds'])
+        nodes.append(node)
+    return dict(golden, nodes=nodes), masks
+
+
 # Rules of the run-time effects a screen's port makes at random, which cannot match the
 # original one to one (its Math.random state at the screen is not reproducible).
 # FallSnow (zlong.bombit5.ui.FallSnow, scripts/ui/fall_snow.gd): `creatSnow` gives each
