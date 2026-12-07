@@ -95,6 +95,10 @@ var recorded_round: Dictionary = {}
 var _recorded_mode: StringName = &""
 ## The generated gameplay screen of the current round (its pause screen goes over it).
 var _game_swf: Node2D
+## Whether the current round's robots are made (`firstMapLoadOver`, see `_game_screen`): a
+## member, not a lambda local, so the playground history captures it (a Callable's captured
+## locals are opaque to the state image).
+var _robots_made := {"done": true}
 
 
 func _ready() -> void:
@@ -486,13 +490,13 @@ func _game_screen(recorded: bool) -> void:
 	var cartoon := GameEndCartoon.new(swf, _hud_path(swf))
 	swf.set_meta("end_cartoon", cartoon)
 	# Under the map-loading screen the robots and their counters wait for `firstMapLoadOver`.
-	var robots_made := {"done": loading == null}
+	_robots_made = {"done": loading == null}
 	if loading == null:
 		board.map_load_over(game.get_snapshot())
 		actors.update(game.get_snapshot())
 	game.attach_swf(swf.node_for(board_layout.container), board.view_transform(GameView.ORIGIN, GameView.PITCH),
 		func(snapshot: Dictionary):
-			if not robots_made.done: return
+			if not _robots_made.done: return
 			board.update(snapshot)
 			actors.update(snapshot)
 			hud.present(snapshot)
@@ -515,8 +519,8 @@ func _game_screen(recorded: bool) -> void:
 					# `MapMaster.createRow`: `mapProgress(row / MAP_HEIGHT)`, then the row.
 					cover.progress(float(row) / float(plan.rows.size()))
 					board.show_row(int(row))
-			if t >= plan.robots and not robots_made.done:
-				robots_made.done = true
+			if t >= plan.robots and not _robots_made.done:
+				_robots_made.done = true
 				# `firstMapLoadOver`: the mode's `mapLoadOver` (the flag), then the robots.
 				board.map_load_over(game.get_snapshot())
 				actors.update(game.get_snapshot())

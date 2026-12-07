@@ -50,6 +50,7 @@ suites=(
 	"res://tests/playground_session_check.gd|^PASS: [0-9]+ playground session checks$|--fixed-fps 35"
 	"res://tests/playground_capture_check.gd|^PASS: [0-9]+ playground capture checks$|--fixed-fps 35|^SKIP: playground capture checks"
 	"res://tests/history_exactness_check.gd|^PASS: [0-9]+ history exactness checks$|--fixed-fps 35"
+	"res://tests/history_display_check.gd|^PASS: [0-9]+ history display checks$|--fixed-fps 35"
 	"res://tests/state_image_check.gd|^PASS: [0-9]+ state image checks$"
 	"res://tests/session_file_check.gd|^PASS: [0-9]+ session file checks$"
 	"res://tests/case_runner_resume_check.gd|^PASS: [0-9]+ case runner resume checks$"
