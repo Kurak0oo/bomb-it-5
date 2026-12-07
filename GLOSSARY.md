@@ -45,6 +45,9 @@ _Avoid_: results screen, score screen
 **Owner edit**:
 A change the owner made on top of a faithful screen (a part removed or moved), applied by the converter and treated by the comparison as an expected difference.
 
+**Owner frame**:
+A clip frame the owner wants at a capture instead of the original's (a case's `godot_owner_frames`), compared in place of the golden's frame.
+
 **Run-time effect**:
 Display objects a ported screen makes at random while it runs (the congratulations screen's falling confetti), checked against the original by the effect's rules rather than node by node.
 

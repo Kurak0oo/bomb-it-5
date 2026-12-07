@@ -500,8 +500,9 @@ func _step(snapshot: Dictionary, last: bool) -> void:
 		# `HorseProp.frog` starts its clip again after `robotMoveStop`; the landing frame
 		# (`gotoAndStop(1)`) overrides a key release (`normalStop`) while the jump runs.
 		_jump(view, actor)
-		if direction == Vector2i.ZERO: _normal_stop(view)
-		if replay and view.class == replay_class and view.fresh == 0: view.playing = true
+		var landed := false
+		if direction == Vector2i.ZERO: landed = _normal_stop(view)
+		if replay and view.class == replay_class and view.fresh == 0 and not landed: view.playing = true
 		view.direction = direction
 		var blink_started := int(actor.get("blink_started", 0))
 		var blink_end := int(actor.get("blink_until", 0))
@@ -545,13 +546,38 @@ static func _direction(v: Vector2) -> Vector2i:
 ## advance ran before this engine callback, so a release shows one frame after the last held
 ## tick (recorded, gameplay-cinema-walk-stop: frames 2,3,4 while held, 5 on the release, 5
 ## after). `HorseProp.frogMcStop` is the ride's own `_stopMcSurrogate`.
-func _normal_stop(view: Dictionary) -> void:
+##
+## Owner decision 2026-12-07 (issue #94), a deliberate change from the original: a ride's clip
+## does not freeze mid-stride. While no key is held (this runs every engine tick, as
+## `moveFunc = moveStop` does) it plays on through its driving loop, whose frame script
+## (`gotoAndPlay(1)`) brings it back to frame 1, the standing pose, and stops there. A robot on
+## foot, a jump and a ride's crash frames keep the original's stop. Returns true on the tick a
+## ride lands on frame 1, so the loop script's replay does not start it again.
+func _normal_stop(view: Dictionary) -> bool:
 	view.weapon_playing = false
 	view.shield_playing = false
-	if view.jumping: return
-	view.playing = false
+	if view.jumping: return false
 	if view.vehicle == &"horse" and view.frame == HORSE_STOP_FRAME:
 		view.frame = 1
+	if _finishes_stride(view):
+		if view.frame != 1:
+			view.playing = true
+			return false
+		view.playing = false
+		return true
+	view.playing = false
+	return false
+
+
+## A mounted, living robot whose clip is in its ride's driving loop (the frames the loop's
+## frame script cycles), not crashing: the owner's finished stride applies (`_normal_stop`).
+func _finishes_stride(view: Dictionary) -> bool:
+	if view.vehicle == &"" or view.dead or view.vehicle_hit >= 0: return false
+	var nxt: Dictionary = _art.get("robots", {}).get(view.class, {}).get("next", {})
+	if not nxt.has(str(view.frame)): return false
+	for to in nxt.values():
+		if int(to) == 1: return true
+	return false
 
 
 ## `RobotView.robotTurn` (a new clip, playing, its weapon playing too) or, facing that way

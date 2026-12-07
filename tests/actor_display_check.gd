@@ -220,6 +220,7 @@ func _run() -> void:
 	_check_horse_jump(pack)
 	_check_horse_jump_turn(pack)
 	_check_horse_stop_frame(pack)
+	_check_ride_finishes_stride(pack)
 	await _check_art_never_hidden(pack)
 	await _check_round_frames_pinned(pack)
 	await _check_failed_cache(pack)
@@ -916,6 +917,60 @@ func _check_horse_stop_frame(pack: Dictionary) -> void:
 	_expect(view.frame == 1 and not view.playing,
 		"a normal horse stop on frame 15 goes to frame 1 (frogMcStop)")
 	scene.screen.queue_free()
+
+
+## Owner decision 2026-12-07 (issue #94), a deliberate change from the original: a ride's clip
+## does not freeze mid-stride when the player stops (`RobotView.normalStop`'s `_mc.stop()`); it
+## plays on through its loop to frame 1, the standing pose, and stops there. A key pressed while
+## it finishes drives on as usual. A robot on foot still stops on the frame it reached.
+func _check_ride_finishes_stride(pack: Dictionary) -> void:
+	var right := [{"actor_id": &"human", "direction": Vector2.RIGHT}]
+	for vehicle in [&"car", &"moto", &"horse", &"dragon"]:
+		var scene := _make(pack)
+		var actors: RefCounted = scene.actors
+		actors.update(_snapshot(0, {"vehicle": vehicle}))
+		var view: Dictionary = actors._robots[&"human"]
+		for tick in range(1, 5):
+			actors.update(_snapshot(tick, {"vehicle": vehicle}, right))
+		var tapped: int = view.frame
+		_expect(tapped > 1 and view.playing, "%s: a short tap leaves the ride mid-stride (frame %d)" % [vehicle, tapped])
+		# Released: the clip plays on, one frame a tick, until its loop comes back to frame 1.
+		var tick := 5
+		var advanced := true
+		var previous: int = view.frame
+		while view.frame != 1 and tick < 60:
+			actors.update(_snapshot(tick, {"vehicle": vehicle}))
+			if view.frame != 1 and view.frame != previous + 1: advanced = false
+			previous = view.frame
+			tick += 1
+		_expect(advanced and view.frame == 1 and not view.playing,
+			"%s: after the stop the ride plays on to frame 1 and stops there (frame %d, playing %s, %d ticks)" % [vehicle, view.frame, view.playing, tick - 5])
+		for more in 10:
+			actors.update(_snapshot(tick + more, {"vehicle": vehicle}))
+		_expect(view.frame == 1 and not view.playing, "%s: the stopped ride stays on frame 1 (frame %d)" % [vehicle, view.frame])
+		# A key during the finish drives on: the clip keeps playing past frame 1.
+		tick += 10
+		for held in range(4):
+			actors.update(_snapshot(tick + held, {"vehicle": vehicle}, right))
+		actors.update(_snapshot(tick + 4, {"vehicle": vehicle}))
+		actors.update(_snapshot(tick + 5, {"vehicle": vehicle}, right))
+		var before: int = view.frame
+		actors.update(_snapshot(tick + 6, {"vehicle": vehicle}, right))
+		_expect(view.playing and view.frame != before, "%s: a key pressed while the ride finishes drives on" % vehicle)
+		scene.screen.queue_free()
+	# On foot the robot still stops on the frame it reached (RobotView.normalStop).
+	var walk := _make(pack)
+	var walker: RefCounted = walk.actors
+	walker.update(_snapshot(0))
+	var robot: Dictionary = walker._robots[&"human"]
+	for tick in range(1, 5):
+		walker.update(_snapshot(tick, {}, right))
+	walker.update(_snapshot(5))
+	var stopped: int = robot.frame
+	walker.update(_snapshot(6))
+	walker.update(_snapshot(7))
+	_expect(robot.frame == stopped and stopped > 1 and not robot.playing, "on foot the robot still stops where it is (frame %d)" % robot.frame)
+	walk.screen.queue_free()
 
 
 ## `Game._can_control`: `HorseProp.frog`'s `robotMoveStop` / `robotBombStop` remove the human's
