@@ -263,6 +263,8 @@ func _on_case_loaded(_case: String, capture: String) -> void:
 		_golden_rect = Rect2()
 		_godot_rect = Rect2()
 		marker.queue_redraw()
+		# The load hint is stale once a case is loaded.
+		summary.text = "Diff this frame: the stage at a capture or trace tick against its golden."
 
 
 ## The capture taken at or before `frame` (the latest), or "".

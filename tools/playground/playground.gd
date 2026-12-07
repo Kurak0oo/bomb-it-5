@@ -29,7 +29,10 @@ extends Control
 ## `register_action(kind, callable)`). Going back and stepping forward again redo them at their
 ## frames, so the replayed round is the one the person made. A new change drops the journal's
 ## later entries (a new branch, as an undo history does). Loading a case clears the journal.
-## Input sent while playing is recorded at the frame it arrived, which can be one frame off.
+## Input that arrives while frames are being stepped (during play) is held and sent when the
+## step ends, at a frame boundary, so it is journalled at exactly the frame it reached the game.
+## Game input that arrives while a case is loading or replaying is dropped: it would change the
+## replay.
 ##
 ## Shortcuts (never the game's keys): K play/pause, L / Shift+L step 1 / 10, J / Shift+J back
 ## 1 / 10, Home back to the capture. Other keys go to the game while the mouse is over the stage
@@ -124,6 +127,8 @@ var journal: Array[Dictionary] = []
 
 var _handlers: Dictionary = {}
 var _replaying := false
+## Game input held while frames were being stepped; sent when the step ends (see the notes).
+var _pending_input: Array[InputEvent] = []
 
 var _cases: Array[Dictionary] = []
 var _loading := false
@@ -222,6 +227,7 @@ func step(n: int) -> void:
 	if runner == null or _loading:
 		return
 	set_playing(false)
+	await _settle()
 	await _advance(n)
 
 
@@ -249,6 +255,10 @@ func seek(target: int) -> void:
 	if runner == null or _loading or case_name.is_empty():
 		return
 	set_playing(false)
+	# Let a step in flight (play) end first, or the step below would be dropped.
+	await _settle()
+	if runner == null or _loading:
+		return
 	target = clampi(target, 0, maxi(total_frames, int(runner.frame)))
 	if target >= int(runner.frame):
 		await _advance(target - int(runner.frame))
@@ -315,6 +325,7 @@ func register_action(kind: String, callable: Callable) -> void:
 
 
 ## The loaded case's data, or {}.
+func case_data() -> Dictionary:
 	var entry := _find_case(case_name)
 	return entry.get("data", {})
 
@@ -343,6 +354,7 @@ func _load(p_case, p_capture, hooks: Dictionary, pause_at := -1) -> void:
 		return
 	_loading = true
 	set_playing(false)
+	_pending_input.clear()
 	var previous = runner
 	runner = null
 	while _stepping:
@@ -452,8 +464,37 @@ func _advance(frames: int) -> void:
 	_stepping = false
 	# A load may have replaced the runner while the step awaited the next frame.
 	if runner == active:
+		_flush_pending_input()
 		stepped.emit(active.frame)
 	_refresh_label()
+
+
+## Until no step is in flight.
+func _settle() -> void:
+	while _stepping:
+		await get_tree().process_frame
+
+
+## Send game input to the stage and journal it at the current frame. While frames are being
+## stepped the frame is not settled, so the event is held until the step ends; while a case
+## loads or replays it is dropped.
+func _send_to_game(event: InputEvent) -> void:
+	if _loading or runner == null:
+		return
+	if _stepping:
+		_pending_input.append(event)
+		return
+	viewport.push_input(event)
+	var key := event as InputEventKey
+	if event is InputEventMouseButton or (key != null and not key.echo):
+		record_action("input", [event.duplicate()])
+
+
+func _flush_pending_input() -> void:
+	var held := _pending_input
+	_pending_input = []
+	for event in held:
+		_send_to_game(event)
 
 
 ## Until the runner pauses or the case ends.
@@ -732,15 +773,15 @@ func _input(event: InputEvent) -> void:
 		var point := to_stage((event as InputEventMouse).position)
 		forwarded.position = point
 		forwarded.global_position = point
-		viewport.push_input(forwarded)
 		if forwarded is InputEventMouseButton:
-			record_action("input", [forwarded.duplicate()])
+			_send_to_game(forwarded)
+		else:
+			# Hover is not journalled and does not change the round: send it straight away.
+			viewport.push_input(forwarded)
 		return
 	if event is InputEventKey and viewport != null:
 		if _stage_clicked or over_stage:
-			viewport.push_input(event)
-			if not (event as InputEventKey).echo:
-				record_action("input", [event.duplicate()])
+			_send_to_game(event.duplicate())
 			get_viewport().set_input_as_handled()
 
 

@@ -170,6 +170,47 @@ func _run() -> void:
 	# Kept: the move at start_frame; dropped: the key press and release and the speed pickup.
 	_expect(playground.journal.size() == 2 and String(playground.journal[-1].kind) == "give",
 		"a change after going back drops the later entries (%d)" % playground.journal.size())
+	_expect(playground.case_data().get("name", "") == "gameplay-cinema-bomb", "case_data() returns the loaded case")
+
+	# Keys sent while playing land on a frame boundary and are journalled at it, so going back
+	# and forward again redoes the same round.
+	await playground.load_case("gameplay-cinema-bomb", "walk")
+	playground._stage_clicked = true
+	# Released through the playground, so it is journalled and redone too.
+	await _game_key(playground, KEY_DOWN, false)
+	await playground.step(1)
+	var play_start := int(playground.runner.frame)
+	playground.set_playing(true)
+	for i in 3:
+		await process_frame
+	# Each key arrives while a step is in flight, the case this hold is for.
+	await _until_stepping(playground)
+	await _game_key(playground, KEY_LEFT, true)
+	for i in 7:
+		await process_frame
+	await _until_stepping(playground)
+	await _game_key(playground, KEY_LEFT, false)
+	for i in 4:
+		await process_frame
+	playground.set_playing(false)
+	while playground._stepping:
+		await process_frame
+	var played_end := int(playground.runner.frame)
+	var played: Dictionary = playground.game().get_snapshot()
+	_expect(playground.journal.size() == 3, "the release and both keys sent while playing are journalled (%d)" % playground.journal.size())
+	await playground.seek(play_start - 2)
+	await playground.seek(played_end)
+	var replayed_play: Dictionary = playground.game().get_snapshot()
+	_expect(int(replayed_play.tick) == int(played.tick) and replayed_play.actors[&"human"].position == played.actors[&"human"].position,
+		"keys sent while playing are redone at their frames (%s vs %s)" % [replayed_play.actors[&"human"].position, played.actors[&"human"].position])
+
+	# A seek asked for while playing is not dropped by the step in flight.
+	playground.set_playing(true)
+	for i in 2:
+		await process_frame
+	var seek_to := int(playground.runner.frame) + 20
+	await playground.seek(seek_to)
+	_expect(int(playground.runner.frame) == seek_to, "a seek during play reaches its frame (%d of %d)" % [int(playground.runner.frame), seek_to])
 
 	# The runner keeps the case running: frames past a capture and inside a trace are the
 	# comparison's own, so a trace tick diffs against its golden tick.
@@ -202,6 +243,14 @@ func _game_key(playground, keycode: Key, pressed: bool) -> void:
 	event.pressed = pressed
 	root.push_input(event)
 	await process_frame
+
+
+func _until_stepping(playground) -> void:
+	for i in 60:
+		if playground._stepping:
+			return
+		await process_frame
+	_expect(false, "playback had a step in flight")
 
 
 func _key(playground, keycode: Key, shift: bool) -> void:
