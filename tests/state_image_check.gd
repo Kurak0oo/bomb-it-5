@@ -14,6 +14,9 @@ var _checks: int = 0
 var _roots: Array[Node] = []
 var _lambda_hits: int = 0
 var _method_hits: int = 0
+## Set at the end of the arbitrary-key check: a script error in capture aborts that test
+## before its assertions, so the guard still reports a failure instead of a shorter PASS.
+var _dict_keys_complete: bool = false
 
 
 class PlainObject extends RefCounted:
@@ -102,6 +105,14 @@ class CycleObject extends RefCounted:
 	var cycle: Array = []
 
 
+class KeyedNode extends Node:
+	var mapping: Dictionary = {}
+
+
+class CyclicReference extends RefCounted:
+	var cycle: Dictionary = {}
+
+
 class ReadOnlyNode extends Node:
 	var locked: int:
 		get:
@@ -187,12 +198,16 @@ func _run() -> void:
 	_test_dropped_refcounted()
 	_test_static_vars_and_frame_stamps()
 	_test_keep_keys_and_by_reference()
+	_test_by_reference_cycle()
 	_test_skips()
 	_test_resource_reference()
+	_test_runtime_resource_digests()
 	_test_shader_material()
 	_test_digest_and_diff()
 	_test_freed_node()
 	_test_cycle()
+	_test_arbitrary_dictionary_keys()
+	_expect(_dict_keys_complete, "dict keys: the arbitrary-key check runs to completion")
 	_test_read_only()
 	_test_node_ids()
 	_test_skip_children_of()
@@ -587,6 +602,61 @@ func _test_keep_keys_and_by_reference() -> void:
 	holder.free()
 
 
+## Config by_reference: a cyclic value is opaque in restore too, so it is set directly
+## instead of being walked. The walk of a large cyclic value is slow enough to notice.
+func _test_by_reference_cycle() -> void:
+	var object := CyclicReference.new()
+	var cycle: Dictionary = {}
+	var inner: Array = []
+	cycle["array"] = inner
+	inner.append(cycle)
+	inner.resize(500000)
+	object.cycle = cycle
+	var holder := _holder(object)
+	var image = _capture([holder], {"by_reference": {"": ["cycle"]}})
+	var record := _record_for(image, object)
+	_expect(record.vars["cycle"].by_ref, "by reference cycle: the var is stored by reference")
+	object.cycle = {}
+	var report: Dictionary = image.restore(0)
+	_expect(report.missing.is_empty(), "by reference cycle: restore reports nothing missing")
+	_expect(is_same(object.cycle, cycle), "by reference cycle: the var is the captured instance after restore")
+	_expect(is_same(object.cycle["array"][0], object.cycle),
+		"by reference cycle: the cyclic structure is untouched")
+	_expect(float(report.msec) < 100.0,
+		"by reference cycle: restore does not walk the by-reference value")
+	holder.free()
+
+
+## Capture, diff and digest handle Dictionary keys of any type: the record path and the
+## token text use str(), never String().
+func _test_arbitrary_dictionary_keys() -> void:
+	var node := KeyedNode.new()
+	node.name = "Keyed"
+	var peer := Peer.new()
+	peer.value = 3
+	node.mapping = {
+		1: {"nested": 2},
+		7: {"peer": peer},
+		Vector2i(4, 5): {Vector2i(6, 7): "v"},
+	}
+	root.add_child(node)
+	var image = _capture([node])
+	var record := _record_for(image, node)
+	_expect(not record.is_empty(), "dict keys: a node with arbitrary Dictionary keys captures")
+	var stored: Dictionary = record.vars["mapping"].value
+	_expect(int(stored[1]["nested"]) == 2, "dict keys: an int-keyed nested Dictionary is captured")
+	_expect(str(stored[Vector2i(4, 5)][Vector2i(6, 7)]) == "v",
+		"dict keys: a Vector2i-keyed nested Dictionary is captured")
+	var peer_record := _record_for(image, peer)
+	_expect(not peer_record.is_empty() and String(peer_record.path).contains("[7]"),
+		"dict keys: a record path uses the key's str()")
+	_expect(image.digest() != 0, "dict keys: digest works on arbitrary Dictionary keys")
+	_expect(StateImageLib.diff(image, image).is_empty(),
+		"dict keys: diff works on arbitrary Dictionary keys")
+	node.free()
+	_dict_keys_complete = true
+
+
 ## Config skip_vars/skip_props/root_skip_props: listed names are never restored, while
 ## their neighbours are; "Node" in skip_props applies to every node class.
 func _test_skips() -> void:
@@ -645,6 +715,44 @@ func _test_resource_reference() -> void:
 	_expect(int(image.stats().objects) == 0, "resource: an ordinary Resource gets no object record")
 	_expect(_record_for(image, texture).is_empty(), "resource: the Resource is reference-only")
 	holder.free()
+
+
+## Digest rule 11: a runtime Resource without a resource_path is compared by content, so
+## separately built textures and materials that show the same thing digest equal.
+func _test_runtime_resource_digests() -> void:
+	var image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.25, 0.5, 0.75, 1.0))
+	var first := _resource_tree(ImageTexture.create_from_image(image), null)
+	var second := _resource_tree(ImageTexture.create_from_image(image), null)
+	var first_image = _capture([first])
+	var second_image = _capture([second])
+	_expect(first_image.digest() == second_image.digest(),
+		"runtime textures: equal images in new ImageTextures digest equal")
+	_expect(StateImageLib.diff(first_image, second_image).is_empty(),
+		"runtime textures: equal images produce an empty diff")
+	var changed_image := image.duplicate()
+	changed_image.set_pixel(0, 0, Color.RED)
+	var third := _resource_tree(ImageTexture.create_from_image(changed_image), null)
+	var third_image = _capture([third])
+	_expect(first_image.digest() != third_image.digest(),
+		"runtime textures: one changed pixel changes the digest")
+
+	var material_a := CanvasItemMaterial.new()
+	material_a.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	var material_b := CanvasItemMaterial.new()
+	material_b.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	var material_tree_a := _resource_tree(null, material_a)
+	var material_tree_b := _resource_tree(null, material_b)
+	var material_image_a = _capture([material_tree_a])
+	var material_image_b = _capture([material_tree_b])
+	_expect(material_image_a.digest() == material_image_b.digest(),
+		"runtime materials: equal CanvasItemMaterials digest equal")
+	var material_c := CanvasItemMaterial.new()
+	material_c.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	var material_tree_c := _resource_tree(null, material_c)
+	var material_image_c = _capture([material_tree_c])
+	_expect(material_image_a.digest() != material_image_c.digest(),
+		"runtime materials: a different blend mode changes the digest")
 
 
 ## Rule 2c/5e: a ShaderMaterial reached from a node is an object record whose state is its
@@ -1030,6 +1138,23 @@ func _holder(object: Object) -> HolderNode:
 	root.add_child(holder)
 	_roots.append(holder)
 	return holder
+
+
+## A Sprite2D tree whose art is one runtime texture and/or material.
+func _resource_tree(texture: Texture2D, material: Material) -> Node2D:
+	var root_node := Node2D.new()
+	root_node.name = "ResourceRoot"
+	var sprite := Sprite2D.new()
+	sprite.name = "Art"
+	sprite.texture = texture
+	sprite.material = material
+	root_node.add_child(sprite)
+	var wrapper := Node.new()
+	wrapper.name = "Resource%d" % (_roots.size() + 500)
+	wrapper.add_child(root_node)
+	root.add_child(wrapper)
+	_roots.append(wrapper)
+	return root_node
 
 
 func _digest_tree(position: Vector2) -> Node2D:

@@ -79,6 +79,9 @@ var _reaching: bool = false
 var _skip_children_config: Array = []
 var _skip_props_config: Dictionary = {}
 var _root_skip_props_config: Array = []
+## Per-call cache of path-less texture content tokens, so a texture is read once per
+## digest()/diff().
+var _texture_tokens: Dictionary = {}
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
@@ -172,7 +175,8 @@ func restore(stamp_base: int) -> Dictionary:
 		var object = record.ref
 		for name in record.props:
 			var entry: Dictionary = record.props[name]
-			var fresh = _restore_value(entry.value, [])
+			# A property is never stored by reference today, but if one is, it stays opaque.
+			var fresh = entry.value if entry.get("by_ref", false) else _restore_value(entry.value, [])
 			var cyclic: bool = entry.get("cycle", false)
 			var usage := int(entry.get("usage", 0))
 			if not cyclic and _safe_equal(object.get(name), fresh):
@@ -196,9 +200,13 @@ func restore(stamp_base: int) -> Dictionary:
 		var object = record.ref
 		for name in record.vars:
 			var entry: Dictionary = record.vars[name]
-			var value = _restore_value(entry.value, _keep_keys(record.script_path, name))
+			# By-reference data is opaque in restore too: the stored reference is set
+			# directly and never walked.
+			var value
 			if entry.get("by_ref", false):
 				value = entry.value
+			else:
+				value = _restore_value(entry.value, _keep_keys(record.script_path, name))
 			if entry.get("stamp", "") == "rel":
 				value = int(entry.value) + stamp_base
 			object.set(name, value)
@@ -214,7 +222,7 @@ func restore(stamp_base: int) -> Dictionary:
 		var material: ShaderMaterial = record.ref
 		for name in record.params:
 			var entry: Dictionary = record.params[name]
-			var fresh = _restore_value(entry.value, [])
+			var fresh = entry.value if entry.get("by_ref", false) else _restore_value(entry.value, [])
 			if material.get_shader_parameter(name) != fresh:
 				material.set_shader_parameter(name, fresh)
 				report.props_set += 1
@@ -232,9 +240,14 @@ func restore(stamp_base: int) -> Dictionary:
 			_add_missing(missing, missing_seen, static_record.path + " (freed script)")
 			continue
 		var entry: Dictionary = static_record.entry
-		var value = _restore_value(entry.value, [])
-		if entry.get("stamp", "") == "rel":
-			value = int(entry.value) + stamp_base
+		# A static is never by_ref today; if one ever is, it stays opaque like a var.
+		var value
+		if entry.get("by_ref", false):
+			value = entry.value
+		else:
+			value = _restore_value(entry.value, [])
+			if entry.get("stamp", "") == "rel":
+				value = int(entry.value) + stamp_base
 		script.set(static_record.name, value)
 		report.vars_set += 1
 
@@ -250,58 +263,64 @@ func restore(stamp_base: int) -> Dictionary:
 
 ## Structural hash: equal for two images of equal state, even on different instances.
 func digest() -> int:
+	_texture_tokens = {}
 	var view := _build_view()
 	var lines: Array[String] = []
 	for key in view.order:
 		var record: Dictionary = view.records[key]
-		lines.append("record:" + record.path + "|" + String(record.name))
+		lines.append("record:" + record.path + "|" + str(record.name))
 		for field in record.fields:
-			lines.append(String(key) + "." + String(field) + "=" + String(record.fields[field]))
+			lines.append(str(key) + "." + str(field) + "=" + str(record.fields[field]))
 	for key in view.statics:
-		lines.append(String(key) + "=" + String(view.statics[key]))
+		lines.append(str(key) + "=" + str(view.statics[key]))
+	_texture_tokens = {}
 	return "\n".join(lines).hash()
 
 
 ## Structural differences as readable lines, at most `limit`, plus "... N more".
 static func diff(a: StateImage, b: StateImage, limit := 20) -> Array[String]:
+	a._texture_tokens = {}
+	b._texture_tokens = {}
 	var left := a._build_view()
 	var right := b._build_view()
 	var all: Array[String] = []
 	for key in left.order:
 		if not right.records.has(key):
-			all.append("only in a: " + String(left.records[key].path))
+			all.append("only in a: " + str(left.records[key].path))
 			continue
 		var lr: Dictionary = left.records[key]
 		var rr: Dictionary = right.records[key]
-		if String(lr.name) != String(rr.name):
-			all.append(String(lr.path) + ".name: " + String(lr.name) + " != " + String(rr.name))
+		if str(lr.name) != str(rr.name):
+			all.append(str(lr.path) + ".name: " + str(lr.name) + " != " + str(rr.name))
 		for field in lr.fields:
-			var display := _field_display(String(field))
+			var display := _field_display(str(field))
 			if not rr.fields.has(field):
-				all.append(String(lr.path) + "." + display + ": " + String(lr.fields[field]) + " != <missing>")
+				all.append(str(lr.path) + "." + display + ": " + str(lr.fields[field]) + " != <missing>")
 			elif lr.fields[field] != rr.fields[field]:
-				all.append(String(lr.path) + "." + display + ": " + String(lr.fields[field])
-					+ " != " + String(rr.fields[field]))
+				all.append(str(lr.path) + "." + display + ": " + str(lr.fields[field])
+					+ " != " + str(rr.fields[field]))
 		for field in rr.fields:
 			if not lr.fields.has(field):
-				all.append(String(lr.path) + "." + _field_display(String(field)) + ": <missing> != "
-					+ String(rr.fields[field]))
+				all.append(str(lr.path) + "." + _field_display(str(field)) + ": <missing> != "
+					+ str(rr.fields[field]))
 	for key in right.order:
 		if not left.records.has(key):
-			all.append("only in b: " + String(right.records[key].path))
+			all.append("only in b: " + str(right.records[key].path))
 	for key in left.statics:
 		if not right.statics.has(key):
-			all.append("only in a: " + String(key))
+			all.append("only in a: " + str(key))
 		elif left.statics[key] != right.statics[key]:
-			all.append(String(key) + ": " + String(left.statics[key]) + " != " + String(right.statics[key]))
+			all.append(str(key) + ": " + str(left.statics[key]) + " != " + str(right.statics[key]))
 	for key in right.statics:
 		if not left.statics.has(key):
-			all.append("only in b: " + String(key))
+			all.append("only in b: " + str(key))
 	var result: Array[String] = []
 	for i in mini(all.size(), limit):
 		result.append(all[i])
 	if all.size() > limit:
 		result.append("... %d more" % (all.size() - limit))
+	a._texture_tokens = {}
+	b._texture_tokens = {}
 	return result
 
 
@@ -358,7 +377,7 @@ func _finish_capture() -> void:
 	# Config may list a script that no captured object instantiates; resolve it by path so
 	# its static vars are still part of the image.
 	for path in _config.get("static_vars", {}):
-		var script_path := String(path)
+		var script_path := str(path)
 		if script_path.is_empty() or _static_paths.has(script_path):
 			continue
 		if not ResourceLoader.exists(script_path):
@@ -523,7 +542,7 @@ func _reach_section(section: Dictionary, base_path: String) -> void:
 		var entry: Dictionary = section[name]
 		if entry.has("objects"):
 			for found in entry.objects:
-				_reach_object(found, base_path + "." + String(name))
+				_reach_object(found, base_path + "." + str(name))
 
 
 func _entry_matches(live: Variant, entry: Dictionary, keep_keys: Array) -> bool:
@@ -540,7 +559,7 @@ func _capture_shader(record: Dictionary, material: ShaderMaterial) -> void:
 	if shader == null:
 		return
 	for uniform in shader.get_shader_uniform_list():
-		var name := String(uniform.get("name", ""))
+		var name := str(uniform.get("name", ""))
 		if name.is_empty():
 			continue
 		record.params[name] = _make_entry(material.get_shader_parameter(name),
@@ -570,7 +589,7 @@ func _capture_object(record: Dictionary, object: Object) -> void:
 func _capture_signals(record: Dictionary, object: Object) -> void:
 	record.signals = []
 	for signal_info in object.get_signal_list():
-		var name := String(signal_info.get("name", ""))
+		var name := str(signal_info.get("name", ""))
 		if name.is_empty():
 			continue
 		for connection in object.get_signal_connection_list(name):
@@ -594,7 +613,7 @@ func _note_script(script: Script, script_path: String) -> void:
 		if int(property.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE:
 			static_names[String(property.name)] = int(property.usage)
 	for name in names:
-		var key := String(name)
+		var key := str(name)
 		if not static_names.has(key):
 			continue
 		var path := "static:%s.%s" % [script_path, key]
@@ -800,7 +819,7 @@ func _copy_inner(value: Variant, path: String, kept: Variant, found: Array, stat
 				child_previous = previous_dict[dict_key]
 				child_has = true
 			copy[dict_key] = _copy_inner(source[dict_key],
-				path + "[" + String(dict_key) + "]", kept, here, state, child_previous, child_has)
+				path + "[" + str(dict_key) + "]", kept, here, state, child_previous, child_has)
 		_copy_stack.pop_back()
 		found.append_array(here)
 		return copy
@@ -838,7 +857,7 @@ func _kept_set(keep_keys: Array) -> Variant:
 		return null
 	var kept := {}
 	for listed in keep_keys:
-		kept[String(listed)] = true
+		kept[str(listed)] = true
 	return kept
 
 
@@ -948,7 +967,7 @@ func _restore_signals(record: Dictionary, report: Dictionary) -> void:
 		captured.get_or_add(name, []).append(connection)
 	var names: Array = []
 	for signal_info in object.get_signal_list():
-		names.append(String(signal_info.get("name", "")))
+		names.append(str(signal_info.get("name", "")))
 	for name in captured:
 		if not names.has(name):
 			names.append(name)
@@ -999,13 +1018,13 @@ func _add_missing(missing: Array[String], seen: Dictionary, line: String) -> voi
 func _prop_skipped(node_class: String, name: String, is_root: bool) -> bool:
 	if is_root:
 		for listed in _root_skip_props_config:
-			if String(listed) == name:
+			if str(listed) == name:
 				return true
 	for listed_class in _skip_props_config:
-		var parent := String(listed_class)
+		var parent := str(listed_class)
 		if node_class == parent or ClassDB.is_parent_class(parent, node_class):
 			for listed in _skip_props_config[listed_class]:
-				if String(listed) == name:
+				if str(listed) == name:
 					return true
 	return false
 
@@ -1020,7 +1039,7 @@ func _keep_keys(script_path: String, var_name: String) -> Array:
 
 func _name_in(names, name: String) -> bool:
 	for listed in names:
-		if String(listed) == name:
+		if str(listed) == name:
 			return true
 	return false
 
@@ -1128,7 +1147,7 @@ func _build_view() -> Dictionary:
 	var records := {}
 	var order: Array = []
 	for record in _records:
-		var key := String(record.path)
+		var key := str(record.path)
 		if records.has(key):
 			var suffix := 2
 			while records.has(key + "#" + str(suffix)):
@@ -1136,12 +1155,12 @@ func _build_view() -> Dictionary:
 			key = key + "#" + str(suffix)
 		var fields := {}
 		for name in record.props:
-			fields["prop:" + String(name)] = _token_entry(record.props[name], [])
+			fields["prop:" + str(name)] = _token_entry(record.props[name], [])
 		for name in record.vars:
-			fields["var:" + String(name)] = _token_entry(record.vars[name],
+			fields["var:" + str(name)] = _token_entry(record.vars[name],
 				_keep_keys(record.script_path, name))
 		for name in record.params:
-			fields["param:" + String(name)] = _token_entry(record.params[name], [])
+			fields["param:" + str(name)] = _token_entry(record.params[name], [])
 		fields["signals"] = _signals_token(record.signals)
 		records[key] = {"path": record.path, "name": record.name, "fields": fields}
 		order.append(key)
@@ -1156,7 +1175,7 @@ func _build_view() -> Dictionary:
 ## stored by reference is one native hash. Kept dictionary entries are tokenised the same
 ## way inside `_token`.
 func _token_entry(entry: Dictionary, keep_keys: Array) -> String:
-	if String(entry.get("stamp", "")) == "rel":
+	if str(entry.get("stamp", "")) == "rel":
 		return "stamp:past"
 	if entry.get("by_ref", false):
 		return _token_kept(entry.value)
@@ -1170,7 +1189,7 @@ func _token_kept(value: Variant) -> String:
 func _signals_token(signals: Array) -> String:
 	var parts: Array[String] = []
 	for connection in signals:
-		parts.append("%s>%s:%d" % [String(connection.name),
+		parts.append("%s>%s:%d" % [str(connection.name),
 			_token_callable(connection.callable), int(connection.flags)])
 	parts.sort()
 	return "|".join(parts)
@@ -1181,11 +1200,11 @@ func _token(value: Variant, seen = null, kept: Variant = null) -> String:
 		seen = []
 	var kind := typeof(value)
 	if kind == TYPE_OBJECT:
-		return _token_object(value)
+		return _token_object(value, seen)
 	if kind == TYPE_CALLABLE:
-		return _token_callable(value)
+		return _token_callable(value, seen)
 	if kind == TYPE_SIGNAL:
-		return "sig:" + _token_object(value.get_object()) + ":" + String(value.get_name())
+		return "sig:" + _token_object(value.get_object(), seen) + ":" + str(value.get_name())
 	if kind == TYPE_RID:
 		return "rid:" + str(value.get_id())
 	if kind == TYPE_ARRAY:
@@ -1211,16 +1230,16 @@ func _token(value: Variant, seen = null, kept: Variant = null) -> String:
 				pairs.append([_token(key, seen, kept), _token_kept(source[key])])
 			else:
 				pairs.append([_token(key, seen, kept), _token(source[key], seen, kept)])
-		pairs.sort_custom(func(a, b): return String(a[0]) < String(b[0]))
+		pairs.sort_custom(func(a, b): return str(a[0]) < str(b[0]))
 		seen.pop_back()
 		var parts: Array[String] = []
 		for pair in pairs:
-			parts.append(String(pair[0]) + ":" + String(pair[1]))
+			parts.append(str(pair[0]) + ":" + str(pair[1]))
 		return "{" + ",".join(parts) + "}"
 	return var_to_str(value)
 
 
-func _token_object(object: Object) -> String:
+func _token_object(object: Object, seen = null) -> String:
 	if object == null:
 		return "null"
 	if not is_instance_valid(object):
@@ -1233,7 +1252,7 @@ func _token_object(object: Object) -> String:
 		var node: Node = object
 		if node.is_inside_tree():
 			return "node:" + str(node.get_path())
-		return "node:detached:" + String(node.get_class()) + ":" + str(id)
+		return "node:detached:" + str(node.get_class()) + ":" + str(id)
 	var object_record = _object_by_id.get(id)
 	if object_record != null:
 		return "obj:" + object_record.path
@@ -1241,19 +1260,61 @@ func _token_object(object: Object) -> String:
 		var resource: Resource = object
 		if not resource.resource_path.is_empty():
 			return "res:" + resource.resource_path
-		return "res:" + String(resource.get_class()) + ":" + str(id)
-	return "objref:" + String(object.get_class()) + ":" + str(id)
+		# A runtime resource is shown by content: an instance id would differ between
+		# two equal rebuilt frames.
+		if resource is Texture2D:
+			return _token_texture(resource)
+		return _token_resource(resource, seen)
+	return "objref:" + str(object.get_class()) + ":" + str(id)
 
 
-func _token_callable(callable: Callable) -> String:
+## A path-less texture is shown by its pixels: size, format and a hash of the bytes.
+func _token_texture(texture: Texture2D) -> String:
+	var id := texture.get_instance_id()
+	var cached = _texture_tokens.get(id)
+	if cached != null:
+		return str(cached)
+	var token := ""
+	var image := texture.get_image()
+	if image == null:
+		token = "tex:%dx%d:noimage" % [texture.get_width(), texture.get_height()]
+	else:
+		token = "tex:%dx%d:%d:%s" % [image.get_width(), image.get_height(),
+			int(image.get_format()), str(hash(image.get_data()))]
+	_texture_tokens[id] = token
+	return token
+
+
+## A path-less non-texture resource is shown by its stored properties, tokenised with the
+## same rules; `seen` guards a resource reached inside itself.
+func _token_resource(resource: Resource, seen: Variant) -> String:
+	if seen == null:
+		seen = []
+	for ancestor in seen:
+		if is_same(ancestor, resource):
+			return "<cycle>"
+	seen.append(resource)
+	var parts: Array[String] = []
+	for property in resource.get_property_list():
+		var name := str(property.name)
+		if name == "script" or name.begins_with("resource_"):
+			continue
+		if not (int(property.usage) & PROPERTY_USAGE_STORAGE):
+			continue
+		parts.append(name + "=" + _token(resource.get(name), seen))
+	seen.pop_back()
+	return "res:" + str(resource.get_class()) + "{" + ",".join(parts) + "}"
+
+
+func _token_callable(callable: Callable, seen = null) -> String:
 	if not callable.is_valid():
 		return "call:invalid"
 	# Bound arguments are tokenized like any other value: an engine connection can bind
 	# the node itself, and a raw str() would leak its instance id (Rule 11).
 	var bound: Array[String] = []
 	for argument in callable.get_bound_arguments():
-		bound.append(_token(argument))
-	return "call:" + _token_object(callable.get_object()) + ":" + String(callable.get_method()) \
+		bound.append(_token(argument, seen))
+	return "call:" + _token_object(callable.get_object(), seen) + ":" + str(callable.get_method()) \
 		+ ":[" + ",".join(bound) + "]"
 
 
