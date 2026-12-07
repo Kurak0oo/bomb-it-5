@@ -161,6 +161,18 @@ class CrossObject extends RefCounted:
 	var mapping: Dictionary = {}
 
 
+class AutoLinkRoot extends Node2D:
+	var target: Node = null
+
+
+class AutoOwnerNode extends Node2D:
+	var peer: Peer = null
+
+
+class CallableHolder extends Node2D:
+	var watcher: Callable = Callable()
+
+
 class BenchObject extends RefCounted:
 	var v0: int = 0
 	var v1: int = 0
@@ -226,6 +238,10 @@ func _run() -> void:
 	_test_kept_is_opaque()
 	_test_stamp_tokens()
 	_test_cross_section_aliasing()
+	_test_auto_name_digests()
+	_test_auto_name_siblings()
+	_test_detached_node_digests()
+	_test_freed_object_tokens()
 	_test_benchmark()
 	for node in _roots:
 		if is_instance_valid(node):
@@ -1090,6 +1106,71 @@ func _test_cross_section_aliasing() -> void:
 	third.free()
 
 
+## Rule 11: Godot's process-wide auto-name counter is not state. Two trees built in one
+## run get different `@Class@n` names; the digest view drops n from record paths, names
+## and node tokens, including an object path derived from an auto-named node.
+func _test_auto_name_digests() -> void:
+	var first := _auto_tree()
+	var second := _auto_tree()
+	var first_image = _capture([first])
+	var second_image = _capture([second])
+	_expect(first_image.digest() == second_image.digest(),
+		"auto names: separately built trees with auto-named nodes digest equal")
+	_expect(StateImageLib.diff(first_image, second_image).is_empty(),
+		"auto names: separately built trees with auto-named nodes diff empty")
+
+
+## Rule 11 and the view's duplicate rule: two auto-named siblings of one class share a key
+## after the number is dropped, so `#2` keeps them in record order and their positions
+## still tell the two trees apart (and agree when the order is the same).
+func _test_auto_name_siblings() -> void:
+	var equal_first := _auto_pair_tree(Vector2(1, 2), Vector2(3, 4))
+	var equal_second := _auto_pair_tree(Vector2(1, 2), Vector2(3, 4))
+	var swapped := _auto_pair_tree(Vector2(3, 4), Vector2(1, 2))
+	var first_image = _capture([equal_first])
+	var second_image = _capture([equal_second])
+	var swapped_image = _capture([swapped])
+	_expect(first_image.digest() == second_image.digest(),
+		"auto names: auto-named siblings in the same order digest equal")
+	_expect(first_image.digest() != swapped_image.digest(),
+		"auto names: swapping two auto-named siblings' positions changes the digest")
+	_expect(not StateImageLib.diff(first_image, swapped_image).is_empty(),
+		"auto names: swapping two auto-named siblings' positions shows in diff")
+
+
+## Rule 11: a detached node that capture does not walk (it is reached only through a
+## Callable var) tokens by class and name, never by its instance id, so two runs agree.
+func _test_detached_node_digests() -> void:
+	var first := _callable_tree()
+	var second := _callable_tree()
+	var first_image = _capture([first])
+	var second_image = _capture([second])
+	_expect(first_image.digest() == second_image.digest(),
+		"detached: a var referencing a detached Node2D X digests equal in separate trees")
+	_expect(StateImageLib.diff(first_image, second_image).is_empty(),
+		"detached: a var referencing a detached Node2D X diffs empty in separate trees")
+
+
+## Rule 11/7: a node freed after capture must not make digest()/diff() error; the var
+## that referenced it tokens as `freed` instead of rejecting the call's typed argument.
+func _test_freed_object_tokens() -> void:
+	var holder := HolderNode.new()
+	holder.name = "FreeHolder"
+	var doomed := Node2D.new()
+	doomed.name = "Doomed"
+	holder.object = doomed
+	root.add_child(holder)
+	_roots.append(holder)
+	var image = _capture([holder])
+	doomed.free()
+	var fields: Dictionary = _fields_for(image, holder)
+	_expect(String(fields.get("var:object", "")) == "freed",
+		"freed: a var referencing a freed node tokens as freed")
+	_expect(image.digest() != 0, "freed: digest works after a referenced node was freed")
+	_expect(StateImageLib.diff(image, image).is_empty(),
+		"freed: diff works after a referenced node was freed")
+
+
 ## Behaviour 6/7: a synthetic screen shaped like the real app (650 nodes, one script node
 ## holding 600 records aliased through three vars, ten RefCounted objects) has to capture,
 ## restore and digest inside the playground's budget, and its real memory has to stay small.
@@ -1227,12 +1308,15 @@ func _test_benchmark() -> void:
 
 
 func _fields_for(image, object: Object) -> Dictionary:
-	var record := _record_for(image, object)
-	if record.is_empty():
-		return {}
 	var view: Dictionary = image._build_view()
-	var shaped: Dictionary = view.records.get(record.path, {})
-	return shaped.get("fields", {})
+	var records: Array = image.get("_records")
+	for i in records.size():
+		if records[i][StateImageLib.R_REF] == object:
+			if i >= (view.order as Array).size():
+				return {}
+			var shaped: Dictionary = view.records[view.order[i]]
+			return shaped.get("fields", {})
+	return {}
 
 
 func _holder(object: Object) -> HolderNode:
@@ -1279,6 +1363,62 @@ func _digest_tree(position: Vector2) -> Node2D:
 	root.add_child(wrapper)
 	_roots.append(wrapper)
 	return root_node
+
+
+## A tree whose root "R" holds one unnamed Node2D (Godot auto-names it), a script var on
+## the root pointing at it, and one unnamed node owning a RefCounted. Built twice in one
+## run, the auto-name counter differs between the two trees.
+func _auto_tree() -> Node2D:
+	var root_node := AutoLinkRoot.new()
+	root_node.name = "R"
+	var target := Node2D.new()
+	var owner := AutoOwnerNode.new()
+	owner.peer = Peer.new()
+	root_node.add_child(target)
+	root_node.add_child(owner)
+	root_node.target = target
+	var wrapper := Node.new()
+	wrapper.name = "AutoWrap%d" % (_roots.size() + 300)
+	wrapper.add_child(root_node)
+	root.add_child(wrapper)
+	_roots.append(wrapper)
+	return root_node
+
+
+## A tree with two unnamed Node2D siblings of the same class, positioned in `first` and
+## `second` order.
+func _auto_pair_tree(first: Vector2, second: Vector2) -> Node2D:
+	var root_node := Node2D.new()
+	root_node.name = "Pairs"
+	var left := Node2D.new()
+	left.position = first
+	var right := Node2D.new()
+	right.position = second
+	root_node.add_child(left)
+	root_node.add_child(right)
+	var wrapper := Node.new()
+	wrapper.name = "PairWrap%d" % (_roots.size() + 700)
+	wrapper.add_child(root_node)
+	root.add_child(wrapper)
+	_roots.append(wrapper)
+	return root_node
+
+
+## A captured node whose Callable var points at a detached Node2D named "X". Capture does
+## not walk Callables, so X stays without a record and its token is the detached one.
+func _callable_tree() -> Node2D:
+	var holder := CallableHolder.new()
+	holder.name = "CallHolder"
+	var detached := Node2D.new()
+	detached.name = "X"
+	holder.watcher = Callable(detached, "get_name")
+	var wrapper := Node.new()
+	wrapper.name = "CallWrap%d" % (_roots.size() + 600)
+	wrapper.add_child(holder)
+	root.add_child(wrapper)
+	_roots.append(wrapper)
+	_roots.append(detached)
+	return holder
 
 
 func _capture(roots: Array[Node], config: Dictionary = {}, previous = null):
