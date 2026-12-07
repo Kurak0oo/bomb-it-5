@@ -45,6 +45,7 @@ suites=(
 	"res://tests/playground_check.gd|^PASS: [0-9]+ playground checks$|--fixed-fps 35"
 	"res://tests/playground_plugins_check.gd|^PASS: [0-9]+ playground plugin checks$|--fixed-fps 35"
 	"res://tests/playground_tools_check.gd|^PASS: [0-9]+ playground tool checks$|--fixed-fps 35"
+	"res://tests/state_image_check.gd|^PASS: [0-9]+ state image checks$"
 	"res://tools/smoke_playthrough.gd|^PASS: smoke playthrough |--fixed-fps 35"
 )
 for suite in "${suites[@]}"; do
