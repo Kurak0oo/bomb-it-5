@@ -109,6 +109,67 @@ class ReadOnlyNode extends Node:
 	var free_value: int = 1
 
 
+class SkipChildrenNode extends Node2D:
+	var marker: int = 5
+
+
+class SkipChildrenChild extends Node2D:
+	var note: int = 7
+
+
+class CommonA extends RefCounted:
+	var common: int = 1
+	var own_a: int = 2
+
+
+class CommonB extends RefCounted:
+	var common: int = 3
+	var own_b: int = 4
+
+
+class RngHolder extends RefCounted:
+	var rng: RandomNumberGenerator = null
+
+
+class KeptBytes extends RefCounted:
+	var direct: Array = []
+
+
+class StampObject extends RefCounted:
+	var tick: int = 0
+	var zero_tick: int = 0
+
+
+class BenchObject extends RefCounted:
+	var v0: int = 0
+	var v1: int = 0
+	var v2: int = 0
+	var v3: int = 0
+	var v4: int = 0
+	var v5: int = 0
+	var v6: int = 0
+	var v7: int = 0
+	var v8: int = 0
+	var v9: int = 0
+	var v10: int = 0
+	var v11: int = 0
+	var v12: int = 0
+	var v13: int = 0
+	var v14: int = 0
+	var v15: int = 0
+	var v16: int = 0
+	var v17: int = 0
+	var v18: int = 0
+	var v19: int = 0
+
+
+class BenchScreen extends Node2D:
+	var _records: Array = []
+	var _by_path_rec: Dictionary = {}
+	var _by_name: Dictionary = {}
+	var _objects: Array = []
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -133,6 +194,13 @@ func _run() -> void:
 	_test_freed_node()
 	_test_cycle()
 	_test_read_only()
+	_test_node_ids()
+	_test_skip_children_of()
+	_test_skip_vars_star()
+	_test_object_storage_props()
+	_test_kept_is_opaque()
+	_test_stamp_tokens()
+	_test_benchmark()
 	for node in _roots:
 		if is_instance_valid(node):
 			node.free()
@@ -693,6 +761,266 @@ func _test_read_only() -> void:
 	_expect(report == image.last_restore and float(report.msec) >= 0.0,
 		"read-only: the report is stored in last_restore and carries msec")
 	node.free()
+
+
+## Interface: node_ids() lists every node record's instance id, in record order, including
+## detached roots and excluding object records.
+func _test_node_ids() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "IdsRoot"
+	var left := Node2D.new()
+	left.name = "Left"
+	var right := Sprite2D.new()
+	right.name = "Right"
+	root_node.add_child(left)
+	root_node.add_child(right)
+	root.add_child(root_node)
+	var holder_object := DetachedHolder.new()
+	var detached := DetachedNode.new()
+	detached.name = "Detached"
+	detached.add_child(Node2D.new())
+	holder_object.held = detached
+	var holder := _holder(holder_object)
+	var image = _capture([root_node, holder])
+	var expected := PackedInt64Array()
+	for record in image.get("_records"):
+		if String(record.kind) == "node":
+			expected.append(int(record.id))
+	var ids: PackedInt64Array = image.node_ids()
+	_expect(ids == expected, "node ids: every node record's id in record order")
+	_expect(ids.has(detached.get_instance_id()), "node ids: detached roots are included")
+	_expect(ids.size() == expected.size(), "node ids: no object record is included")
+	root_node.free()
+	holder.free()
+	detached.free()
+
+
+## Config skip_children_of: a listed script's node is captured (props, vars, signals) but
+## its children are neither recorded nor restored, reordered or retired.
+func _test_skip_children_of() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "SkipChildrenRoot"
+	var parent := SkipChildrenNode.new()
+	parent.name = "Skipped"
+	var first := SkipChildrenChild.new()
+	first.name = "First"
+	var second := Node2D.new()
+	second.name = "Second"
+	parent.add_child(first)
+	parent.add_child(second)
+	root_node.add_child(parent)
+	root.add_child(root_node)
+	var retired: Array[Node] = []
+	var image = _capture([root_node], {"skip_children_of": [""],
+		"retire": func(node): retired.append(node)})
+	var ids: PackedInt64Array = image.node_ids()
+	_expect(not ids.has(first.get_instance_id()) and not ids.has(second.get_instance_id()),
+		"skip children: descendants of a listed script are not recorded")
+	_expect(_record_for(image, first).is_empty(), "skip children: a skipped child has no record")
+	var parent_record := _record_for(image, parent)
+	_expect(not parent_record.is_empty() and parent_record.vars.has("marker"),
+		"skip children: the listed node itself is captured")
+	parent.remove_child(first)
+	parent.add_child(Node2D.new())
+	var intruder: Node = parent.get_child(1)
+	intruder.name = "Intruder"
+	parent.move_child(second, 1)
+	parent.marker = 99
+	var report: Dictionary = image.restore(0)
+	_expect(parent.marker == 5, "skip children: the listed node's own vars are restored")
+	_expect(first.get_parent() == null, "skip children: a removed child is not put back")
+	_expect(intruder.get_parent() == parent, "skip children: a live child is not retired")
+	_expect(second.get_index(false) == 1, "skip children: live children are not reordered")
+	_expect(retired.is_empty() and int(report.detached) == 0,
+		"skip children: restore never retires a skipped child")
+	root_node.free()
+	first.free()
+
+
+## Config skip_vars "*": names listed under "*" are skipped for every script, in addition
+## to each script's own list.
+func _test_skip_vars_star() -> void:
+	var first := CommonA.new()
+	var second := CommonB.new()
+	var holder_a := _holder(first)
+	var holder_b := _holder(second)
+	var image = _capture([holder_a, holder_b], {"skip_vars": {"*": ["common"]}})
+	first.common = 50
+	first.own_a = 60
+	second.common = 70
+	second.own_b = 80
+	image.restore(0)
+	_expect(first.common == 50 and second.common == 70,
+		"skip vars: * skips the name on every script")
+	_expect(first.own_a == 2 and second.own_b == 4,
+		"skip vars: * leaves every other var restorable")
+
+
+## Rule 1: an object without a script captures and restores its storage properties; a
+## RandomNumberGenerator resumes its exact sequence.
+func _test_object_storage_props() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 987654321
+	var holder_object := RngHolder.new()
+	holder_object.rng = rng
+	var holder := _holder(holder_object)
+	var image = _capture([holder])
+	var record := _record_for(image, rng)
+	_expect(record.vars.has("seed") == false and record.props.has("seed") and record.props.has("state"),
+		"object storage: a built-in object's storage properties are captured")
+	var first := rng.randi()
+	var second := rng.randi()
+	rng.seed = 1
+	rng.state = 12345
+	var report: Dictionary = image.restore(0)
+	_expect(report.missing.is_empty(), "object storage: restoring a built-in object reports nothing missing")
+	_expect(rng.randi() == first and rng.randi() == second,
+		"object storage: the generator resumes its exact sequence after restore")
+
+
+## Rule 1: data stored by reference is opaque; it counts as one reference and digest
+## tokens it with one native hash instead of walking it.
+func _test_kept_is_opaque() -> void:
+	var object := KeptBytes.new()
+	for i in 5000:
+		object.direct.append(i)
+	var holder := _holder(object)
+	var image = _capture([holder], {"by_reference": {"": ["direct"]}})
+	var record := _record_for(image, object)
+	_expect(int(record.vars["direct"].bytes) == 8,
+		"kept: a by-reference value counts 8 bytes, never its contents")
+	var view: Dictionary = image._build_view()
+	var token := ""
+	for key in view.records:
+		var fields: Dictionary = view.records[key].fields
+		if fields.has("var:direct"):
+			token = String(fields["var:direct"])
+	_expect(token.begins_with("kept:"), "kept: digest tokens a by-reference value as kept:<hash>")
+
+
+## Rule 10: a relative frame stamp tokens as "stamp:past"; a raw one keeps its value.
+func _test_stamp_tokens() -> void:
+	var object := StampObject.new()
+	object.tick = Engine.get_process_frames() + 5
+	object.zero_tick = 0
+	var holder := _holder(object)
+	var image = _capture([holder], {"frame_stamps": {"": ["tick", "zero_tick"]}})
+	var fields: Dictionary = _fields_for(image, object)
+	_expect(String(fields.get("var:tick", "")) == "stamp:past",
+		"stamps: a relative frame stamp tokens as stamp:past")
+	_expect(String(fields.get("var:zero_tick", "")) == "0",
+		"stamps: a raw frame stamp tokens by its value")
+
+
+## Behaviour 6: a synthetic screen shaped like the real app (650 nodes, one script node
+## holding 600 records aliased through three vars, ten RefCounted objects) has to capture,
+## restore and digest inside the playground's budget.
+func _test_benchmark() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "BenchRoot"
+	var screen := BenchScreen.new()
+	screen.name = "BenchScreen"
+	root_node.add_child(screen)
+	root.add_child(root_node)
+	_roots.append(root_node)
+	var sprites: Array[Sprite2D] = []
+	for i in 650:
+		var node: Node = null
+		var pick := i % 20
+		if pick < 15:
+			var sprite := Sprite2D.new()
+			sprite.name = "S%d" % i
+			sprites.append(sprite)
+			node = sprite
+		elif pick < 18:
+			var plain := Node2D.new()
+			plain.name = "N%d" % i
+			node = plain
+		else:
+			var label := Label.new()
+			label.name = "L%d" % i
+			label.text = "label%d" % i
+			node = label
+		if i % 2 == 0:
+			node.set_meta("swf_path", "/swf/node%d" % i)
+		root_node.add_child(node)
+	var records: Array = []
+	var by_path: Dictionary = {}
+	var by_name: Dictionary = {}
+	for i in 600:
+		var track: Array = []
+		for j in 120:
+			track.append([float(i), float(j), 0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+		var entry := {}
+		for k in 30:
+			entry["k%d" % k] = k + i
+		var art: Array = []
+		for a in 4:
+			art.append({"frame": a, "x": float(a), "y": float(i % 7)})
+		var record := {
+			"id": i, "name": "rec%d" % i, "path": "/rec/%d" % i,
+			"visible": true, "depth": i % 10, "x": float(i), "y": float(i * 2),
+			"w": 10.0, "h": 20.0, "tag": "tag%d" % i, "kind": 1, "parent": -1,
+			"entry": entry,
+			"static": Transform2D(Vector2(1, 0), Vector2(0, 1), Vector2(i, i)),
+			"track": track,
+			"track_index": PackedInt32Array(range(120)),
+			"art": art,
+			"node": sprites[i % sprites.size()],
+		}
+		records.append(record)
+		by_path["/rec/%d" % i] = record
+		by_name["name%d" % i] = record
+	screen._records = records
+	screen._by_path_rec = by_path
+	screen._by_name = by_name
+	for i in 10:
+		var object := BenchObject.new()
+		for k in 20:
+			object.set("v%d" % k, i * 100 + k)
+		screen._objects.append(object)
+	var keep := ["entry", "static", "track", "track_index", "art"]
+	var config := {"keep_keys": {"": {"_records": keep, "_by_path_rec": keep, "_by_name": keep}}}
+
+	var started := Time.get_ticks_usec()
+	var fresh = StateImageLib.capture([root_node], config)
+	var capture_fresh := (Time.get_ticks_usec() - started) / 1000.0
+
+	(records[0] as Dictionary)["tag"] = "changed"
+	started = Time.get_ticks_usec()
+	var with_previous = StateImageLib.capture([root_node], config, fresh)
+	var capture_previous := (Time.get_ticks_usec() - started) / 1000.0
+
+	started = Time.get_ticks_usec()
+	with_previous.restore(0)
+	var restore_ms := (Time.get_ticks_usec() - started) / 1000.0
+
+	started = Time.get_ticks_usec()
+	var digest: int = with_previous.digest()
+	var digest_ms := (Time.get_ticks_usec() - started) / 1000.0
+
+	print("BENCH: capture %.1f ms fresh, %.1f ms with previous (one record changed); restore %.1f ms; digest %.1f ms; added %d bytes fresh, %d bytes with previous"
+		% [capture_fresh, capture_previous, restore_ms, digest_ms,
+			fresh.added_bytes(), with_previous.added_bytes()])
+
+	screen._by_path_rec["/rec/0"]["tag"] = "aliased"
+	_expect(String(screen._records[0]["tag"]) == "aliased",
+		"bench: records stay aliased across _records and _by_path_rec after restore")
+	_expect(capture_fresh <= 150.0, "bench: fresh capture under 150 ms")
+	_expect(capture_previous <= 60.0, "bench: capture with previous under 60 ms")
+	_expect(restore_ms <= 150.0, "bench: restore under 150 ms")
+	_expect(digest_ms <= 120.0, "bench: digest under 120 ms")
+	_expect(with_previous.added_bytes() <= 50000, "bench: added bytes with previous under 50 000")
+	_expect(digest != 0, "bench: digest handles the synthetic screen")
+
+
+func _fields_for(image, object: Object) -> Dictionary:
+	var record := _record_for(image, object)
+	if record.is_empty():
+		return {}
+	var view: Dictionary = image._build_view()
+	var shaped: Dictionary = view.records.get(record.path, {})
+	return shaped.get("fields", {})
 
 
 func _holder(object: Object) -> HolderNode:
