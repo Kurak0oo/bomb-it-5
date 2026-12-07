@@ -19,6 +19,10 @@ const BoardGeometry := preload("res://tools/playground/board_geometry.gd")
 const KINDS: Array[StringName] = [&"capacity", &"power", &"speed", &"life", &"shield",
 	&"invincible", &"landmine", &"flamer", &"laser", &"hammer", &"triple", &"shotgun",
 	&"boxing", &"car", &"moto", &"horse", &"dragon", &"kick", &"coin"]
+## Ride pickups keep the original's class names as ids (`MotoCycleProp`, `HorseProp`,
+## `DragonProp`), but their clips draw a skateboard (`_Skateboard`), a frog (`_forg`) and a
+## mammoth (`_Elephant`): the menu names what you see, with the id in brackets.
+const LABELS := {&"moto": "skateboard (moto)", &"horse": "frog (horse)", &"dragon": "mammoth (dragon)"}
 const LOG_LINES := 4
 const CLICK_MOVE := 2
 const CLICK_PLACE := 3
@@ -46,7 +50,7 @@ func setup(playground) -> void:
 	_kind_option = OptionButton.new()
 	_kind_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for kind in KINDS:
-		_kind_option.add_item(String(kind))
+		_kind_option.add_item(String(LABELS.get(kind, kind)))
 	give_row.add_child(_kind_option)
 	_give_button = Button.new()
 	_give_button.text = "Give"
