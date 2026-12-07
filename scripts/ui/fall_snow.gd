@@ -149,7 +149,7 @@ func enterFrameHandle() -> void:
 		_snowIndexArr[bitmap] = index
 		if bitmap.position.y > 500 or bitmap.position.x > 710 or bitmap.position.y < 0:
 			_mainContainer.remove_child(bitmap)
-			bitmap.queue_free()
+			Retire.node(bitmap)
 			_snowMcArr.remove_at(_snowMcArr.find(bitmap))
 			_snowIndexArr.erase(bitmap)
 
@@ -160,15 +160,15 @@ func deleSnow() -> void:
 	for bitmap: Sprite2D in _snowMcArr:
 		if bitmap.get_parent() != null:
 			bitmap.get_parent().remove_child(bitmap)
-			bitmap.queue_free()
+			Retire.node(bitmap)
 	if _container.get_parent() == _mainContainer:
 		_mainContainer.remove_child(_container)
-		_container.queue_free()
+		Retire.node(_container)
 	_myTimer.running = false  # _myTimer.stop()
 	_myTimer = {}
 	if get_parent() != null:
 		get_parent().remove_child(self)
-	queue_free()
+	Retire.node(self)
 
 
 ## `reAddDisPlay`

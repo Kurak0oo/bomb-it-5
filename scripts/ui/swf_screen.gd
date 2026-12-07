@@ -55,6 +55,11 @@ const BLEND_MODES := {"Multiply": 1, "Screen": 2, "Lighten": 3, "Darken": 4, "Di
 ## Set by the comparison loop (tools/compare/godot_capture.gd): advance one SWF frame per
 ## Godot frame instead of by elapsed time, as the reference player is stepped.
 static var frame_locked := false
+## Dev tools only (the playground's history turns it on): a sprite shows the one texture made
+## for its cached image (`_texture_of`) instead of a new one per placement, so a keyframe that
+## holds a sprite's texture holds nothing the cache does not. The game leaves it off: a texture
+## per cached image would keep up to ART_BUDGET of textures alive.
+static var share_textures := false
 
 ## Art resampled to the screen scale, shared by every build of every screen (returning to a
 ## screen reuses it), filled from background threads (`warm`, `_request`) so the main thread
@@ -442,7 +447,7 @@ func import_subtree(from: StringName, from_prefix: String, to_prefix: String, ma
 				rec.track_index.append(int(change[0]))
 				rec.track.append(change[1])
 		for child in rec.node.get_children():
-			if child.name == "Placeholder": child.queue_free()  # the pack's art, below
+			if child.name == "Placeholder": Retire.node(child)  # the pack's art, below
 		if copy.has("name"): _by_name.get_or_add(String(copy.name).split("@")[0], rec)
 		var relative := _relative(dst)
 		if not relative.is_empty(): _by_name[relative] = rec
@@ -687,7 +692,7 @@ func hide_children(instance: String) -> void:
 func add_piece(entry: Dictionary, frames: Dictionary) -> void:
 	var rec := add_node(entry)
 	for child in rec.node.get_children():
-		if child.name == "Placeholder": child.queue_free()  # the frame art, below
+		if child.name == "Placeholder": Retire.node(child)  # the frame art, below
 	if entry.has("golden_path"): rec.node.set_meta("swf_path", entry.golden_path)
 	if entry.get("no_dump", false): rec.node.remove_meta("swf_path")
 	if entry.has("name"): _by_name.get_or_add(String(entry.name).split("@")[0], rec)
@@ -744,7 +749,7 @@ func remove_node(path: String) -> void:
 			_by_path_rec.erase(r.path)
 			by_path.erase(r.path)
 			_waiting.erase(r.path)
-	rec.node.queue_free()
+	Retire.node(rec.node)
 
 
 ## A run-time node's display-list path changes (`@0#k` of the boxes after a removed one);
@@ -1088,7 +1093,7 @@ func set_node_filter(path: String, filter: Dictionary) -> void:
 		for child in group.get_children(): child.reparent(node, false)
 		rec.erase("filter_group")
 		rec.erase("filter_key")
-		group.queue_free()
+		Retire.node(group)
 		return
 	if group == null:
 		group = CanvasGroup.new()
@@ -1262,7 +1267,7 @@ func set_text(instance: String, text: String) -> void:
 		# The recorded text again: its art (with the field's filters) shows, not live text.
 		if rec.has("label"):
 			# (with the CanvasGroup that draws its filters, when it has one)
-			(rec.label.get_parent() if rec.label.get_parent() is CanvasGroup else rec.label).queue_free()
+			Retire.node(rec.label.get_parent() if rec.label.get_parent() is CanvasGroup else rec.label)
 			rec.erase("label")
 			rec.erase("live_text")
 			rec.node.set_meta("swf_text", text)
@@ -1761,13 +1766,23 @@ func _place(rec: Dictionary, k: int) -> bool:
 	if image == null:
 		if not frame_locked: _request(art.file, fit, true, get_instance_id())
 		return false
-	sprite.texture = ImageTexture.create_from_image(image)
+	sprite.texture = _texture_of(image) if share_textures else ImageTexture.create_from_image(image)
 	sprite.transform = fit.transform
 	sprite.self_modulate = art.get("modulate", Color.WHITE)
 	sprite.visible = true
 	rec.placed = k
 	rec.placed_px = px
 	return true
+
+
+## `share_textures`: the texture made once for a cached image (kept in its metadata, so it
+## goes when the cache drops the image).
+static func _texture_of(image: Image) -> ImageTexture:
+	if image.has_meta(&"shared_texture"):
+		return image.get_meta(&"shared_texture")
+	var texture := ImageTexture.create_from_image(image)
+	image.set_meta(&"shared_texture", texture)
+	return texture
 
 
 ## The source art as a last resort (`_switch_art` when its resample failed and no image is

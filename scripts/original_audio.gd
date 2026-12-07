@@ -88,7 +88,7 @@ func play_sound(sound: StringName) -> void:
 	if source == null or not is_inside_tree(): return
 	var player := AudioStreamPlayer.new()
 	player.stream = source
-	player.finished.connect(player.queue_free)
+	player.finished.connect(func(): Retire.node(player))
 	add_child(player)
 	player.play()
 

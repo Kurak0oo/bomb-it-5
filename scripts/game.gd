@@ -137,7 +137,7 @@ func retry_round() -> void:
 
 func _start_round(is_practice: bool, seed_value: int = -1) -> void:
 	if is_instance_valid(scheduler):
-		scheduler.free()
+		Retire.node_now(scheduler)
 	_scheduler_detached = false
 	practice = is_practice
 	paused = false
@@ -499,7 +499,7 @@ func _now_msec() -> int:
 ## The frame-locked comparison keeps its scheduler out of the tree (see `_start_round`);
 ## free it with the host, or the last capture leaks it at exit.
 func _exit_tree() -> void:
-	if _scheduler_detached and is_instance_valid(scheduler): scheduler.free()
+	if _scheduler_detached and is_instance_valid(scheduler): Retire.node_now(scheduler)
 
 
 func _notification(what: int) -> void:
@@ -564,9 +564,9 @@ func _clock_held() -> bool:
 
 ## Before a new round's screen: the previous one's placeholder layer goes.
 func detach_swf() -> void:
-	if is_instance_valid(swf_view): swf_view.queue_free()
+	if is_instance_valid(swf_view): Retire.node(swf_view)
 	swf_view = null
-	if is_instance_valid(swf_board_view): swf_board_view.queue_free()
+	if is_instance_valid(swf_board_view): Retire.node(swf_board_view)
 	swf_board_view = null
 	_swf_present = Callable()
 	start_delay = 0

@@ -242,7 +242,7 @@ func _swf_page(id: StringName, delay := 0) -> SwfScreen:
 	swf.fit(screen.size)
 	screen.resized.connect(func(): swf.fit(screen.size))
 	if delay > 0 and is_instance_valid(previous):
-		swf.opened.connect(func(): if is_instance_valid(previous): previous.queue_free())
+		swf.opened.connect(func(): if is_instance_valid(previous): Retire.node(previous))
 	queue_redraw()
 	return swf
 
@@ -525,7 +525,7 @@ func _game_screen(recorded: bool) -> void:
 				# `gameStartHandler`: the loading screen is destroyed as the round starts.
 				loading.visible = false
 				loading.get_meta("controller").destroy()
-				loading.queue_free()
+				Retire.node(loading)
 				swf.remove_ui_child(hud_path))
 
 
@@ -569,7 +569,7 @@ func _pause_screen(is_paused: bool) -> void:
 	elif not is_paused and is_instance_valid(shown):
 		var controller = shown.get_meta("controller")
 		if controller.game != null: controller.destroy()
-		shown.queue_free()
+		Retire.node(shown)
 		game_swf.remove_meta("pause")
 		game_swf.set_path_shown(board, true)
 		game_swf.remove_ui_child(hud_path)
@@ -751,7 +751,7 @@ func show_end(won: bool, delay := -1) -> void:
 
 func _end_game() -> void:
 	if is_instance_valid(game):
-		game.queue_free()
+		Retire.node(game)
 		remove_child(game)
 	game = null
 	queue_redraw()
@@ -878,7 +878,7 @@ func _clear_screen() -> void:
 		# before queue_free removes it after the event, at frame end.
 		screen.hide()
 		screen.process_mode = Node.PROCESS_MODE_DISABLED
-		screen.queue_free()
+		Retire.node(screen)
 	screen = null
 
 
