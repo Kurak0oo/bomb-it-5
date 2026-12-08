@@ -39,8 +39,9 @@ const CONFIG := {
 	"by_reference": {
 		"res://scripts/ui/swf_screen.gd": ["layout", "_timeline", "_art"],
 		"res://scripts/ui/game_actors.gd": ["_art", "_bomb_art", "_exp_art", "_item_art"],
-		"res://scripts/ui/game_board.gd": ["set_data", "_art", "actor_art", "_mode_art"],
+		"res://scripts/ui/game_board.gd": ["set_data", "_art", "actor_art", "_mode_art", "_board"],
 		"res://scripts/ui/fall_snow.gd": ["_snow", "_snowArr"],
+		"res://scripts/ui/game_end_cartoon.gd": ["_art"],
 	},
 	# Inside a screen's node records, the recorded entry and its timeline data are loaded data.
 	# A record's layout entry, matrix and recorded timeline are set when the record is built and
@@ -82,7 +83,12 @@ var roots: Array[Node] = []
 var last_capture_msec := 0.0
 var worst_capture_msec := 0.0
 var last_restore_msec := 0.0
+## Main-thread milliseconds the history spent in the last window frame (snapshot + deferred).
+var last_frame_msec := 0.0
+var frame_msec := 0.0
 var _last_image = null
+## The frame `_last_image` was taken at, so dropping the branch drops it too.
+var _last_frame := -1
 
 
 ## Start recording a new session on `app` (drops the old one).
@@ -96,6 +102,7 @@ func reset(app: Node) -> void:
 func clear() -> void:
 	keyframes.clear()
 	_last_image = null
+	_last_frame = -1
 	if Retire.keep == keep:
 		Retire.keep = Callable()
 	for node in kept.values():
@@ -118,7 +125,15 @@ func _config() -> Dictionary:
 	return config
 
 
+## The window frame starts: roll the per-frame timing over.
+func begin_frame() -> void:
+	last_frame_msec = frame_msec
+	frame_msec = 0.0
+
+
 ## Take frame `frame`'s keyframe when it is due (every INTERVAL frames) and not taken yet.
+## Its image is a deferred capture: the frame-boundary snapshot is complete, the section
+## assembly is done by `advance()` in the following window frames (or `restore`).
 func maybe_capture(frame: int, pos: Dictionary) -> void:
 	if roots.is_empty() or frame % INTERVAL != 0 or keyframes.has(frame):
 		return
@@ -127,12 +142,43 @@ func maybe_capture(frame: int, pos: Dictionary) -> void:
 
 func capture(frame: int, pos: Dictionary) -> void:
 	var t0 := Time.get_ticks_usec()
-	var image = StateImage.capture(roots, _config(), _last_image)
+	var image = StateImage.begin_deferred(roots, _config())
 	keyframes[frame] = {"image": image, "pos": pos.duplicate()}
 	_last_image = image
+	_last_frame = frame
 	_prune()
 	last_capture_msec = (Time.get_ticks_usec() - t0) / 1000.0
+	frame_msec += last_capture_msec
 	worst_capture_msec = maxf(worst_capture_msec, last_capture_msec)
+
+
+## Spend at most `budget_usec` of this window frame finishing pending keyframes.
+func advance(budget_usec: int = StateImage.DEFERRED_BUDGET_USEC) -> void:
+	var t0 := Time.get_ticks_usec()
+	for at in keyframes:
+		var image = keyframes[at].image
+		if image.is_finished():
+			continue
+		var used := Time.get_ticks_usec() - t0
+		if used >= budget_usec:
+			break
+		image.advance(budget_usec - used)
+	frame_msec += (Time.get_ticks_usec() - t0) / 1000.0
+
+
+## True while a keyframe still has deferred assembly to do.
+func has_pending() -> bool:
+	for at in keyframes:
+		if not keyframes[at].image.is_finished():
+			return true
+	return false
+
+
+## Finish every pending keyframe now (a seek may take as long as it needs).
+func finish_pending() -> void:
+	for at in keyframes:
+		if not keyframes[at].image.is_finished():
+			keyframes[at].image.finish()
 
 
 ## The latest keyframe at or before `frame`, or -1.
@@ -149,12 +195,19 @@ func drop_from(frame: int) -> void:
 	for at in keyframes.keys():
 		if int(at) >= frame:
 			keyframes.erase(at)
+	# The last capture's image is only a reference for later sharing: a dropped branch must
+	# not keep its deferred work (or what it froze) alive.
+	if _last_frame >= frame:
+		_last_image = null
+		_last_frame = -1
 
 
 ## Put the app back to keyframe `frame`. Call it on a window frame in which no game frame
 ## runs: the next game frame (F + 1) then runs on the next window frame.
 func restore(frame: int) -> Dictionary:
 	var entry: Dictionary = keyframes[frame]
+	# A seek may take time: finish a keyframe whose deferred assembly is not done.
+	entry.image.finish()
 	var t0 := Time.get_ticks_usec()
 	var report: Dictionary = entry.image.restore(Engine.get_process_frames() + 1)
 	last_restore_msec = (Time.get_ticks_usec() - t0) / 1000.0

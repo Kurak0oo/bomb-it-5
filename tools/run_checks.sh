@@ -49,6 +49,7 @@ suites=(
 	"res://tests/playground_compare_mode_check.gd|^PASS: [0-9]+ playground compare mode checks$|--fixed-fps 35"
 	"res://tests/playground_session_check.gd|^PASS: [0-9]+ playground session checks$|--fixed-fps 35"
 	"res://tests/playground_capture_check.gd|^PASS: [0-9]+ playground capture checks$|--fixed-fps 35|^SKIP: playground capture checks"
+	"res://tests/history_memory_check.gd|^PASS: [0-9]+ history memory checks$|--fixed-fps 35|^SKIP: history memory check"
 	"res://tests/history_exactness_check.gd|^PASS: [0-9]+ history exactness checks$|--fixed-fps 35"
 	"res://tests/history_display_check.gd|^PASS: [0-9]+ history display checks$|--fixed-fps 35"
 	"res://tests/state_image_check.gd|^PASS: [0-9]+ state image checks$"
