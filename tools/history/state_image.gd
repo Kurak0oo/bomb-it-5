@@ -220,6 +220,8 @@ var _freeze_objects: Array = []
 ## Jobs/results handed to the freeze worker.
 var _freeze_jobs: Array = []
 var _freeze_results: Array = []
+## The next container value is a keep_keys map (`_freeze_keep_map`, see there).
+var _freeze_keep_top := false
 ## Where the freeze currently is (record, section, field, order within the field), so the
 ## objects it finds are captured in the encoder's order.
 var _freeze_record: int = 0
@@ -326,6 +328,7 @@ func _begin_deferred_capture(config: Dictionary) -> void:
 	_freeze_results = []
 	_freeze_thread = null
 	_freeze_worker = null
+	_freeze_keep_top = false
 
 
 ## The node walk: skeleton records only; their fields are read below, once per record.
@@ -580,6 +583,7 @@ func _deferred_freeze_fields(index: int, section: int, schema: Array, values: Ar
 				keep = _kept_set(keys)
 		_freeze_field = j
 		_freeze_seq = 0
+		_freeze_keep_top = keep != null
 		values[j] = _freeze_value(value, keep, _field_path(String(record[R_PATH]), section, String(desc[0])))
 
 
@@ -691,6 +695,7 @@ func _freeze_run_jobs() -> void:
 		_freeze_section = int(job[1])
 		_freeze_field = int(job[2])
 		_freeze_seq = 0
+		_freeze_keep_top = job[4] != null
 		_freeze_results.append(_freeze_value(job[3], job[4], job[5]))
 
 
@@ -701,6 +706,7 @@ func _deferred_join_worker() -> void:
 	var worker = _freeze_worker
 	_freeze_thread = null
 	_freeze_worker = null
+	_freeze_keep_top = false
 	_new_refs = worker._new_refs
 	_ref_step = worker._ref_step
 	_ref_id_index = worker._ref_id_index
@@ -740,11 +746,6 @@ func _deferred_queue_jobs(index: int, section: int, schema: Array, values: Array
 static func _freeze_key(value: Variant) -> int:
 	var kind := typeof(value)
 	var size := (value as Array).size() if kind == TYPE_ARRAY else (value as Dictionary).size()
-	if size > 8:
-		# Native content hash for a real record-sized container: one C++ walk beats six
-		# sampled GDScript hashes. Small containers keep the sampling below, which also
-		# covers cycles safely.
-		return hash(value)
 	if kind == TYPE_ARRAY:
 		var source: Array = value
 		var h := (17 + size) * 1000003
@@ -831,6 +832,9 @@ func _freeze_value(value: Variant, keep, path: String) -> Variant:
 	if kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
 		return _encode_ref(value, hash(path))
 	if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+		if _freeze_keep_top:
+			_freeze_keep_top = false
+			return _freeze_keep_map(value, keep, path, _freeze_key(value))
 		var key := _freeze_key(value)
 		var found = _freeze_lookup(value, key)
 		if found != null:
@@ -880,13 +884,16 @@ func _freeze_recursive(value: Variant, keep, path: String, key: int) -> Variant:
 	return copy
 
 
-## The fast path for a large container: one native deep copy, then re-link the immediate
-## children another field already froze, and map the new ones so a later field can. Kept
-## entries of a record Dictionary are put back as live references (they are opaque).
+## A container's copy: a shallow copy when its immediate children are already frozen (the
+## maps of records are the common case: one lookup per value), else a recursive copy that
+## registers every nested container as it goes, so aliasing and cycles stay exact. The
+## recursive copy is the one that keeps two fields that shared a container (a board's child
+## list and a robot's own item dictionary, say) sharing it after a restore: a native deep
+## copy would give each path its own, and a write through one would diverge from the other.
 func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
 	# A Dictionary of records (the SWF path/name maps) shares its values with the array of
 	# records already frozen: a shallow copy plus one lookup per value is enough. A record
-	# array is copied once natively and gets its kept entries put back as live references.
+	# array gets its kept entries put back as live references (they are opaque).
 	if (value is Dictionary and keep != null) or _children_known(value):
 		var shallow = value.duplicate()
 		_freeze_register(value, shallow, key)
@@ -900,18 +907,101 @@ func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
 		return shallow
 	var copy = value.duplicate(true)
 	_freeze_register(value, copy, key)
-	if value is Array:
-		var source: Array = value
-		for i in source.size():
-			var item = source[i]
-			if keep != null and typeof(item) == TYPE_DICTIONARY:
-				_apply_keep(item, copy[i], keep, path, i)
-			_share_child(item, copy, i, path + "[" + str(i) + "]")
-		return copy
-	var source: Dictionary = value
-	for dict_key in source:
-		_share_child(source[dict_key], copy, dict_key, path + "[" + str(dict_key) + "]")
+	_freeze_relink(value, copy, keep, path)
 	return copy
+
+
+## A keep_keys field is a map of records: its immediate record entries are the only
+## containers another field shares (the SWF `_records` array and its `_by_path_rec` /
+## `_by_name` / `_waiting` maps), and nothing under a record is shared with anything else
+## (its `art` arrays are made per record). Copy it in one native deep copy and register just
+## its immediate entries, so the other maps find them; a full walk of every art entry would
+## cost more than the whole rest of the keyframe.
+func _freeze_keep_map(value: Variant, keep, path: String, key: int) -> Variant:
+	var copy = value.duplicate(true)
+	_freeze_register(value, copy, key)
+	# A map's own keys can be the kept ones (a record Dictionary), and so can an entry's
+	# (the `_records` array: one record Dictionary per slot).
+	if value is Dictionary and keep != null:
+		_apply_keep(value, copy, keep, path, 0)
+	var slots: Array = []
+	if value is Array:
+		for i in (value as Array).size():
+			slots.append(i)
+	else:
+		for dict_key in value:
+			slots.append(dict_key)
+	for slot in slots:
+		if value is Dictionary and keep != null and (keep as Dictionary).has(slot):
+			continue
+		var item = value[slot]
+		var kind := typeof(item)
+		if kind == TYPE_OBJECT:
+			_freeze_note_object(item, path)
+			continue
+		if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+			continue
+		var bucket_key := _freeze_key(item)
+		var found = _freeze_lookup(item, bucket_key)
+		if found != null:
+			copy[slot] = found
+			continue
+		var copied = copy[slot]
+		if kind == TYPE_DICTIONARY and keep != null:
+			_apply_keep(item, copied, keep, path, 0)
+		_freeze_buckets.get_or_add(bucket_key, []).append([item, copied])
+	return copy
+
+
+## Re-link a native deep copy to the copies other fields already made: the deep copy alone
+## gives each path its own container, so two fields that shared one (a board's child list and
+## a robot's own item dictionary, say) would restore as two and a later write through one
+## would diverge from the other. Walk the copy beside its live container, replacing a child
+## another field froze with that copy and registering the rest; kept entries stay live
+## references (opaque) and are not walked.
+func _freeze_relink(source: Variant, copy: Variant, keep, path: String) -> void:
+	if source is Array:
+		var from: Array = source
+		var to: Array = copy
+		for i in from.size():
+			var item = from[i]
+			var kind := typeof(item)
+			if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+				_freeze_relink_child(item, to, i, keep, path)
+			elif kind == TYPE_OBJECT:
+				_freeze_note_object(item, path)
+		return
+	var from: Dictionary = source
+	var to: Dictionary = copy
+	for dict_key in from:
+		var item = from[dict_key]
+		if keep != null and (keep as Dictionary).has(dict_key):
+			to[dict_key] = _encode_ref(item, hash(path) ^ hash(dict_key))
+			continue
+		var kind := typeof(item)
+		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+			_freeze_relink_child(item, to, dict_key, keep, path)
+		elif kind == TYPE_OBJECT:
+			_freeze_note_object(item, path)
+
+
+## One container child of a native copy: the frozen copy another field already made, else the
+## deep copy itself, registered before the walk so a cycle ends here.
+func _freeze_relink_child(item: Variant, copy_parent, slot, keep, path: String) -> void:
+	var copied = copy_parent[int(slot)] if copy_parent is Array else copy_parent[slot]
+	if typeof(copied) != typeof(item):
+		# (a kept entry was replaced by a marker: never walked, but stay safe)
+		return
+	var bucket_key := _freeze_key(item)
+	var found = _freeze_lookup(item, bucket_key)
+	if found != null:
+		if copy_parent is Array:
+			copy_parent[int(slot)] = found
+		else:
+			copy_parent[slot] = found
+		return
+	_freeze_register(item, copied, bucket_key)
+	_freeze_relink(item, copied, keep, path)
 
 
 ## One immediate child of a shallow copy: the frozen copy another field already made, else a
@@ -954,25 +1044,6 @@ func _children_known(value: Variant) -> bool:
 			if _freeze_lookup(item, _freeze_key(item)) == null:
 				return false
 	return true
-
-
-## Re-link one immediate child of a native copy to the copy another field already made for
-## the same live container, or map this copy for a later field.
-func _share_child(item: Variant, copy_parent, slot, path: String) -> void:
-	var kind := typeof(item)
-	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
-		if kind == TYPE_OBJECT:
-			_freeze_note_object(item, path)
-		return
-	var bucket_key := _freeze_key(item)
-	var found = _freeze_lookup(item, bucket_key)
-	if found != null:
-		if copy_parent is Array:
-			copy_parent[int(slot)] = found
-		else:
-			copy_parent[slot] = found
-		return
-	_freeze_buckets.get_or_add(bucket_key, []).append([item, copy_parent[slot]])
 
 
 ## Replace a record Dictionary's kept keys with live references (opaque data is not copied).
@@ -1512,6 +1583,7 @@ func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 	_freeze_results = []
 	_freeze_thread = null
 	_freeze_worker = null
+	_freeze_keep_top = false
 
 
 func _capture_node(node: Node, parent_record, child_index: int, detached: bool, root_index: int, path_prefix: String) -> Array:

@@ -39,8 +39,9 @@ const CONFIG := {
 	"by_reference": {
 		"res://scripts/ui/swf_screen.gd": ["layout", "_timeline", "_art"],
 		"res://scripts/ui/game_actors.gd": ["_art", "_bomb_art", "_exp_art", "_item_art"],
-		"res://scripts/ui/game_board.gd": ["set_data", "_art", "actor_art", "_mode_art"],
+		"res://scripts/ui/game_board.gd": ["set_data", "_art", "actor_art", "_mode_art", "_board"],
 		"res://scripts/ui/fall_snow.gd": ["_snow", "_snowArr"],
+		"res://scripts/ui/game_end_cartoon.gd": ["_art"],
 	},
 	# Inside a screen's node records, the recorded entry and its timeline data are loaded data.
 	# A record's layout entry, matrix and recorded timeline are set when the record is built and
@@ -86,6 +87,8 @@ var last_restore_msec := 0.0
 var last_frame_msec := 0.0
 var frame_msec := 0.0
 var _last_image = null
+## The frame `_last_image` was taken at, so dropping the branch drops it too.
+var _last_frame := -1
 
 
 ## Start recording a new session on `app` (drops the old one).
@@ -99,6 +102,7 @@ func reset(app: Node) -> void:
 func clear() -> void:
 	keyframes.clear()
 	_last_image = null
+	_last_frame = -1
 	if Retire.keep == keep:
 		Retire.keep = Callable()
 	for node in kept.values():
@@ -141,6 +145,7 @@ func capture(frame: int, pos: Dictionary) -> void:
 	var image = StateImage.begin_deferred(roots, _config())
 	keyframes[frame] = {"image": image, "pos": pos.duplicate()}
 	_last_image = image
+	_last_frame = frame
 	_prune()
 	last_capture_msec = (Time.get_ticks_usec() - t0) / 1000.0
 	frame_msec += last_capture_msec
@@ -190,6 +195,11 @@ func drop_from(frame: int) -> void:
 	for at in keyframes.keys():
 		if int(at) >= frame:
 			keyframes.erase(at)
+	# The last capture's image is only a reference for later sharing: a dropped branch must
+	# not keep its deferred work (or what it froze) alive.
+	if _last_frame >= frame:
+		_last_image = null
+		_last_frame = -1
 
 
 ## Put the app back to keyframe `frame`. Call it on a window frame in which no game frame

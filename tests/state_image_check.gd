@@ -123,6 +123,8 @@ class DeferredObject extends RefCounted:
 	var direct: Dictionary = {}
 	var cycle: Dictionary = {}
 	var peer: Object = null
+	var many_a: Array = []
+	var many_b: Array = []
 
 
 class ReadOnlyNode extends Node:
@@ -1551,6 +1553,13 @@ func _test_deferred_capture() -> void:
 	var peer := Peer.new()
 	peer.value = 7
 	object.peer = peer
+	# Large containers (> _FREEZE_SMALL of weight) take the native-copy path: a container
+	# nested inside two of them must still come back as one, or a write through one copy
+	# would not reach the other (the board's child list and a robot's item, for one).
+	var nested_shared := {"n": 5}
+	for i in 80:
+		object.many_a.append({"i": i, "shared": nested_shared})
+		object.many_b.append({"i": i, "shared": nested_shared})
 	var holder := _holder(object)
 	var config := {"keep_keys": {"": {"kept": ["keep"]}}, "by_reference": {"": ["direct"]}}
 	var immediate = _capture([holder], config)
@@ -1578,6 +1587,8 @@ func _test_deferred_capture() -> void:
 	_expect(is_same(object.left[0], object.right[0]) and is_same(object.left[0], object.shared),
 		"deferred: restore rebuilds container aliasing")
 	_expect(is_same(object.cycle["self"], object.cycle), "deferred: restore rebuilds a cycle")
+	_expect(is_same(object.many_a[0]["shared"], object.many_b[0]["shared"]),
+		"deferred: a container shared inside two large ones stays one")
 	_expect(is_same(object.kept["keep"], keep_ref) and int(keep_ref["n"]) == 20,
 		"deferred: kept entries stay the live opaque value")
 	_expect(is_same(object.direct, direct_ref) and int(direct_ref["n"]) == 40,
