@@ -203,6 +203,12 @@ class BenchScreen extends Node2D:
 	var _objects: Array = []
 
 
+## The real screen's shape in miniature: one script var holds a big Array of small record
+## Dictionaries, and only a few of them change between two keyframes.
+class RecordBench extends Node2D:
+	var rows: Array = []
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -243,6 +249,7 @@ func _run() -> void:
 	_test_detached_node_digests()
 	_test_freed_object_tokens()
 	_test_benchmark()
+	_test_record_benchmark()
 	for node in _roots:
 		if is_instance_valid(node):
 			node.free()
@@ -1305,6 +1312,67 @@ func _test_benchmark() -> void:
 	_expect(added_moved_kb >= 0.5 * real_previous_moved_kb and added_moved_kb <= 2.0 * real_previous_moved_kb,
 		"bench: 100-nodes-moved added_bytes is within a factor of 2 of real memory")
 	_expect(digest != 0, "bench: digest handles the synthetic screen")
+
+
+## The real case: one script var holds an Array of 800 small record Dictionaries (12 fields
+## each: ints, Strings, Vector2s, Transform2Ds) and 10 elements change between captures.
+## The keyframe must store the ten changed rows, not the whole Array, so real memory with a
+## previous image stays small and the capture stays quick.
+func _test_record_benchmark() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "RecordBenchRoot"
+	var bench := RecordBench.new()
+	bench.name = "RecordBench"
+	root_node.add_child(bench)
+	root.add_child(root_node)
+	_roots.append(root_node)
+	var rows: Array = []
+	for i in 800:
+		rows.append({
+			"id": i,
+			"name": "row%d" % i,
+			"pos": Vector2(float(i), float(i) * 2.0),
+			"vel": Vector2(float(i % 7), float(i % 11)),
+			"xf": Transform2D(Vector2(1, 0), Vector2(0, 1), Vector2(float(i), float(i % 5))),
+			"tag": "tag%d" % (i % 17),
+			"layer": i % 5,
+			"frame": i % 120,
+			"alpha": 1.0,
+			"scale": Vector2(1.0 + float(i % 3), 1.0),
+			"matrix": Transform2D(Vector2(1, 0), Vector2(0, 1), Vector2(float(i % 13), 0.0)),
+			"label": "label%d" % i,
+		})
+	bench.rows = rows
+
+	var mem_before := Performance.get_monitor(Performance.MEMORY_STATIC)
+	var started := Time.get_ticks_usec()
+	var fresh = StateImageLib.capture([root_node], {})
+	var capture_fresh := (Time.get_ticks_usec() - started) / 1000.0
+	var real_fresh_kb := (Performance.get_monitor(Performance.MEMORY_STATIC) - mem_before) / 1024.0
+
+	# Ten of the 800 rows change in place, as actor and timeline records do every frame.
+	for k in 10:
+		var row: Dictionary = rows[k * 73]
+		row["pos"] = (row["pos"] as Vector2) + Vector2(1, 2)
+		row["frame"] = (int(row["frame"]) + 1) % 120
+		row["matrix"] = Transform2D(Vector2(1, 0), Vector2(0, 1), Vector2(float(k), 3.0))
+	mem_before = Performance.get_monitor(Performance.MEMORY_STATIC)
+	started = Time.get_ticks_usec()
+	var with_previous = StateImageLib.capture([root_node], {}, fresh)
+	var capture_previous := (Time.get_ticks_usec() - started) / 1000.0
+	var real_previous_kb := (Performance.get_monitor(Performance.MEMORY_STATIC) - mem_before) / 1024.0
+
+	print("BENCH-ROWS: capture %.1f ms fresh, %.1f ms with previous (10 of 800 rows changed); real %.1f KB fresh, %.1f KB with previous"
+		% [capture_fresh, capture_previous, real_fresh_kb, real_previous_kb])
+	_expect(real_previous_kb <= 64.0,
+		"record bench: 800-row Array with 10 changed rows real memory under 64 KB")
+	_expect(capture_previous <= 40.0,
+		"record bench: 800-row Array with 10 changed rows capture under 40 ms")
+	# The ten changed rows come back with the image, not the live ten.
+	rows[0]["pos"] = Vector2(-1, -1)
+	with_previous.restore(0)
+	_expect((bench.rows[0]["pos"] as Vector2) != Vector2(-1, -1),
+		"record bench: the changed rows restore from the keyframe")
 
 
 func _fields_for(image, object: Object) -> Dictionary:

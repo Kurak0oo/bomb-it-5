@@ -52,6 +52,7 @@ suites=(
 	"res://tests/history_exactness_check.gd|^PASS: [0-9]+ history exactness checks$|--fixed-fps 35"
 	"res://tests/history_display_check.gd|^PASS: [0-9]+ history display checks$|--fixed-fps 35"
 	"res://tests/state_image_check.gd|^PASS: [0-9]+ state image checks$"
+	"res://tests/history_memory_check.gd|^PASS: [0-9]+ history memory checks$|--fixed-fps 35|^SKIP: history memory check"
 	"res://tests/session_file_check.gd|^PASS: [0-9]+ session file checks$"
 	"res://tests/case_runner_resume_check.gd|^PASS: [0-9]+ case runner resume checks$"
 	"res://tools/smoke_playthrough.gd|^PASS: smoke playthrough |--fixed-fps 35"
