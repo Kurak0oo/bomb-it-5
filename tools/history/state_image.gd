@@ -44,7 +44,17 @@ class_name StateImage extends RefCounted
 ## Data stored by reference (by_reference vars, keep_keys entries) is opaque: it is never
 ## walked, hashed, compared element-wise, serialised or counted, only kept as a reference.
 ##
-## The only static is the per-(class, script) property-name cache.
+## `begin_deferred` is the playground history's path: the synchronous snapshot reads the
+## nodes' fields and freezes every container value (native deep copies, aliasing kept), then
+## the section schemas and storage are assembled later in time-sliced `advance()` calls, or
+## skipped where the frozen copies make them unnecessary. The container copies are made on a
+## worker thread: it touches only Array/Dictionary values, never a Node (Godot's thread
+## guards), while the main thread reads the nodes' properties and signals; the game frame has
+## not stepped yet, so nothing either thread reads can change, and the thread is joined before
+## `begin_deferred` returns. The image is unusable until `finish()`; restore/digest/diff
+## finish it first.
+##
+## The only statics are the per-(class, script) property-name caches.
 
 static var _property_cache: Dictionary = {}
 static var _signal_name_cache: Dictionary = {}
@@ -81,6 +91,13 @@ const _MARK_ITEMS := "__si_items__"
 const _MARK_SLICES := "__si_slices__"
 const _MARK_SLICE_KIND := "__si_slice_kind__"
 const _MARK_SIZE := "__si_size__"
+## A value kept by reference in a deferred image: materialised as the live value itself.
+const _MARK_KEPT := "__si_kept__"
+## Small containers are frozen recursively (aliasing, cycles and keeps preserved); larger
+## ones are copied natively and their immediate children are shared by identity.
+const _FREEZE_SMALL := 64
+## Main-thread budget of one deferred assembly step (the schemas and packed sections).
+const DEFERRED_BUDGET_USEC := 1000
 ## Entries per stored slice of a large container body: a growing or locally changing
 ## container rewrites one small slice, not its whole body.
 const _SLICE := 64
@@ -180,6 +197,38 @@ var _container_count: int = 0
 ## Bytes of leaf raw serialisations stored in this capture (bounded).
 var _raw_used: int = 0
 
+# Deferred capture state (see `begin_deferred`).
+## True for an image built by `begin_deferred`.
+var _deferred: bool = false
+## False until `advance`/`finish` assembled the sections.
+var _deferred_done: bool = true
+var _deferred_index: int = 0
+## Per-image lean field schemas: "p|class|script|root|metadata names" or "v|class|script".
+var _field_schemas: Dictionary = {}
+## Frozen field values per record (deferred path), and their schemas.
+var _frozen_schemas: Array = []
+var _frozen_values: Array = []
+var _frozen_section_count: int = 0
+## Frozen static values (deferred path).
+var _static_frozen_schema = null
+var _static_frozen_values: Array = []
+var _frozen_static_count: int = 0
+## Live container -> frozen copy, for aliasing and cycles (deferred path).
+var _freeze_buckets: Dictionary = {}
+## Objects met while freezing containers; their own records are captured on the main thread.
+var _freeze_objects: Array = []
+## Jobs/results handed to the freeze worker.
+var _freeze_jobs: Array = []
+var _freeze_results: Array = []
+## Where the freeze currently is (record, section, field, order within the field), so the
+## objects it finds are captured in the encoder's order.
+var _freeze_record: int = 0
+var _freeze_section: int = 0
+var _freeze_field: int = 0
+var _freeze_seq: int = 0
+## Records the deferred assembly has to build.
+var _deferred_records: int = 0
+
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
 ## the last image of the same roots: unchanged data is shared with it.
@@ -195,8 +244,921 @@ static func capture(roots: Array[Node], config: Dictionary, previous: StateImage
 	return image
 
 
+## Begin a deferred capture of the subtrees of `roots` and every object they reach: the
+## synchronous snapshot below freezes every container value at this frame, and the section
+## schemas/storage are assembled later by `advance()` (or skipped: the frozen copies are the
+## storage). The image is unusable until `finish()`.
+static func begin_deferred(roots: Array[Node], config: Dictionary) -> StateImage:
+	var image := new()
+	image._begin_deferred_capture(config)
+	for i in roots.size():
+		var node := roots[i]
+		if not is_instance_valid(node):
+			continue
+		image._snapshot_node(node, null, 0, not node.is_inside_tree(), i, "")
+	image._freeze_deferred()
+	return image
+
+
+## Do a slice of the deferred assembly (at most `budget_usec`), returning true when the
+## image is usable. The slice is only schema interning and section packing over the frozen
+## snapshot; nothing here reads a live object.
+func advance(budget_usec: int = DEFERRED_BUDGET_USEC) -> bool:
+	if not _deferred or _deferred_done:
+		return true
+	var started := Time.get_ticks_usec()
+	while _deferred_index < _deferred_records:
+		_deferred_build(_deferred_index)
+		_deferred_pack(_deferred_index)
+		_deferred_index += 1
+		if Time.get_ticks_usec() - started >= budget_usec:
+			break
+	if _deferred_index >= _deferred_records:
+		_deferred_pack_statics()
+		_refs = _new_refs
+		_deferred_done = true
+		_raw_sections = []
+		_raw_statics = []
+		_freeze_buckets = {}
+		_freeze_objects = []
+	return _deferred_done
+
+
+## Finish the deferred assembly now (a seek may take as long as it needs).
+func finish() -> void:
+	if _deferred and not _deferred_done:
+		while not advance(1 << 40):
+			pass
+
+
+func is_finished() -> bool:
+	return _deferred_done
+
+
+func is_deferred() -> bool:
+	return _deferred
+
+
+func _ensure_finished() -> void:
+	if not _deferred_done:
+		finish()
+
+
+# ---------------------------------------------------------------------------------------
+# Deferred capture: the synchronous snapshot
+# ---------------------------------------------------------------------------------------
+
+func _begin_deferred_capture(config: Dictionary) -> void:
+	_begin_capture(config, null)
+	_deferred = true
+	_deferred_done = false
+	_deferred_index = 0
+	_field_schemas = {}
+	_frozen_schemas = []
+	_frozen_values = []
+	_frozen_section_count = 0
+	_static_frozen_schema = null
+	_static_frozen_values = []
+	_frozen_static_count = 0
+	_freeze_buckets = {}
+	_freeze_objects = []
+	_freeze_jobs = []
+	_freeze_results = []
+	_freeze_thread = null
+	_freeze_worker = null
+
+
+## The node walk: skeleton records only; their fields are read below, once per record.
+func _snapshot_node(node: Node, parent_record, child_index: int, detached: bool, root_index: int, path_prefix: String) -> Array:
+	var id := node.get_instance_id()
+	if _seen_node_by_id.has(id):
+		return _seen_node_by_id[id]
+	var path := ""
+	if parent_record == null:
+		if detached:
+			path = "detached:%d/%s" % [_detached_index, String(node.name)]
+			_detached_index += 1
+		else:
+			path = "%d/%s" % [root_index, String(node.name)]
+	else:
+		path = path_prefix + "/" + String(node.name)
+	var script: Script = node.get_script() as Script
+	var script_path := "" if script == null else script.resource_path
+	var skip_children := false
+	if script != null and not _skip_children_config.is_empty():
+		skip_children = _name_in(_skip_children_config, script_path)
+	var skeleton: Array = ["node", node, id, 0 if parent_record == null else int(parent_record[R_ID]),
+		child_index, String(node.name), path, parent_record == null, detached,
+		script_path, skip_children]
+	_records.append(skeleton)
+	_record_shared.append(false)
+	_seen_node_by_id[id] = skeleton
+	_stat_nodes += 1
+	_raw_sections.append([null, null, null, null, null, null, null])
+	if script != null:
+		_note_script(script, script_path)
+	if skip_children:
+		return skeleton
+	var children := node.get_children(false)
+	for i in children.size():
+		_snapshot_node(children[i], skeleton, i, detached, root_index, path)
+	return skeleton
+
+
+## An object record's skeleton; its fields are read once the capture reaches it.
+func _snapshot_object(object: Object, path: String) -> Array:
+	var id := object.get_instance_id()
+	var script: Script = object.get_script() as Script
+	var script_path := "" if script == null else script.resource_path
+	var kind := "shader" if object is ShaderMaterial else "object"
+	var skeleton: Array = [kind, object, id, 0, 0, "", path, false, false, script_path, false]
+	_records.append(skeleton)
+	_record_shared.append(false)
+	_seen_object_by_id[id] = skeleton
+	_stat_objects += 1
+	_raw_sections.append([null, null, null, null, null, null, null])
+	if script != null:
+		_note_script(script, script_path)
+	return skeleton
+
+
+## `_reach_object` for the deferred snapshot: make the object's record; containers are not
+## read here (the freeze pass reads them, still at this frame).
+func _snapshot_reach_object(object: Object, path: String) -> void:
+	if object == null or not is_instance_valid(object):
+		return
+	if object is Node:
+		var node: Node = object
+		if node.is_inside_tree() or _seen_node_by_id.has(node.get_instance_id()):
+			return
+		var top: Node = node
+		while top.get_parent() != null and not top.get_parent().is_inside_tree():
+			var parent: Node = top.get_parent()
+			if _seen_node_by_id.has(parent.get_instance_id()):
+				return
+			top = parent
+		if _seen_node_by_id.has(top.get_instance_id()):
+			return
+		_snapshot_node(top, null, 0, true, -1, "")
+		return
+	if _seen_object_by_id.has(object.get_instance_id()):
+		return
+	if object is Resource and not object is ShaderMaterial:
+		return
+	_snapshot_object(object, path)
+
+
+## Read every record's fields and freeze its containers. Script vars are read first (they
+## hold the large containers and go to the freeze worker); the node properties and signals
+## are read on the main thread while that worker copies the containers. Objects met in the
+## containers are captured in the same order the chunk encoder would meet them.
+func _freeze_deferred() -> void:
+	# Config statics whose script no captured object instantiates are still part of the image.
+	for path in _config.get("static_vars", {}):
+		var script_path := str(path)
+		if script_path.is_empty() or _static_paths.has(script_path):
+			continue
+		if not ResourceLoader.exists(script_path):
+			continue
+		var script = load(script_path)
+		if script is Script:
+			_note_script(script, script_path)
+	var nodes := _records.size()
+	for i in nodes:
+		_deferred_read(i, [1], true)
+	_deferred_start_worker()
+	for i in nodes:
+		_deferred_read(i, [0, 3], false)
+	_deferred_join_worker()
+	var frozen_vars := _freeze_results
+	for k in _freeze_jobs.size():
+		var job: Array = _freeze_jobs[k]
+		(_raw_sections[int(job[0])][int(job[1]) * 2 + 1] as Array)[int(job[2])] = frozen_vars[k]
+	_freeze_jobs = []
+	_freeze_results = []
+	# Objects met in the frozen containers get their own records; their fields are read and
+	# frozen now (still at this frame). Records can add records, so the loop runs to rest.
+	var next_object := 0
+	var next_record := nodes
+	while true:
+		_freeze_objects.sort_custom(_freeze_before)
+		var progressed := false
+		while next_object < _freeze_objects.size():
+			var entry: Array = _freeze_objects[next_object]
+			next_object += 1
+			_snapshot_reach_object(entry[4], String(entry[5]))
+			progressed = true
+		while next_record < _records.size():
+			_deferred_read(next_record, [0, 1, 2, 3], false)
+			next_record += 1
+			progressed = true
+		if not progressed and next_object >= _freeze_objects.size():
+			break
+	# Statics last, as the encoder does; a static can reach more objects and scripts.
+	var frozen_statics := 0
+	while true:
+		if frozen_statics < _raw_statics.size():
+			_deferred_freeze_statics(frozen_statics)
+			frozen_statics = _raw_statics.size()
+		_freeze_objects.sort_custom(_freeze_before)
+		var progressed := false
+		while next_object < _freeze_objects.size():
+			var entry: Array = _freeze_objects[next_object]
+			next_object += 1
+			_snapshot_reach_object(entry[4], String(entry[5]))
+			progressed = true
+		while next_record < _records.size():
+			_deferred_read(next_record, [0, 1, 2, 3], false)
+			next_record += 1
+			progressed = true
+		if not progressed and frozen_statics >= _raw_statics.size():
+			break
+	_deferred_records = _records.size()
+
+
+## The default encoder's discovery order: record, then section, then field, then the order
+## inside the field.
+static func _freeze_before(a: Array, b: Array) -> bool:
+	for i in 4:
+		if int(a[i]) != int(b[i]):
+			return int(a[i]) < int(b[i])
+	return false
+
+
+## Read `sections` of record `index` (0 props, 1 vars, 2 params, 3 signals). With
+## `queue_worker`, its container values are queued for the freeze worker.
+func _deferred_read(index: int, sections: Array, queue_worker: bool) -> void:
+	var record: Array = _records[index]
+	var object = record[R_REF]
+	var kind := String(record[R_KIND])
+	var script_path := String(record[R_SCRIPT])
+	var raw: Array = _raw_sections[index]
+	# A ShaderMaterial's parameter list is read before its property list: the engine rebuilds
+	# (and clears) that list in get_property_list(), so reading the vars first would lose it.
+	var params_read := false
+	if kind == "shader" and sections.has(2):
+		var params: Array = _snapshot_shader(object)
+		raw[4] = params[0]
+		raw[5] = params[1]
+		_deferred_note_direct_objects(params[0], params[1], index, 2)
+		_deferred_freeze_fields(index, 2, params[0], params[1], false)
+		params_read = true
+	for section in sections:
+		var section_id := int(section)
+		match section_id:
+			0:
+				if kind == "shader":
+					continue
+				var props: Array = (_snapshot_node_props(object, script_path, bool(record[R_ROOT])) if kind == "node"
+					else _snapshot_object_props(object, script_path))
+				raw[0] = props[0]
+				raw[1] = props[1]
+				_deferred_freeze_fields(index, section_id, props[0], props[1], false)
+			1:
+				var vars: Array = _snapshot_vars(object, script_path)
+				raw[2] = vars[0]
+				raw[3] = vars[1]
+				_deferred_note_direct_objects(vars[0], vars[1], index, 1)
+				if queue_worker:
+					_deferred_queue_jobs(index, 1, vars[0], vars[1], script_path)
+				else:
+					_deferred_freeze_fields(index, section_id, vars[0], vars[1], true)
+			2:
+				if kind != "shader" or params_read:
+					continue
+				var params: Array = _snapshot_shader(object)
+				raw[4] = params[0]
+				raw[5] = params[1]
+				_deferred_note_direct_objects(params[0], params[1], index, 2)
+				_deferred_freeze_fields(index, section_id, params[0], params[1], false)
+			3:
+				raw[6] = _snapshot_signals(object)
+				_stat_values += (raw[6] as Array).size()
+
+
+## Capturing a direct Object value means making its record; the freeze loop does that after
+## the containers are copied. By-reference values are opaque and are not reached.
+func _deferred_note_direct_objects(schema: Array, values: Array, index: int, section: int) -> void:
+	var record: Array = _records[index]
+	_freeze_record = index
+	_freeze_section = section
+	for j in schema.size():
+		if bool(schema[j][3]):
+			continue
+		var value = values[j]
+		if typeof(value) == TYPE_OBJECT and value != null:
+			_freeze_field = j
+			_freeze_seq = 0
+			_freeze_note_object(value, _field_path(String(record[R_PATH]), section, String(schema[j][0])))
+
+
+## Freeze the container values of one section on the main thread.
+func _deferred_freeze_fields(index: int, section: int, schema: Array, values: Array, keepable: bool) -> void:
+	if schema.is_empty():
+		return
+	var record: Array = _records[index]
+	var script_path := String(record[R_SCRIPT])
+	_freeze_record = index
+	_freeze_section = section
+	for j in schema.size():
+		var desc: Array = schema[j]
+		if bool(desc[3]):
+			continue
+		var value = values[j]
+		var kind := typeof(value)
+		if kind == TYPE_OBJECT:
+			_freeze_field = j
+			_freeze_seq = 0
+			_freeze_note_object(value, _field_path(String(record[R_PATH]), section, String(desc[0])))
+			continue
+		if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+			continue
+		var keep = null
+		if keepable:
+			var keys := _keep_keys(script_path, String(desc[0]))
+			if not keys.is_empty():
+				keep = _kept_set(keys)
+		_freeze_field = j
+		_freeze_seq = 0
+		values[j] = _freeze_value(value, keep, _field_path(String(record[R_PATH]), section, String(desc[0])))
+
+
+## Turn a record's frozen values into its sections: by-reference, object and callable values
+## get a ref marker; frozen containers and scalars stay.
+func _deferred_build(index: int) -> void:
+	var record: Array = _records[index]
+	var raw: Array = _raw_sections[index]
+	var schemas := [null, null, null, null]
+	var values := [null, null, null, null]
+	for section in 4:
+		if section == 3:
+			var signals: Array = raw[6]
+			if (signals as Array).is_empty():
+				continue
+			var signal_schema: Array = []
+			var signal_values: Array = []
+			for j in signals.size():
+				var connection: Array = signals[j]
+				var name := String(connection[0])
+				signal_schema.append([name, int(connection[2])])
+				signal_values.append(_encode_ref(connection[1], _mix_key(hash(name), j)))
+			schemas[3] = signal_schema
+			values[3] = signal_values
+			continue
+		var schema = raw[section * 2]
+		var raw_values = raw[section * 2 + 1]
+		if schema == null or (schema as Array).is_empty():
+			continue
+		var out: Array = []
+		for j in (schema as Array).size():
+			var desc: Array = schema[j]
+			var name := String(desc[0])
+			var value = raw_values[j]
+			var kind := typeof(value)
+			if bool(desc[3]) or kind == TYPE_OBJECT or kind == TYPE_CALLABLE \
+					or kind == TYPE_SIGNAL or kind == TYPE_RID:
+				out.append(_encode_ref(value, _field_key(record, section, name)))
+			else:
+				out.append(value)
+			_stat_values += 1
+		schemas[section] = schema
+		values[section] = out
+	_frozen_schemas.append(schemas)
+	_frozen_values.append(values)
+
+
+## Freeze the static var values from `first` on (they are read while the tree is walked).
+func _deferred_freeze_statics(first: int) -> void:
+	var schemas: Array = _static_frozen_schema if _static_frozen_schema != null else []
+	var values: Array = _static_frozen_values
+	var scripts: Array = _static_scripts
+	for i in range(first, _raw_statics.size()):
+		var entry: Array = _raw_statics[i]
+		var script = entry[0]
+		var script_path := String(entry[1])
+		var name := String(entry[2])
+		var value = entry[4]
+		var by_ref := bool(entry[7])
+		var hint := _mix_key(hash(String(entry[3])), 0x1234567)
+		var kind := typeof(value)
+		if by_ref:
+			value = _encode_ref(value, hint)
+		elif kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+			value = _freeze_value(value, null, String(entry[3]))
+		elif kind == TYPE_OBJECT or kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+			value = _encode_ref(value, hint)
+		schemas.append([script_path, name, int(entry[5]), String(entry[6]), by_ref, false, false])
+		values.append(value)
+		scripts.append(script)
+		_stat_values += 1
+	_static_frozen_schema = schemas if not schemas.is_empty() else null
+	_static_frozen_values = values
+	_static_scripts = scripts
+
+
+# ---------------------------------------------------------------------------------------
+# Deferred capture: the freeze worker
+# ---------------------------------------------------------------------------------------
+
+## The thread running the container copies, joined before `begin_deferred` returns.
+var _freeze_thread: Thread = null
+var _freeze_worker = null
+
+
+func _deferred_start_worker() -> void:
+	if _freeze_jobs.is_empty():
+		_freeze_thread = null
+		return
+	var worker := new()
+	worker._config = _config
+	worker._freeze_jobs = _freeze_jobs
+	worker._freeze_results = []
+	worker._new_refs = []
+	worker._ref_base = 0
+	worker._ref_id_index = {}
+	worker._ref_step = LayerStore.new()
+	worker._freeze_buckets = {}
+	worker._freeze_objects = []
+	_freeze_worker = worker
+	_freeze_thread = Thread.new()
+	_freeze_thread.start(Callable(worker, "_freeze_run_jobs"))
+
+
+## The worker body: only Array/Dictionary values, never a Node (Godot's thread guards).
+func _freeze_run_jobs() -> void:
+	for job in _freeze_jobs:
+		_freeze_record = int(job[0])
+		_freeze_section = int(job[1])
+		_freeze_field = int(job[2])
+		_freeze_seq = 0
+		_freeze_results.append(_freeze_value(job[3], job[4], job[5]))
+
+
+func _deferred_join_worker() -> void:
+	if _freeze_thread == null:
+		return
+	_freeze_thread.wait_to_finish()
+	var worker = _freeze_worker
+	_freeze_thread = null
+	_freeze_worker = null
+	_new_refs = worker._new_refs
+	_ref_step = worker._ref_step
+	_ref_id_index = worker._ref_id_index
+	_freeze_buckets = worker._freeze_buckets
+	for entry in worker._freeze_objects:
+		_freeze_objects.append(entry)
+	_added_bytes += worker._added_bytes
+	_freeze_results = worker._freeze_results
+
+
+## Queue a field's container for the freeze worker.
+func _deferred_queue_jobs(index: int, section: int, schema: Array, values: Array, script_path: String) -> void:
+	for j in schema.size():
+		var desc: Array = schema[j]
+		if bool(desc[3]):
+			continue
+		var value = values[j]
+		var kind := typeof(value)
+		if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+			continue
+		var keep = null
+		if section == 1:
+			var keys := _keep_keys(script_path, String(desc[0]))
+			if not keys.is_empty():
+				keep = _kept_set(keys)
+		_freeze_jobs.append([index, section, j, value, keep,
+			_field_path(String(_records[index][R_PATH]), section, String(desc[0])), String(desc[0])])
+		_freeze_field = j
+
+
+# ---------------------------------------------------------------------------------------
+# Deferred capture: frozen values
+# ---------------------------------------------------------------------------------------
+
+## A cheap bucket key for a live container: type and size plus a few sampled scalars. Two
+## different containers may share a bucket; `is_same` decides.
+static func _freeze_key(value: Variant) -> int:
+	var kind := typeof(value)
+	var size := (value as Array).size() if kind == TYPE_ARRAY else (value as Dictionary).size()
+	if size > 8:
+		# Native content hash for a real record-sized container: one C++ walk beats six
+		# sampled GDScript hashes. Small containers keep the sampling below, which also
+		# covers cycles safely.
+		return hash(value)
+	if kind == TYPE_ARRAY:
+		var source: Array = value
+		var h := (17 + size) * 1000003
+		for i in [0, size / 2, size - 1]:
+			if i < 0 or i >= size:
+				continue
+			var item = source[i]
+			var item_kind := typeof(item)
+			h = (h * 1000003 + item_kind \
+				+ (hash(item) if item_kind < TYPE_OBJECT else 0)) & 0x3FFFFFFF
+		return h
+	var source: Dictionary = value
+	var h := (17 + source.size()) * 1000003 + 31
+	var taken := 0
+	for key in source:
+		var item = source[key]
+		var item_kind := typeof(item)
+		# Scalar values hash natively; containers and objects only contribute their type, so
+		# a big opaque entry (a loaded SWF record's `entry`) is never walked here.
+		h = (h * 1000003 + hash(key) + item_kind \
+			+ (hash(item) if item_kind < TYPE_OBJECT else 0)) & 0x3FFFFFFF
+		taken += 1
+		if taken >= 6:
+			break
+	return h
+
+
+func _freeze_lookup(value: Variant, key: int):
+	var bucket = _freeze_buckets.get(key)
+	if bucket == null:
+		return null
+	for entry in bucket:
+		if is_same(entry[0], value):
+			return entry[1]
+	return null
+
+
+func _freeze_register(value: Variant, copy: Variant, key: int) -> void:
+	var bucket = _freeze_buckets.get(key)
+	if bucket == null:
+		bucket = []
+		_freeze_buckets[key] = bucket
+	bucket.append([value, copy])
+	_added_bytes += 64 + ((value as Array).size() if value is Array else (value as Dictionary).size()) * 16
+
+
+## A container's size including one level of children; a big one uses the native copy.
+static func _freeze_weight(value: Variant) -> int:
+	var total := (value as Array).size() if value is Array else (value as Dictionary).size()
+	var sampled := 0
+	if value is Array:
+		for item in value:
+			if item is Array:
+				total += (item as Array).size()
+			elif item is Dictionary:
+				total += (item as Dictionary).size()
+			sampled += 1
+			if sampled >= 16:
+				break
+	else:
+		for key in value:
+			var item = value[key]
+			if item is Array:
+				total += (item as Array).size()
+			elif item is Dictionary:
+				total += (item as Dictionary).size()
+			sampled += 1
+			if sampled >= 16:
+				break
+	return total
+
+
+## Freeze a container value: a frozen deep copy that shares one copy per live container
+## (aliasing and cycles preserved), keeps kept entries opaque, and never walks a Node.
+## Small containers are copied recursively (cycles included); a large one is copied natively
+## and its immediate children are shared by identity.
+func _freeze_value(value: Variant, keep, path: String) -> Variant:
+	var kind := typeof(value)
+	if kind == TYPE_OBJECT:
+		if value == null:
+			return null
+		_freeze_note_object(value, path)
+		return _encode_ref(value, hash(path))
+	if kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+		return _encode_ref(value, hash(path))
+	if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+		var key := _freeze_key(value)
+		var found = _freeze_lookup(value, key)
+		if found != null:
+			return found
+		if _freeze_weight(value) <= _FREEZE_SMALL:
+			return _freeze_recursive(value, keep, path, key)
+		return _freeze_native(value, keep, path, key)
+	return value
+
+
+func _freeze_note_object(object: Object, path: String) -> void:
+	if not is_instance_valid(object):
+		return
+	if object is Node:
+		if (object as Node).is_inside_tree():
+			return
+	elif object is Resource and not object is ShaderMaterial:
+		return
+	_freeze_objects.append([_freeze_record, _freeze_section, _freeze_field, _freeze_seq, object, path])
+	_freeze_seq += 1
+
+
+func _freeze_recursive(value: Variant, keep, path: String, key: int) -> Variant:
+	if value is Array:
+		var source: Array = value
+		var copy: Array
+		if source.is_typed():
+			copy = Array([], source.get_typed_builtin(), source.get_typed_class_name(), source.get_typed_script())
+		else:
+			copy = []
+		_freeze_register(source, copy, key)
+		for i in source.size():
+			copy.append(_freeze_value(source[i], keep, path))
+		return copy
+	var source: Dictionary = value
+	var copy: Dictionary = {}
+	_freeze_register(source, copy, key)
+	for dict_key in source:
+		var item = source[dict_key]
+		if keep != null and (keep as Dictionary).has(dict_key):
+			copy[dict_key] = _encode_ref(item, hash(path) ^ hash(dict_key))
+		elif typeof(dict_key) == TYPE_ARRAY or typeof(dict_key) == TYPE_DICTIONARY:
+			copy[_encode_ref(dict_key, hash(path) ^ hash(dict_key))] = _freeze_value(item, keep,
+				path + "[" + str(dict_key) + "]")
+		else:
+			copy[dict_key] = _freeze_value(item, keep, path + "[" + str(dict_key) + "]")
+	return copy
+
+
+## The fast path for a large container: one native deep copy, then re-link the immediate
+## children another field already froze, and map the new ones so a later field can. Kept
+## entries of a record Dictionary are put back as live references (they are opaque).
+func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
+	# A Dictionary of records (the SWF path/name maps) shares its values with the array of
+	# records already frozen: a shallow copy plus one lookup per value is enough. A record
+	# array is copied once natively and gets its kept entries put back as live references.
+	if (value is Dictionary and keep != null) or _children_known(value):
+		var shallow = value.duplicate()
+		_freeze_register(value, shallow, key)
+		if value is Array:
+			for i in (value as Array).size():
+				_share_or_freeze_child((value as Array)[i], shallow, i, keep, path + "[" + str(i) + "]")
+		else:
+			for dict_key in value:
+				_share_or_freeze_child((value as Dictionary)[dict_key], shallow, dict_key, keep,
+					path + "[" + str(dict_key) + "]")
+		return shallow
+	var copy = value.duplicate(true)
+	_freeze_register(value, copy, key)
+	if value is Array:
+		var source: Array = value
+		for i in source.size():
+			var item = source[i]
+			if keep != null and typeof(item) == TYPE_DICTIONARY:
+				_apply_keep(item, copy[i], keep, path, i)
+			_share_child(item, copy, i, path + "[" + str(i) + "]")
+		return copy
+	var source: Dictionary = value
+	for dict_key in source:
+		_share_child(source[dict_key], copy, dict_key, path + "[" + str(dict_key) + "]")
+	return copy
+
+
+## One immediate child of a shallow copy: the frozen copy another field already made, else a
+## fresh freeze of the live child.
+func _share_or_freeze_child(item: Variant, copy_parent, slot, keep, path: String) -> void:
+	var kind := typeof(item)
+	if kind == TYPE_OBJECT:
+		_freeze_note_object(item, path)
+		return
+	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+		return
+	var found = _freeze_lookup(item, _freeze_key(item))
+	if found != null:
+		if copy_parent is Array:
+			copy_parent[int(slot)] = found
+		else:
+			copy_parent[slot] = found
+		return
+	var frozen = _freeze_value(item, keep, path)
+	if copy_parent is Array:
+		copy_parent[int(slot)] = frozen
+	else:
+		copy_parent[slot] = frozen
+
+
+## True when every immediate container child of `value` was already frozen, so a shallow
+## copy of the container itself is enough (the maps of records are the common case).
+func _children_known(value: Variant) -> bool:
+	if value is Array:
+		for item in value:
+			var kind := typeof(item)
+			if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+				if _freeze_lookup(item, _freeze_key(item)) == null:
+					return false
+		return true
+	for dict_key in value:
+		var item = (value as Dictionary)[dict_key]
+		var kind := typeof(item)
+		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+			if _freeze_lookup(item, _freeze_key(item)) == null:
+				return false
+	return true
+
+
+## Re-link one immediate child of a native copy to the copy another field already made for
+## the same live container, or map this copy for a later field.
+func _share_child(item: Variant, copy_parent, slot, path: String) -> void:
+	var kind := typeof(item)
+	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+		if kind == TYPE_OBJECT:
+			_freeze_note_object(item, path)
+		return
+	var bucket_key := _freeze_key(item)
+	var found = _freeze_lookup(item, bucket_key)
+	if found != null:
+		if copy_parent is Array:
+			copy_parent[int(slot)] = found
+		else:
+			copy_parent[slot] = found
+		return
+	_freeze_buckets.get_or_add(bucket_key, []).append([item, copy_parent[slot]])
+
+
+## Replace a record Dictionary's kept keys with live references (opaque data is not copied).
+func _apply_keep(source: Dictionary, copy: Dictionary, keep: Dictionary, path: String, index: int) -> void:
+	for dict_key in keep:
+		if source.has(dict_key):
+			copy[dict_key] = _encode_ref(source[dict_key], hash(path) ^ index ^ hash(dict_key))
+
+
+# ---------------------------------------------------------------------------------------
+# Deferred capture: field schemas
+# ---------------------------------------------------------------------------------------
+
+## The script identity for the schema caches: two inner classes of one script share the
+## class name and resource path, so an empty path falls back to the script instance.
+static func _script_cache_key(object: Object) -> String:
+	var script: Script = object.get_script() as Script
+	if script == null:
+		return ""
+	if script.resource_path.is_empty():
+		return "@" + str(script.get_instance_id())
+	return script.resource_path
+
+
+## Field descriptors `[name, usage, stamp, by_ref, read_only, cycle]` for a node's storage
+## properties (the `script` pseudo-property and metadata are handled here). Cached per
+## class, script, root-ness and the complete metadata name list, so the key covers every
+## field: two different schemas never share it.
+func _snapshot_node_props(node: Node, script_path: String, is_root: bool) -> Array:
+	var meta_names := node.get_meta_list()
+	var cache_key := "p|" + String(node.get_class()) + "|" + _script_cache_key(node) + "|" + str(is_root) + "|"
+	for meta_name in meta_names:
+		cache_key += String(meta_name) + "\u001f"
+	var cached = _field_schemas.get(cache_key)
+	if cached == null:
+		var schema: Array = []
+		var names: Array = []
+		var node_class := String(node.get_class())
+		var filtering := not _skip_props_config.is_empty() or (is_root and not _root_skip_props_config.is_empty())
+		for property in _property_cache_for(node).props:
+			var name := String(property.name)
+			if name == "script" or name.begins_with("metadata/"):
+				continue
+			if filtering and _prop_skipped(node_class, name, is_root):
+				continue
+			schema.append([name, int(property.usage), "", false, false, false])
+			names.append(name)
+		for meta_name in meta_names:
+			var name := "metadata/" + String(meta_name)
+			if filtering and _prop_skipped(node_class, name, is_root):
+				continue
+			schema.append([name, PROPERTY_USAGE_STORAGE, "", false, false, false])
+			names.append(name)
+		cached = [schema, names]
+		_field_schemas[cache_key] = cached
+	var values: Array = []
+	for name in (cached[1] as Array):
+		values.append(node.get(name))
+	return [cached[0], values]
+
+
+## The same for a plain object: no metadata and no property filtering, as `_capture_object`.
+func _snapshot_object_props(object: Object, script_path: String) -> Array:
+	var cache_key := "o|" + String(object.get_class()) + "|" + _script_cache_key(object)
+	var cached = _field_schemas.get(cache_key)
+	if cached == null:
+		var schema: Array = []
+		var names: Array = []
+		for property in _property_cache_for(object).props:
+			var name := String(property.name)
+			if name == "script":
+				continue
+			schema.append([name, int(property.usage), "", false, false, false])
+			names.append(name)
+		cached = [schema, names]
+		_field_schemas[cache_key] = cached
+	var values: Array = []
+	for name in (cached[1] as Array):
+		values.append(object.get(name))
+	return [cached[0], values]
+
+
+## A node's (or object's) script vars, with the config's skip/by-reference/frame-stamp rules.
+func _snapshot_vars(object: Object, script_path: String) -> Array:
+	var cache := _property_cache_for(object)
+	var cache_key := "v|" + String(object.get_class()) + "|" + _script_cache_key(object)
+	var cached = _field_schemas.get(cache_key)
+	var stamp_names := {}
+	if cached == null:
+		var schema: Array = []
+		var names: Array = []
+		var frame_stamps: Array = _config.get("frame_stamps", {}).get(script_path, [])
+		for property in cache.vars:
+			var name := String(property.name)
+			if _has_config_name("skip_vars", script_path, name) or _has_config_name("skip_vars", "*", name):
+				continue
+			var by_ref := _has_config_name("by_reference", script_path, name)
+			var read_only: bool = (cache.getter_only as Dictionary).has(name)
+			schema.append([name, int(property.usage), "", by_ref, read_only, false])
+			names.append(name)
+			if _name_in(frame_stamps, name):
+				stamp_names[name] = true
+		cached = [schema, names, stamp_names]
+		_field_schemas[cache_key] = cached
+	var names: Array = cached[1]
+	var schema: Array = cached[0]
+	var stamps: Dictionary = cached[2]
+	var values: Array = []
+	if stamps.is_empty():
+		for name in names:
+			values.append(object.get(name))
+		return [schema, values]
+	# A frame stamp stores an int value relative to the capture frame (a zero stays raw), so
+	# this record needs its own descriptor array.
+	var applied: Array = []
+	for j in names.size():
+		var name := String(names[j])
+		var value = object.get(name)
+		var stamp := ""
+		if stamps.has(name) and typeof(value) == TYPE_INT:
+			if int(value) > 0:
+				value = int(value) - capture_frame
+				stamp = "rel"
+			else:
+				stamp = "raw"
+		var desc: Array = schema[j]
+		applied.append([desc[0], desc[1], stamp, desc[3], desc[4], desc[5]])
+		values.append(value)
+	return [applied, values]
+
+
+func _snapshot_shader(material: ShaderMaterial) -> Array:
+	var schema: Array = []
+	var names: Array = []
+	var shader := material.shader
+	if shader != null:
+		for uniform in shader.get_shader_uniform_list():
+			var name := str(uniform.get("name", ""))
+			if name.is_empty():
+				continue
+			schema.append([name, 0, "", false, false, false])
+			names.append(name)
+	var values: Array = []
+	for name in names:
+		values.append(material.get_shader_parameter(name))
+	return [schema, values]
+
+
+func _snapshot_signals(object: Object) -> Array:
+	var signals: Array = []
+	for name in _signal_names_for(object):
+		for connection in object.get_signal_connection_list(name):
+			signals.append([name, connection.get("callable"), int(connection.get("flags", 0))])
+	return signals
+
+
+# ---------------------------------------------------------------------------------------
+# Deferred capture: assembly
+# ---------------------------------------------------------------------------------------
+
+func _deferred_pack(index: int) -> void:
+	var schemas = _frozen_schemas[index]
+	var values = _frozen_values[index]
+	var sections := [-1, null, -1, null, -1, null, -1, null]
+	for section in 4:
+		var schema = schemas[section]
+		if schema == null or (schema as Array).is_empty():
+			continue
+		sections[section * 2] = _intern_schema(schema)
+		sections[section * 2 + 1] = values[section]
+	_sections.append(sections)
+
+
+func _deferred_pack_statics() -> void:
+	if _static_frozen_schema == null:
+		_static_schema = -1
+		_static_blob = null
+		_static_scripts = []
+		return
+	_static_schema = _intern_schema(_static_frozen_schema)
+	_static_blob = true
+
+
 ## Put every captured node and object back into its captured state.
 func restore(stamp_base: int) -> Dictionary:
+	_ensure_finished()
 	var started := Time.get_ticks_usec()
 	var missing: Array[String] = []
 	var report: Dictionary = {"missing": missing, "detached": 0, "reparented": 0,
@@ -534,6 +1496,22 @@ func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 	_stat_shared = 0
 	_stat_copied = 0
 	_added_bytes = 0
+	_deferred = false
+	_deferred_done = true
+	_deferred_index = 0
+	_field_schemas = {}
+	_frozen_schemas = []
+	_frozen_values = []
+	_frozen_section_count = 0
+	_static_frozen_schema = null
+	_static_frozen_values = []
+	_frozen_static_count = 0
+	_freeze_buckets = {}
+	_freeze_objects = []
+	_freeze_jobs = []
+	_freeze_results = []
+	_freeze_thread = null
+	_freeze_worker = null
 
 
 func _capture_node(node: Node, parent_record, child_index: int, detached: bool, root_index: int, path_prefix: String) -> Array:
@@ -1472,6 +2450,8 @@ func _decode_section(entry: Array, section_id: int, shared_state: Dictionary) ->
 	if schema_index < 0 or blob == null:
 		return {"schema": [], "values": []}
 	var schema: Array = _schema_table[schema_index]
+	if _deferred:
+		return {"schema": schema, "values": _materialize_frozen_values(blob, shared_state)}
 	var encoded = bytes_to_var(blob)
 	var ctx := {"chunks": shared_state.get("chunks", {})}
 	var values: Array = []
@@ -1481,7 +2461,14 @@ func _decode_section(entry: Array, section_id: int, shared_state: Dictionary) ->
 
 
 func _decode_static(shared_state: Dictionary) -> Dictionary:
-	if _static_blob == null or _static_schema < 0:
+	if _static_schema < 0:
+		return {"schema": [], "values": []}
+	if _deferred:
+		if _static_frozen_values.is_empty():
+			return {"schema": [], "values": []}
+		return {"schema": _schema_table[_static_schema],
+			"values": _materialize_frozen_values(_static_frozen_values, shared_state)}
+	if _static_blob == null:
 		return {"schema": [], "values": []}
 	var schema: Array = _schema_table[_static_schema]
 	var encoded = bytes_to_var(_static_blob)
@@ -1490,6 +2477,66 @@ func _decode_static(shared_state: Dictionary) -> Dictionary:
 	for value in encoded:
 		values.append(_materialize_value(value, ctx))
 	return {"schema": schema, "values": values}
+
+
+## Fresh copies of a frozen section's values, one per frozen container (aliasing and cycles
+## rebuilt from the shared identity registry). The image's frozen values are never mutated.
+func _materialize_frozen_values(values: Array, shared_state: Dictionary) -> Array:
+	var cache = shared_state.get("frozen")
+	if cache == null:
+		cache = {}
+		shared_state["frozen"] = cache
+	var out: Array = []
+	for value in values:
+		out.append(_materialize_frozen(value, cache))
+	return out
+
+
+func _materialize_frozen(value: Variant, cache: Dictionary) -> Variant:
+	var kind := typeof(value)
+	if kind == TYPE_DICTIONARY:
+		var dict: Dictionary = value
+		if dict.size() == 1 and dict.has(_MARK_REF):
+			var ref_index := int(dict[_MARK_REF])
+			return _refs[ref_index] if ref_index >= 0 and ref_index < _refs.size() else null
+		if dict.size() == 1 and dict.has(_MARK_KEPT):
+			return dict[_MARK_KEPT]
+	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+		return value
+	var found = _frozen_clone_lookup(value, cache)
+	if found != null:
+		return found
+	if kind == TYPE_ARRAY:
+		var source: Array = value
+		var copy: Array
+		if source.is_typed():
+			copy = Array([], source.get_typed_builtin(), source.get_typed_class_name(), source.get_typed_script())
+		else:
+			copy = []
+		_frozen_clone_register(source, copy, cache)
+		for item in source:
+			copy.append(_materialize_frozen(item, cache))
+		return copy
+	var source: Dictionary = value
+	var copy: Dictionary = {}
+	_frozen_clone_register(source, copy, cache)
+	for key in source:
+		copy[_materialize_frozen(key, cache)] = _materialize_frozen(source[key], cache)
+	return copy
+
+
+func _frozen_clone_lookup(value: Variant, cache: Dictionary):
+	var bucket = cache.get(_freeze_key(value))
+	if bucket == null:
+		return null
+	for entry in bucket:
+		if is_same(entry[0], value):
+			return entry[1]
+	return null
+
+
+func _frozen_clone_register(value: Variant, copy: Variant, cache: Dictionary) -> void:
+	cache.get_or_add(_freeze_key(value), []).append([value, copy])
 
 
 func _materialize_value(value: Variant, ctx: Dictionary) -> Variant:
@@ -1811,6 +2858,7 @@ static func _auto_name_char(code: int, first: bool) -> bool:
 
 
 func _build_view() -> Dictionary:
+	_ensure_finished()
 	var records := {}
 	var order: Array = []
 	var shared_state := {"chunks": {}}
@@ -2039,6 +3087,7 @@ func _record_id_of(record: Array) -> int:
 
 
 func _debug_record_view(object: Object) -> Dictionary:
+	_ensure_finished()
 	for i in _records.size():
 		if _records[i][R_REF] == object:
 			return _record_view_at(i)
@@ -2061,6 +3110,7 @@ func _record_view_at(index: int) -> Dictionary:
 
 
 func _debug_entries(index: int, section_id: int, shared_state: Dictionary) -> Dictionary:
+	_ensure_finished()
 	var entry: Array = _sections[index]
 	if int(entry[section_id]) < 0:
 		return {}
@@ -2078,6 +3128,9 @@ func _debug_entries(index: int, section_id: int, shared_state: Dictionary) -> Di
 
 
 func _debug_section_blob(object: Object, section: String) -> Variant:
+	_ensure_finished()
+	if _deferred:
+		return PackedByteArray()
 	var positions := {"props": S_PROPS, "vars": S_VARS, "params": S_PARAMS, "signals": S_SIGNALS}
 	if not positions.has(section):
 		return null

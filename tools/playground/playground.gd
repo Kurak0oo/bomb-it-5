@@ -309,10 +309,12 @@ func game():
 func _on_frame_start() -> void:
 	if not is_instance_valid(app):
 		return
+	history.begin_frame()
 	var stepping: bool = runner != null and runner.wants_frame
 	app.process_mode = Node.PROCESS_MODE_INHERIT if stepping else Node.PROCESS_MODE_DISABLED
 	if stepping:
 		history.maybe_capture(int(runner.frame), runner.position())
+	history.advance()
 
 
 ## The game frame the session stands at (0 without a runner).

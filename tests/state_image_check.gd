@@ -113,6 +113,18 @@ class CyclicReference extends RefCounted:
 	var cycle: Dictionary = {}
 
 
+## The deferred capture's graph: aliased containers, kept and by-reference entries, a cycle,
+## a dropped RefCounted and a kept live reference.
+class DeferredObject extends RefCounted:
+	var left: Array = []
+	var right: Array = []
+	var shared: Dictionary = {}
+	var kept: Dictionary = {}
+	var direct: Dictionary = {}
+	var cycle: Dictionary = {}
+	var peer: Object = null
+
+
 class ReadOnlyNode extends Node:
 	var locked: int:
 		get:
@@ -265,6 +277,7 @@ func _run() -> void:
 	_test_auto_name_siblings()
 	_test_detached_node_digests()
 	_test_freed_object_tokens()
+	_test_deferred_capture()
 	_test_benchmark()
 	_test_record_benchmark()
 	for node in _roots:
@@ -1517,6 +1530,61 @@ func _test_record_benchmark() -> void:
 	with_previous.restore(0)
 	_expect((bench.rows[0]["pos"] as Vector2) != Vector2(-1, -1),
 		"record bench: the changed rows restore from the keyframe")
+
+
+## The deferred capture (tools/history/state_image.gd `begin_deferred`): the synchronous
+## snapshot freezes the frame's containers, the section assembly finishes later, and a
+## restore/digest/diff of the finished image equals an immediate capture even after the live
+## containers were mutated in between. Kept and by-reference data stays the live instance.
+func _test_deferred_capture() -> void:
+	var object := DeferredObject.new()
+	var shared := {"n": 1}
+	var keep_ref := {"n": 2}
+	var direct_ref := {"n": 4}
+	object.left = [shared]
+	object.right = [shared]
+	object.shared = shared
+	object.kept = {"keep": keep_ref, "copy": {"n": 3}}
+	object.direct = direct_ref
+	object.cycle = {}
+	object.cycle["self"] = object.cycle
+	var peer := Peer.new()
+	peer.value = 7
+	object.peer = peer
+	var holder := _holder(object)
+	var config := {"keep_keys": {"": {"kept": ["keep"]}}, "by_reference": {"": ["direct"]}}
+	var immediate = _capture([holder], config)
+	var deferred = StateImageLib.begin_deferred([holder], config)
+	_expect(not deferred.is_finished(), "deferred: the capture is not assembled yet")
+	# The game keeps running after the snapshot: the frozen image must keep this state.
+	shared["n"] = 99
+	keep_ref["n"] = 20
+	direct_ref["n"] = 40
+	peer.value = 70
+	deferred.advance(0)
+	deferred.finish()
+	_expect(deferred.is_finished(), "deferred: the deferred work finishes")
+	_expect(immediate.digest() == deferred.digest(),
+		"deferred: its digest equals an immediate capture of the same frame")
+	_expect(StateImageLib.diff(immediate, deferred).is_empty(),
+		"deferred: its diff against the immediate capture is empty")
+	# Restoring the deferred image gives the captured state, with aliasing and the cycle.
+	immediate.restore(0)
+	var immediate_digest: int = _capture([holder], config).digest()
+	deferred.restore(0)
+	_expect(_capture([holder], config).digest() == immediate_digest,
+		"deferred: a restore equals the immediate capture's restore")
+	_expect(int(object.left[0]["n"]) == 1, "deferred: restore uses the capture-time container")
+	_expect(is_same(object.left[0], object.right[0]) and is_same(object.left[0], object.shared),
+		"deferred: restore rebuilds container aliasing")
+	_expect(is_same(object.cycle["self"], object.cycle), "deferred: restore rebuilds a cycle")
+	_expect(is_same(object.kept["keep"], keep_ref) and int(keep_ref["n"]) == 20,
+		"deferred: kept entries stay the live opaque value")
+	_expect(is_same(object.direct, direct_ref) and int(direct_ref["n"]) == 40,
+		"deferred: by-reference values stay the live opaque value")
+	_expect(peer.value == 7 and object.peer == peer,
+		"deferred: a dropped object's state is restored from the frame")
+	holder.free()
 
 
 func _fields_for(image, object: Object) -> Dictionary:
