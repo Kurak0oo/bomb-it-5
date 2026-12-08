@@ -173,6 +173,20 @@ class CallableHolder extends Node2D:
 	var watcher: Callable = Callable()
 
 
+class CallablePool extends RefCounted:
+	var commands: Dictionary = {}
+	var numbers: Array = []
+
+	func command(id: Variant) -> Variant:
+		return id
+
+
+class StaticView extends RefCounted:
+	static var label: String = "alpha"
+	static var counter: int = 1
+	static var mapping: Dictionary = {"a": 1}
+
+
 class BenchObject extends RefCounted:
 	var v0: int = 0
 	var v1: int = 0
@@ -221,10 +235,13 @@ func _run() -> void:
 	_test_sharing_previous()
 	_test_nodes()
 	_test_per_instance_metadata()
+	_test_metadata_containers()
 	_test_detached_node()
 	_test_signals()
+	_test_bound_callables()
 	_test_dropped_refcounted()
 	_test_static_vars_and_frame_stamps()
+	_test_static_view()
 	_test_keep_keys_and_by_reference()
 	_test_by_reference_cycle()
 	_test_skips()
@@ -338,6 +355,133 @@ func _test_per_instance_metadata() -> void:
 	_expect(String(right.get_meta("side", "")) == "right", "metadata: the sibling keeps its own value")
 	_expect(int(right.get_meta("extra", 0)) == 5, "metadata: a second per-instance key is restored")
 	root_node.free()
+
+
+## Rule 1/9: metadata is a per-instance storage property whose value can be a big nested
+## Dictionary (a screen's `_children`: layer path -> Array of node Dictionaries). Restoring
+## it must hand back the captured Dictionary, fresh and with previous. One entry holds a
+## detached Node the records point at: an unchanged Array of Objects still has to reach it.
+func _test_metadata_containers() -> void:
+	var node := Node2D.new()
+	node.name = "MetaContainer"
+	root.add_child(node)
+	var marker := Node2D.new()
+	marker.name = "Marker"
+	marker.position = Vector2(3, 4)
+	var mapping := {"flag": [marker]}
+	for i in 80:
+		mapping["/root1/__mainMc/GameMc/@0#%d/@0#1" % i] = [
+			{"cell": [i % 10, i / 10], "class": "Art_%d" % (i % 3), "frame": i,
+				"shown": true, &"path": "/clip/%d" % i},
+			{"cell": [i % 10, (i + 1) / 10], "exist": false, "frame": i + 1},
+		]
+	node.set_meta("m", mapping)
+	node.set_meta("n", 5)
+	var captured: Dictionary = node.get_meta("m").duplicate(true)
+	var image = _capture([node])
+
+	# Mutate both in place, then restore the captured values.
+	(node.get_meta("m") as Dictionary)["/root1/__mainMc/GameMc/@0#0/@0#1"][0]["frame"] = 999
+	marker.position = Vector2(9, 9)
+	node.set_meta("n", 9)
+	node.set_meta("m", {})
+	image.restore(0)
+	_expect(node.get_meta("m") == captured, "metadata containers: the nested Dictionary is restored")
+	_expect(int(node.get_meta("n")) == 5, "metadata containers: the sibling int is restored")
+	_expect(marker.position == Vector2(3, 4), "metadata containers: the Node its Array holds is restored")
+
+	# Capture the changed values with `previous`, then restore those instead.
+	var next_values: Dictionary = captured.duplicate(true)
+	next_values["/root1/__mainMc/GameMc/@0#0/@0#1"][0]["frame"] = 123
+	marker.position = Vector2(5, 6)
+	node.set_meta("m", next_values)
+	node.set_meta("n", 7)
+	var next = _capture([node], {}, image)
+	marker.position = Vector2(9, 9)
+	node.set_meta("m", {})
+	node.set_meta("n", 0)
+	next.restore(0)
+	_expect(node.get_meta("m") == next_values,
+		"metadata containers: with previous, the changed nested Dictionary is restored")
+	_expect(int(node.get_meta("n")) == 7, "metadata containers: with previous, the sibling int is restored")
+	_expect(marker.position == Vector2(5, 6),
+		"metadata containers: with previous, the unchanged Array still reaches its Node")
+	marker.free()
+	node.free()
+
+
+## Rule 1/5c: a Dictionary and an Array of bound Callables keep their own bound arguments.
+## Godot's Callable equality compares only object and method, so the three binds of one
+## method are equal to each other and a stored ref must compare the bound arguments too.
+func _test_bound_callables() -> void:
+	var pool := CallablePool.new()
+	pool.commands = {"a": pool.command.bind("a"), "b": pool.command.bind("b"),
+		"c": pool.command.bind("c")}
+	pool.numbers = [pool.command.bind(1), pool.command.bind(2)]
+	var holder := _holder(pool)
+	var image = _capture([holder])
+	pool.commands = {}
+	pool.numbers = []
+	image.restore(0)
+	_expect(pool.commands["a"].get_bound_arguments() == ["a"],
+		"bound callables: the first Dictionary entry keeps its own bound argument")
+	_expect(pool.commands["b"].get_bound_arguments() == ["b"],
+		"bound callables: the second Dictionary entry keeps its own bound argument")
+	_expect(pool.commands["c"].get_bound_arguments() == ["c"],
+		"bound callables: the third Dictionary entry keeps its own bound argument")
+	_expect(pool.numbers[0].get_bound_arguments() == [1],
+		"bound callables: the first Array entry keeps its own bound argument")
+	_expect(pool.numbers[1].get_bound_arguments() == [2],
+		"bound callables: the second Array entry keeps its own bound argument")
+
+	# Capture new binds with `previous`: a ref of the same place must not stand in for them.
+	pool.commands = {"a": pool.command.bind("x"), "b": pool.command.bind("y"),
+		"c": pool.command.bind("z")}
+	pool.numbers = [pool.command.bind(7), pool.command.bind(8)]
+	var next = _capture([holder], {}, image)
+	pool.commands = {}
+	pool.numbers = []
+	next.restore(0)
+	_expect(pool.commands["a"].get_bound_arguments() == ["x"],
+		"bound callables: with previous, the first Dictionary entry takes its new bound argument")
+	_expect(pool.commands["b"].get_bound_arguments() == ["y"],
+		"bound callables: with previous, the second Dictionary entry takes its new bound argument")
+	_expect(pool.commands["c"].get_bound_arguments() == ["z"],
+		"bound callables: with previous, the third Dictionary entry takes its new bound argument")
+	_expect(pool.numbers[0].get_bound_arguments() == [7],
+		"bound callables: with previous, the first Array entry takes its new bound argument")
+	_expect(pool.numbers[1].get_bound_arguments() == [8],
+		"bound callables: with previous, the second Array entry takes its new bound argument")
+	holder.free()
+
+
+## Rule 9/config static_vars: the digest/diff view reads a static var's own schema entry
+## (script path, name, usage, stamp, by_ref), so a String, an int and a Dictionary token
+## without a script error and a changed static shows in the diff.
+func _test_static_view() -> void:
+	StaticView.label = "alpha"
+	StaticView.counter = 1
+	StaticView.mapping = {"a": 1, "b": [2, 3]}
+	var holder := _holder(StaticView.new())
+	var config := {"static_vars": {"": ["label", "counter", "mapping"]}}
+	var image = _capture([holder], config)
+	var first_digest: int = image.digest()
+	_expect(first_digest != 0, "statics view: a String/int/Dictionary static digests")
+	StaticView.label = "beta"
+	StaticView.counter = 2
+	StaticView.mapping = {"a": 9}
+	var changed = _capture([holder], config, image)
+	_expect(changed.digest() != first_digest, "statics view: a changed static changes the digest")
+	var lines: Array[String] = StateImageLib.diff(image, changed, 40)
+	var counter_line := false
+	for line in lines:
+		if line.begins_with("static:") and line.contains("counter"):
+			counter_line = true
+	_expect(counter_line, "statics view: a changed static shows in the diff")
+	var unchanged = _capture([holder], config, changed)
+	_expect(StateImageLib.diff(changed, unchanged).is_empty(),
+		"statics view: an unchanged static state diffs empty")
+	holder.free()
 
 
 ## Rule 3 (aliasing): one dictionary held in two Arrays and in two objects is captured
