@@ -60,6 +60,9 @@ func _run() -> void:
 		elif words[0] == "click":
 			_click(Vector2(float(words[1]), float(words[2])))
 			if start_click == 0:
+				# A live click is applied at the end of the window frame (Playground.queue_change):
+				# one game frame lets START reach the game.
+				await _live_step(1)
 				break
 	var menus_end := int(pg.runner.frame)
 	_expect(pg.game() != null, "START opens a round in free play (frame %d)" % menus_end)
