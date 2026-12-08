@@ -3050,6 +3050,10 @@ func _token_resource(resource: Resource, seen: Variant) -> String:
 			continue
 		if not (int(property.usage) & PROPERTY_USAGE_STORAGE):
 			continue
+		# A font file's glyph cache fills as text is drawn and never rewinds: the engine's
+		# cache, not state (a rebuilt frame would differ only by the glyphs drawn since).
+		if resource is FontFile and name.begins_with("cache/"):
+			continue
 		parts.append(name + "=" + _token(resource.get(name), seen))
 	seen.pop_back()
 	return "res:" + str(resource.get_class()) + "{" + ",".join(parts) + "}"

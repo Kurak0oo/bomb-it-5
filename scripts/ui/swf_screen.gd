@@ -784,6 +784,9 @@ func rename_node(path: String, new_path: String) -> void:
 		by_path.erase(old)
 		_waiting.erase(old)
 		r.path = renamed
+		# A copy, not an edit: the entry belongs to the cached layout (and history keeps it by
+		# reference), so editing it in place would rename the next screen built from it too.
+		r.entry = r.entry.duplicate()
 		r.entry.path = renamed
 		if old != path:
 			r.parent = new_path + String(r.parent).substr(path.length())
@@ -2244,12 +2247,20 @@ static func finish_warming() -> void:
 
 func _add_outline(rec: Dictionary, bounds: Array) -> void:
 	if bounds.size() != 4: return
-	var outline := Node2D.new()
+	# A Line2D, not a draw callback: plain data, so a history snapshot restores it as drawn
+	# (a lambda would keep drawing through the node it captured).
+	var outline := Line2D.new()
 	outline.name = "Placeholder"
 	outline.set_meta("swf_art", true)
 	outline.transform = (rec.static as Transform2D).affine_inverse()
-	var rect := Rect2(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1])
-	outline.draw.connect(func(): outline.draw_rect(rect, Color(1, 1, 1, 0.35), false, 1.0))
+	var x0: float = bounds[0]
+	var y0: float = bounds[1]
+	var x1: float = bounds[2]
+	var y1: float = bounds[3]
+	outline.points = PackedVector2Array([Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1), Vector2(x0, y1)])
+	outline.closed = true
+	outline.width = 1.0
+	outline.default_color = Color(1, 1, 1, 0.35)
 	rec.node.add_child(outline)
 
 
@@ -2316,23 +2327,50 @@ func _hit(rec: Dictionary) -> Button:
 	var states: Dictionary = entry.get("states", {})
 	if states.get("kind", "") == "button":
 		# The frames the original shows (recorded by record_screen.py states).
-		hit.mouse_entered.connect(func(): _state_frame(rec, states.get("hover")))
-		hit.mouse_exited.connect(func(): _state_frame(rec, null))
-		hit.button_down.connect(func(): _state_frame(rec, states.get("press")))
-		hit.button_up.connect(func(): _state_frame(rec, states.get("hover") if hit.is_hovered() else null))
+		# Bound methods, not lambdas: a history snapshot tells bound arguments apart but not
+		# what a lambda captured, so a restored button could fire another button's lambda.
+		# The record is found from its node: a bound record would be compared (and restored)
+		# by content, as a copy that is no longer the screen's.
+		var node: Node2D = rec.node
+		hit.mouse_entered.connect(_hit_state.bind(node, states.get("hover")))
+		hit.mouse_exited.connect(_hit_state.bind(node, null))
+		hit.button_down.connect(_hit_state.bind(node, states.get("press")))
+		hit.button_up.connect(_hit_released.bind(node, states.get("hover"), hit))
 	if layout.get("controller") != null:
 		# The address relative to the screen root: several panels each have an `icon1`.
 		var instance := _relative(entry.path)
-		hit.mouse_entered.connect(func(): mouse_event.emit(instance, &"over"))
-		hit.mouse_exited.connect(func(): mouse_event.emit(instance, &"out"))
-		hit.button_down.connect(func(): mouse_event.emit(instance, &"down"))
-		hit.button_up.connect(func(): mouse_event.emit(instance, &"up"))
-		hit.pressed.connect(func(): mouse_event.emit(instance, &"click"))
+		hit.mouse_entered.connect(_hit_event.bind(instance, &"over"))
+		hit.mouse_exited.connect(_hit_event.bind(instance, &"out"))
+		hit.button_down.connect(_hit_event.bind(instance, &"down"))
+		hit.button_up.connect(_hit_event.bind(instance, &"up"))
+		hit.pressed.connect(_hit_event.bind(instance, &"click"))
 	elif states.get("acts_on", "release") == "press":
-		hit.button_down.connect(func(): action.emit(act))
+		hit.button_down.connect(_hit_action.bind(act))
 	else:
-		hit.pressed.connect(func(): action.emit(act))
+		hit.pressed.connect(_hit_action.bind(act))
 	return hit
+
+
+## A button hit's state frame on the record of `node`.
+func _hit_state(node: Node2D, frame) -> void:
+	for rec: Dictionary in _records:
+		if rec.node == node:
+			_state_frame(rec, frame)
+			return
+
+
+## A button hit's release: the hover frame while the pointer is still on it.
+func _hit_released(node: Node2D, hover, hit: Control) -> void:
+	_hit_state(node, hover if hit.is_hovered() else null)
+
+
+## A controller screen's mouse event on instance `instance` (see SwfEvents).
+func _hit_event(instance: String, kind: StringName) -> void:
+	mouse_event.emit(instance, kind)
+
+
+func _hit_action(act: StringName) -> void:
+	action.emit(act)
 
 
 func _state_frame(rec: Dictionary, frame) -> void:
