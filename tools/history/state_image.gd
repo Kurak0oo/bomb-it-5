@@ -872,11 +872,14 @@ func _encode_container(value: Variant, kept: Variant, path: String, wanted: int)
 		return {_MARK_CHUNK: key}
 	# A leaf that holds refs caches a small change signature (kept entries reduced), bounded
 	# per image, so an unchanged record costs one signature compare, not a field re-encode.
+	# The signature only covers the refs themselves, so a matching one still reaches every
+	# object: an object's own vars can change while its place in the container does not.
 	var previous_raw = _chunk_step.fetch_raw(key)
 	var live_raw = null
 	if previous_raw is PackedByteArray and leaf == _LEAF_REFS:
 		live_raw = _leaf_signature(value, kept)
 		if live_raw == previous_raw:
+			_reach_leaf_refs(value, kept, path)
 			return {_MARK_CHUNK: key}
 	var before := _container_count
 	var body
@@ -898,6 +901,23 @@ func _encode_container(value: Variant, kept: Variant, path: String, wanted: int)
 	return {_MARK_CHUNK: key}
 
 
+## An unchanged leaf's objects are still part of this image: reach each, as encoding the
+## body would. Kept entries are opaque and are never walked.
+func _reach_leaf_refs(value: Variant, kept: Variant, path: String) -> void:
+	if value is Array:
+		for item in value:
+			if typeof(item) == TYPE_OBJECT:
+				_reach_object(item, path)
+		return
+	var source: Dictionary = value
+	for key in source:
+		if kept != null and (kept as Dictionary).has(key):
+			continue
+		var item = source[key]
+		if typeof(item) == TYPE_OBJECT:
+			_reach_object(item, path + "[" + str(key) + "]")
+
+
 ## A leaf's cheap change signature: its values with kept entries reduced to a sentinel, so
 ## a kept timeline (opaque, never walked) does not make the signature big.
 func _leaf_signature(value: Variant, kept: Variant) -> PackedByteArray:
@@ -911,7 +931,7 @@ func _leaf_signature(value: Variant, kept: Variant) -> PackedByteArray:
 
 
 ## A container with no nested containers is a leaf. A leaf with no Object/Callable values
-## can be stored as its own bytes; a leaf with refs can only be compared as raw bytes.
+## can be stored as its own bytes; a leaf with object refs can be compared as raw bytes.
 func _leaf_kind(value: Variant, kept: Variant) -> int:
 	if value is Array:
 		var source: Array = value
@@ -1349,10 +1369,34 @@ func _intern_schema(schema: Array) -> int:
 
 func _same_ref(a: Variant, b: Variant) -> bool:
 	var kind := typeof(a)
+	if kind == TYPE_CALLABLE:
+		return _same_callable(a, b)
 	if kind == TYPE_OBJECT or kind == TYPE_ARRAY or kind == TYPE_DICTIONARY \
 			or kind in _PACKED_TYPES:
 		return is_same(a, b)
 	return is_same(a, b) or a == b
+
+
+## `Callable` equality, `is_same` and `hash` compare only the object and the method: every
+## bind of one method equals every other bind, so a bound argument change would never make
+## a stored ref stale. Compare the bound arguments too (recursively: an argument can be a
+## Callable itself). Two callables that only share object and method are different values.
+func _same_callable(a: Callable, b: Variant) -> bool:
+	if typeof(b) != TYPE_CALLABLE:
+		return false
+	var other: Callable = b
+	if not is_same(a.get_object(), other.get_object()):
+		return false
+	if a.get_method() != other.get_method():
+		return false
+	var left := a.get_bound_arguments()
+	var right := other.get_bound_arguments()
+	if left.size() != right.size():
+		return false
+	for i in left.size():
+		if not _same_ref(left[i], right[i]):
+			return false
+	return true
 
 
 func _share_with_previous() -> void:
@@ -1810,7 +1854,7 @@ func _build_view() -> Dictionary:
 		for j in decoded.schema.size():
 			var desc: Array = decoded.schema[j]
 			var key := "static:%s.%s" % [String(desc[0]), String(desc[1])]
-			statics[key] = _token_value(decoded.values[j], desc)
+			statics[key] = _token_static(decoded.values[j], desc)
 	return {"order": order, "records": records, "statics": statics}
 
 
@@ -1823,6 +1867,16 @@ func _token_value(value: Variant, desc: Array, keep_keys: Array = []) -> String:
 	if bool(desc[3]):
 		return _token_kept(value)
 	return _token(value, null, _kept_set(keep_keys))
+
+
+## A static var's schema entry is [script_path, name, usage, stamp, by_ref, ...]: its stamp
+## and by_ref slots are one place later than a member var's [name, usage, stamp, by_ref, ...].
+func _token_static(value: Variant, desc: Array) -> String:
+	if String(desc[3]) == "rel":
+		return "stamp:past"
+	if bool(desc[4]):
+		return _token_kept(value)
+	return _token(value)
 
 
 func _token_kept(value: Variant) -> String:
