@@ -5,18 +5,23 @@ class_name StateImage extends RefCounted
 ## aliasing preserved, shares unchanged data with a previous image, and records the
 ## outgoing signal connections of every node and object.
 ##
-## Storage is deliberately small: a record is one skeleton Array (kind, id, ref, parent,
-## index, name, path, flags, script); its props/vars/params/signals are one
-## PackedByteArray each, produced with var_to_bytes over an Array of values in a fixed
-## name order. The names and flags of a section are its schema, interned once per image
-## chain. Unchanged skeletons, schemas, section blobs and pool blobs are shared with the
-## previous image, so a keyframe costs tens of kilobytes rather than megabytes.
+## Storage is deliberately small and change-shaped: a record is one skeleton Array (kind,
+## id, ref, parent, index, name, path, flags, script); its props/vars/params/signals are one
+## PackedByteArray each, produced with var_to_bytes over an Array of values in a fixed name
+## order. The names and flags of a section are its schema, interned once per image chain.
+## Unchanged skeletons, schemas and section blobs are shared with the previous image.
+##
+## An Array or Dictionary value is never stored inline: it is one chunk, a PackedByteArray
+## of its body, keyed by the value's place in the graph (the field, then the dictionary key
+## or Array index chain). A body holds scalars and `{"__si_chunk__": key}` markers for nested
+## containers, so an unchanged container is one shared blob and a changed element replaces
+## only its own chunk; the containers above it keep their bytes. Chunks live in a layered
+## store (`ChunkStore`) that each capture extends with only the blobs it changed.
 ##
 ## Values var_to_bytes cannot hold (Objects, Callables, Signals, RIDs), plus every
-## by_reference value and keep_keys entry, are replaced by `{"__si_ref__": i}` markers
-## into the image's live `refs` Array. Containers reached twice inside one section use
-## `{"__si_alias__": n}`; containers reached from more than one section go into the
-## image's shared pool as `{"__si_shared__": k}` blobs, decoded once per call.
+## by_reference value and keep_keys entry, are replaced by `{"__si_ref__": i}` markers into
+## the image's live `refs` Array. Two paths to one container encode one chunk, so restore
+## rebuilds one shared copy; a self-containing container is a marker back to its own chunk.
 ##
 ## `restore` puts the captured nodes and objects back in place synchronously: it rebuilds
 ## the child order, reparents moved nodes, retires live children the image does not know,
@@ -42,6 +47,7 @@ class_name StateImage extends RefCounted
 ## The only static is the per-(class, script) property-name cache.
 
 static var _property_cache: Dictionary = {}
+static var _signal_name_cache: Dictionary = {}
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -69,15 +75,58 @@ const S_PARAMS := 4
 const S_SIGNALS := 6
 
 const _MARK_REF := "__si_ref__"
-const _MARK_ALIAS := "__si_alias__"
-const _MARK_SHARED := "__si_shared__"
+const _MARK_CHUNK := "__si_chunk__"
 const _MARK_TYPED := "__si_typed__"
 const _MARK_ITEMS := "__si_items__"
+const _MARK_SLICES := "__si_slices__"
+const _MARK_SLICE_KIND := "__si_slice_kind__"
+const _MARK_SIZE := "__si_size__"
+## Entries per stored slice of a large container body: a growing or locally changing
+## container rewrites one small slice, not its whole body.
+const _SLICE := 64
+## A chunk whose body is exactly var_to_bytes(value) (no refs, no nested containers) has
+## this bit set in its key: the decoder returns the deserialised value directly and an
+## unchanged one is a byte compare, never a GDScript walk.
+const _RAW_BIT := 1 << 62
+const _RAW_MASK := 0x3FFFFFFFFFFFFFFF
+## A leaf that holds refs can cache its raw serialisation too, bounded so a fresh image
+## stays as small as its encoded bodies.
+const _RAW_MAX := 1024
+const _RAW_BUDGET := 192 * 1024
+const _LEAF_NONE := 0
+const _LEAF_REFS := 1
+const _LEAF_PLAIN := 2
 
 ## The capture's Engine.get_process_frames().
 var capture_frame: int = 0
 ## The report of the last restore() (same shape as its return value).
 var last_restore: Dictionary = {}
+
+## A layered immutable chunk store: this capture's store adds only the blobs it changed and
+## falls back to its base for the rest, so an image never keeps the previous image alive,
+## only the blobs it did not rewrite.
+class LayerStore extends RefCounted:
+	var base = null
+	var blobs: Dictionary = {}
+	## Leaf container key -> its raw var_to_bytes, or false when it holds containers.
+	var raws: Dictionary = {}
+
+	func fetch(key: int):
+		var store = self
+		while store != null:
+			if store.blobs.has(key):
+				return store.blobs[key]
+			store = store.base
+		return null
+
+	func fetch_raw(key: int):
+		var store = self
+		while store != null:
+			if store.raws.has(key):
+				return store.raws[key]
+			store = store.base
+		return null
+
 
 var _config: Dictionary = {}
 var _previous: StateImage = null
@@ -86,11 +135,9 @@ var _sections: Array = []
 var _refs: Array = []
 var _ref_base: int = 0
 var _new_refs: Array = []
-var _shared_blobs: Array = []
-var _shared_refs: Array = []
-var _shared_base: int = 0
-var _new_shared_refs: Array = []
-var _active_pools: Dictionary = {}
+var _chunks = null
+## This image's kept-value ref slots (structural hint -> index into refs), layered like chunks.
+var _ref_slots = null
 var _schema_table: Array = []
 var _schema_lookup: Dictionary = {}
 var _schema_base: int = 0
@@ -113,10 +160,6 @@ var _texture_tokens: Dictionary = {}
 
 # Transient capture state, cleared by _finish_capture().
 var _raw_sections: Array = []
-var _pending_sections: Array = []
-var _changed_sections: Array = []
-var _reached_by_record: Dictionary = {}
-var _reuse_record_ids: Dictionary = {}
 var _raw_statics: Array = []
 var _prev_index_by_id: Dictionary = {}
 var _seen_node_by_id: Dictionary = {}
@@ -125,11 +168,17 @@ var _static_seen: Dictionary = {}
 var _static_paths: Dictionary = {}
 var _record_shared: Array = []
 var _ref_id_index: Dictionary = {}
-var _prev_ref_buckets: Dictionary = {}
-var _prev_ref_buckets_ready: bool = false
-var _walk_buckets: Dictionary = {}
-var _all_containers: Array = []
-var _pool_buckets: Dictionary = {}
+var _ref_step = null
+## The capture's chunk store; its base is the previous image's store.
+var _chunk_step = null
+## Container identity (shallow key + is_same) -> chunk key, for aliasing and cycles.
+var _chunk_buckets: Dictionary = {}
+## Chunk keys already used in this capture; a structural collision gets a salted key.
+var _chunk_used: Dictionary = {}
+## Transient count of containers encoded in this capture, for leaf detection.
+var _container_count: int = 0
+## Bytes of leaf raw serialisations stored in this capture (bounded).
+var _raw_used: int = 0
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
@@ -154,7 +203,7 @@ func restore(stamp_base: int) -> Dictionary:
 		"props_set": 0, "vars_set": 0, "signals_changed": 0, "msec": 0.0}
 	var missing_seen := {}
 	var skipped := {}
-	var shared_state := {"shared": {}}
+	var shared_state := {"chunks": {}}
 	var index_by_id := {}
 	var node_ids := {}
 	for i in _records.size():
@@ -447,38 +496,34 @@ func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 		_schema_lookup = {}
 	_schema_base = _schema_table.size()
 	_ref_base = previous._refs.size() if previous != null else 0
-	_shared_base = previous._shared_refs.size() if previous != null else 0
 	capture_frame = Engine.get_process_frames()
 	_records = []
 	_sections = []
 	_refs = []
 	_new_refs = []
-	_shared_blobs = []
-	_shared_refs = previous._shared_refs if previous != null else []
-	_new_shared_refs = []
-	_active_pools = {}
+	_chunks = null
+	_chunk_step = LayerStore.new()
+	_chunk_step.base = previous._chunks if previous != null else null
+	_ref_slots = null
+	_ref_step = LayerStore.new()
+	_ref_step.base = previous._ref_slots if previous != null else null
+	_chunk_buckets = {}
+	_chunk_used = {}
+	_container_count = 0
+	_raw_used = 0
 	_raw_sections = []
 	_raw_statics = []
-	_pending_sections = []
-	_changed_sections = []
-	_reached_by_record = {}
-	_reuse_record_ids = {}
 	_seen_node_by_id = {}
 	_seen_object_by_id = {}
 	_static_seen = {}
 	_static_paths = {}
 	_record_shared = []
 	_ref_id_index = {}
-	_prev_ref_buckets = {}
-	_prev_ref_buckets_ready = false
 	if previous != null:
 		for i in previous._refs.size():
 			var previous_ref = previous._refs[i]
 			if typeof(previous_ref) == TYPE_OBJECT and is_instance_valid(previous_ref):
 				_ref_id_index[previous_ref.get_instance_id()] = i
-	_walk_buckets = {}
-	_all_containers = []
-	_pool_buckets = {}
 	_static_schema = -1
 	_static_blob = null
 	_static_scripts = []
@@ -596,12 +641,30 @@ func _capture_shader(params: Array, material: ShaderMaterial) -> void:
 
 
 func _capture_signals(signals: Array, object: Object) -> void:
-	for signal_info in object.get_signal_list():
-		var name := str(signal_info.get("name", ""))
-		if name.is_empty():
-			continue
+	for name in _signal_names_for(object):
 		for connection in object.get_signal_connection_list(name):
 			signals.append([name, connection.get("callable"), int(connection.get("flags", 0))])
+
+
+func _signal_names_for(object: Object) -> Array:
+	var node_class := String(object.get_class())
+	var script: Script = object.get_script() as Script
+	var key := node_class
+	if script != null:
+		var script_key := script.resource_path
+		if script_key.is_empty():
+			script_key = "@" + str(script.get_instance_id())
+		key = node_class + "|" + script_key
+	var cached = _signal_name_cache.get(key)
+	if cached != null:
+		return cached
+	var names: Array = []
+	for signal_info in object.get_signal_list():
+		var name := str(signal_info.get("name", ""))
+		if not name.is_empty():
+			names.append(name)
+	_signal_name_cache[key] = names
+	return names
 
 
 func _capture_object(object: Object, path: String) -> Array:
@@ -699,267 +762,68 @@ func _collect_and_encode() -> void:
 		if script is Script:
 			_note_script(script, script_path)
 
-	# Match every section against the previous image first. Only changed sections are
-	# walked for object/container identities; unchanged sections reuse the previous blob
-	# and the identities the previous image already recorded.
-	_pending_sections = []
-	_changed_sections = []
-	var record_index := 0
-	while record_index < _records.size():
-		if record_index >= _pending_sections.size():
-			_prematch_record(record_index)
-		var raw: Array = _raw_sections[record_index]
-		var record: Array = _records[record_index]
-		var changed: Array = _changed_sections[record_index]
-		var has_changed := false
-		for section_id in 4:
-			if bool(changed[section_id]):
-				has_changed = true
-				break
-		var reached: Array = _reached_by_record.get(int(record[R_ID]), [])
-		if has_changed:
-			reached = (reached as Array).duplicate()
-			for section_id in 4:
-				if not bool(changed[section_id]) or section_id == 3:
-					continue
-				var fields = raw[section_id]
-				_walk_fields(fields, record_index * 4 + section_id, String(record[R_PATH]),
-					section_id, String(record[R_SCRIPT]), reached)
-			if not reached.is_empty():
-				_reached_by_record[int(record[R_ID])] = reached
-		for reached_id in reached:
-			_reuse_record_ids[int(reached_id)] = true
-		record_index += 1
-	var appended := 0
-	while appended < _records.size():
-		appended = _records.size()
-		if _reuse_record_ids.is_empty():
+	# Every record's sections are encoded once. Encoding a container walks only its own body:
+	# nested containers are markers into the chunk store, so an unchanged one is one shared
+	# blob and is never copied again. Objects a value reaches are captured here, so the loop
+	# picks up the records they add; a script met that way can add statics, so statics are
+	# encoded again until no new one appears.
+	var static_count := -1
+	while true:
+		while _sections.size() < _records.size():
+			var index := _sections.size()
+			_sections.append(_encode_record_sections(index))
+		if static_count == _raw_statics.size():
 			break
-		_append_reused_records()
-		var next := appended
-		while next < _records.size():
-			if next >= _pending_sections.size():
-				_prematch_record(next)
-			var record2: Array = _records[next]
-			var raw2: Array = _raw_sections[next]
-			var changed2: Array = _changed_sections[next]
-			var has_changed2 := false
-			for section_id in 4:
-				if bool(changed2[section_id]):
-					has_changed2 = true
-					break
-			var reached2: Array = _reached_by_record.get(int(record2[R_ID]), [])
-			if has_changed2:
-				reached2 = (reached2 as Array).duplicate()
-				for section_id in 4:
-					if not bool(changed2[section_id]) or section_id == 3:
-						continue
-					_walk_fields(raw2[section_id], next * 4 + section_id, String(record2[R_PATH]),
-						section_id, String(record2[R_SCRIPT]), reached2)
-				if not reached2.is_empty():
-					_reached_by_record[int(record2[R_ID])] = reached2
-			for reached_id in reached2:
-				_reuse_record_ids[int(reached_id)] = true
-			next += 1
-	_walk_statics()
-	_assign_pools()
-
-	# Encode the shared pool first, then every record's changed sections, then statics.
-	_shared_blobs = []
-	for k in _shared_refs.size():
-		_shared_blobs.append(_encode_pool(k))
-	if _previous != null and _new_shared_refs.is_empty() \
-			and _shared_blobs.size() == _previous._shared_blobs.size():
-		var pools_same := true
-		for k in _shared_blobs.size():
-			if not is_same(_shared_blobs[k], _previous._shared_blobs[k]):
-				pools_same = false
-				break
-		if pools_same:
-			_shared_blobs = _previous._shared_blobs
-	for i in _records.size():
-		_sections.append(_encode_record_sections(i))
-	_encode_statics()
-
+		static_count = _raw_statics.size()
+		_encode_statics()
 	_share_with_previous()
 	_finish_capture()
 
 
-func _prematch_record(index: int) -> void:
-	var record: Array = _records[index]
-	var raw: Array = _raw_sections[index]
-	var prev_index := int(_prev_index_by_id.get(int(record[R_ID]), -1))
-	var prev_entry = null
-	if prev_index >= 0 and _previous != null and prev_index < _previous._sections.size():
-		prev_entry = _previous._sections[prev_index]
-	var pending: Array = [-1, null, -1, null, -1, null, -1, null]
-	var changed: Array = [false, false, false, false]
-	var any_reused := false
-	for section_id in 4:
-		var fields = raw[section_id]
-		if fields == null or (fields as Array).is_empty():
-			continue
-		var matches := false
-		if prev_entry != null:
-			if section_id == 3:
-				matches = _signals_match_previous(fields, prev_entry)
-			else:
-				matches = _section_matches_previous(fields, section_id, record, prev_entry)
-		if matches:
-			any_reused = true
-			var slot := section_id * 2
-			pending[slot] = prev_entry[slot]
-			pending[slot + 1] = prev_entry[slot + 1]
-			_stat_values += (fields as Array).size()
-			_stat_shared += (fields as Array).size()
-		else:
-			changed[section_id] = true
-	_pending_sections.append(pending)
-	_changed_sections.append(changed)
-	if any_reused and _previous != null:
-		var record_id := int(record[R_ID])
-		var previous_reached = _previous._reached_by_record.get(record_id, [])
-		if not (previous_reached as Array).is_empty():
-			_reached_by_record[record_id] = previous_reached
-			for reached_id in previous_reached:
-				_reuse_record_ids[int(reached_id)] = true
+# ---------------------------------------------------------------------------------------
+# Chunks
+# ---------------------------------------------------------------------------------------
+
+## A container's chunk key: the field's key, then one mix per dictionary key or Array
+## index. It only has to stay stable between two captures of the same shape; a changed
+## shape simply writes a new chunk. Two live containers that would share a key are salted
+## apart, so one key always names one container.
+static func _mix_key(base: int, part: int) -> int:
+	var h := (base * 1000003 + part) & _RAW_MASK
+	h = h ^ (h >> 29)
+	return (h * 1000003 + 0x5bd1e995) & _RAW_MASK
 
 
-func _note_reached(value: Variant, reached: Array) -> void:
-	if value == null or not is_instance_valid(value):
-		return
-	if value is Node:
-		var node: Node = value
-		if node.is_inside_tree():
-			return
-	var id := (value as Object).get_instance_id()
-	if _seen_object_by_id.has(id) or _seen_node_by_id.has(id):
-		if not reached.has(id):
-			reached.append(id)
+func _field_key(record: Array, section_id: int, name: String) -> int:
+	var h := _mix_key(hash(String(record[R_PATH])), section_id)
+	return _mix_key(h, hash(name))
 
 
-func _append_reused_records() -> void:
-	if _previous == null:
-		return
-	for id_key in _reuse_record_ids:
-		var id := int(id_key)
-		if _seen_object_by_id.has(id) or _seen_node_by_id.has(id):
-			continue
-		var previous_index := int(_prev_index_by_id.get(id, -1))
-		if previous_index < 0:
-			continue
-		var previous_record: Array = _previous._records[previous_index]
-		var ref = previous_record[R_REF]
-		if not is_instance_valid(ref):
-			continue
-		if String(previous_record[R_KIND]) == "node":
-			var node: Node = ref
-			var skeleton: Array = previous_record
-			_records.append(skeleton)
-			_record_shared.append(true)
-			_seen_node_by_id[id] = skeleton
-			_stat_nodes += 1
-			_raw_sections.append(_capture_node_raw(node, String(skeleton[R_SCRIPT]), false))
-		else:
-			_capture_object(ref, String(previous_record[R_PATH]))
+func _child_key(parent_key: int, part: int) -> int:
+	return _mix_key(parent_key, _mix_key(part, 0x51ED270B))
 
 
-func _walk_fields(fields: Array, section_key: int, record_path: String, section_id: int, script_path: String, reached: Array) -> void:
-	for field in fields:
-		if bool(field[4]):
-			continue
-		var name := String(field[0])
-		var keep: Array = _keep_keys(script_path, name) if section_id == 1 else []
-		_walk_value(field[1], _field_path(record_path, section_id, name), _kept_set(keep), section_key, reached)
-
-
-func _walk_statics() -> void:
-	if _raw_statics.is_empty():
-		return
-	var section_key := 0x7FFF0000
-	for static_entry in _raw_statics:
-		if bool(static_entry[7]):
-			continue
-		_walk_value(static_entry[4], String(static_entry[3]), null, section_key, [])
-
-
-func _walk_value(value: Variant, path: String, kept: Variant, section_key: int, reached: Array) -> void:
-	var kind := typeof(value)
-	if kind == TYPE_OBJECT:
-		var before := _records.size()
-		_reach_object(value, path)
-		for k in range(before, _records.size()):
-			var new_id := int(_records[k][R_ID])
-			if not reached.has(new_id):
-				reached.append(new_id)
-		_note_reached(value, reached)
-		return
-	if kind == TYPE_ARRAY:
-		if not _walk_container(value, section_key):
-			return
-		for item in value:
-			_walk_value(item, path, kept, section_key, reached)
-		return
-	if kind == TYPE_DICTIONARY:
-		if not _walk_container(value, section_key):
-			return
-		for key in value:
-			if typeof(key) == TYPE_OBJECT:
-				_reach_object(key, path)
-				_note_reached(key, reached)
-			if typeof(key) == TYPE_ARRAY or typeof(key) == TYPE_DICTIONARY:
-				continue
-			if kept != null and (kept as Dictionary).has(key):
-				continue
-			_walk_value(value[key], path + "[" + str(key) + "]", kept, section_key, reached)
-		return
-	# Packed arrays, scalars, Callable/Signal/RID: nothing to reach.
-
-
-## Returns true the first time this container is seen; marks it shared when a later
-## section reaches the same instance.
-func _walk_container(value: Variant, section_key: int) -> bool:
+func _chunk_key_for(value: Variant) -> int:
 	var key := _hash_key(value)
-	var bucket: Array = _walk_buckets.get(key, [])
+	var bucket: Array = _chunk_buckets.get(key, [])
 	for entry in bucket:
 		if is_same(entry[0], value):
-			if int(entry[1]) != section_key:
-				entry[2] = true
-			return false
-	var entry := [value, section_key, false]
-	bucket.append(entry)
-	_walk_buckets[key] = bucket
-	_all_containers.append(entry)
-	return true
+			return int(entry[1])
+	return -1
 
 
-func _assign_pools() -> void:
-	_pool_buckets = {}
-	if _previous != null:
-		for k in _previous._shared_refs.size():
-			_add_pool_bucket(_previous._shared_refs[k], k)
-	_new_shared_refs = []
-	_active_pools = {}
-	for entry in _all_containers:
-		if not bool(entry[2]):
-			continue
-		var existing := _pool_index(entry[0])
-		if existing >= 0:
-			_active_pools[existing] = true
-			continue
-		var index := _shared_base + _new_shared_refs.size()
-		_new_shared_refs.append(entry[0])
-		_active_pools[index] = true
-		_add_pool_bucket(entry[0], index)
-	if _previous == null or not _new_shared_refs.is_empty():
-		_shared_refs = (_previous._shared_refs if _previous != null else []) + _new_shared_refs
-
-
-func _add_pool_bucket(container: Variant, index: int) -> void:
-	var key := _hash_key(container)
-	var bucket: Array = _pool_buckets.get(key, [])
-	bucket.append([container, index])
-	_pool_buckets[key] = bucket
+func _use_chunk_key(value: Variant, wanted: int) -> int:
+	var raw := wanted & _RAW_BIT
+	var key := wanted & _RAW_MASK
+	while _chunk_used.has(key | raw):
+		key = _mix_key(key, 0x9E3779B1)
+	key |= raw
+	_chunk_used[key] = true
+	var bucket_key := _hash_key(value)
+	var bucket: Array = _chunk_buckets.get(bucket_key, [])
+	bucket.append([value, key])
+	_chunk_buckets[bucket_key] = bucket
+	return key
 
 
 func _reach_object(object: Object, path: String) -> void:
@@ -994,136 +858,225 @@ func _reach_object(object: Object, path: String) -> void:
 # Encoding
 # ---------------------------------------------------------------------------------------
 
-func _new_encode_ctx() -> Dictionary:
-	return {"aliases": [], "seen": {}, "stack": [], "stack_entries": [],
-		"field_cycle": false, "refs_used": {}, "pools_used": {}}
+func _encode_container(value: Variant, kept: Variant, path: String, wanted: int) -> Variant:
+	_container_count += 1
+	var existing := _chunk_key_for(value)
+	if existing >= 0:
+		return {_MARK_CHUNK: existing}
+	var leaf := _leaf_kind(value, kept)
+	var key := _use_chunk_key(value, (wanted | _RAW_BIT) if leaf == _LEAF_PLAIN else wanted)
+	if leaf == _LEAF_PLAIN:
+		# No refs and no nested containers: the body is the live value's own bytes, and an
+		# unchanged one is one C++ serialise-and-compare.
+		_store_blob(key, var_to_bytes(value))
+		return {_MARK_CHUNK: key}
+	# A leaf that holds refs caches a small change signature (kept entries reduced), bounded
+	# per image, so an unchanged record costs one signature compare, not a field re-encode.
+	var previous_raw = _chunk_step.fetch_raw(key)
+	var live_raw = null
+	if previous_raw is PackedByteArray and leaf == _LEAF_REFS:
+		live_raw = _leaf_signature(value, kept)
+		if live_raw == previous_raw:
+			return {_MARK_CHUNK: key}
+	var before := _container_count
+	var body
+	if typeof(value) == TYPE_ARRAY:
+		body = _encode_array_container(value, kept, path, key)
+	else:
+		body = _encode_dict_container(value, kept, path, key)
+	var new_body := _store_chunk(key, body, path)
+	var is_leaf := _container_count == before
+	if is_leaf and leaf == _LEAF_REFS and new_body:
+		if live_raw == null:
+			live_raw = _leaf_signature(value, kept)
+		if (live_raw as PackedByteArray).size() <= _RAW_MAX \
+				and _raw_used + (live_raw as PackedByteArray).size() <= _RAW_BUDGET:
+			(_chunk_step.raws as Dictionary)[key] = live_raw
+			_raw_used += (live_raw as PackedByteArray).size()
+	elif previous_raw is PackedByteArray:
+		(_chunk_step.raws as Dictionary)[key] = false
+	return {_MARK_CHUNK: key}
 
 
-func _local_entry(value: Variant, ctx: Dictionary) -> Variant:
-	var key := _hash_key(value)
-	var bucket: Array = ctx.seen.get(key, [])
-	for entry in bucket:
-		if is_same(entry[0], value):
-			return entry
-	return null
+## A leaf's cheap change signature: its values with kept entries reduced to a sentinel, so
+## a kept timeline (opaque, never walked) does not make the signature big.
+func _leaf_signature(value: Variant, kept: Variant) -> PackedByteArray:
+	if not value is Dictionary or kept == null:
+		return var_to_bytes(value)
+	var copy: Dictionary = value.duplicate()
+	for key in kept:
+		if copy.has(key):
+			copy[key] = 0
+	return var_to_bytes(copy)
 
 
-func _register_local(value: Variant, ctx: Dictionary) -> Array:
-	var entry := [value, (ctx.aliases as Array).size(), false]
-	(ctx.aliases as Array).append(value)
-	var key := _hash_key(value)
-	var bucket: Array = ctx.seen.get(key, [])
-	bucket.append(entry)
-	ctx.seen[key] = bucket
-	return entry
+## A container with no nested containers is a leaf. A leaf with no Object/Callable values
+## can be stored as its own bytes; a leaf with refs can only be compared as raw bytes.
+func _leaf_kind(value: Variant, kept: Variant) -> int:
+	if value is Array:
+		var source: Array = value
+		if source.is_typed():
+			var builtin := source.get_typed_builtin()
+			if builtin != TYPE_ARRAY and builtin != TYPE_DICTIONARY and builtin != TYPE_OBJECT \
+					and builtin != TYPE_CALLABLE and builtin != TYPE_SIGNAL and builtin != TYPE_RID:
+				return _LEAF_PLAIN
+		var refs := false
+		for item in source:
+			var kind := typeof(item)
+			if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+				return _LEAF_NONE
+			if kind == TYPE_OBJECT:
+				refs = true
+			elif kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+				return _LEAF_NONE
+		return _LEAF_REFS if refs else _LEAF_PLAIN
+	var source: Dictionary = value
+	var refs := false
+	for item in source:
+		if kept != null and (kept as Dictionary).has(item):
+			continue
+		var kind := typeof(source[item])
+		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+			return _LEAF_NONE
+		if kind == TYPE_OBJECT:
+			refs = true
+		elif kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+			return _LEAF_NONE
+	return _LEAF_REFS if refs else _LEAF_PLAIN
 
 
-func _pool_index(value: Variant) -> int:
-	var key := _hash_key(value)
-	var bucket: Array = _pool_buckets.get(key, [])
-	for entry in bucket:
-		if is_same(entry[0], value):
-			return int(entry[1])
-	return -1
+## Store `blob` under `key` unless the previous image already holds the same bytes.
+## Returns true when the blob was new.
+func _store_blob(key: int, blob: PackedByteArray) -> bool:
+	var previous = _chunk_step.fetch(key)
+	if previous is PackedByteArray and previous == blob:
+		return false
+	(_chunk_step.blobs as Dictionary)[key] = blob
+	_added_bytes += blob.size() + 64
+	return true
 
 
-func _encode_value(value: Variant, ctx: Dictionary, kept: Variant, path: String = "") -> Variant:
+func _store_chunk(key: int, body: Variant, path: String = "") -> bool:
+	return _store_blob(key, var_to_bytes(body))
+
+
+func _slice_key(parent_key: int, index: int) -> int:
+	return _mix_key(parent_key, 0x51CE0000 + index)
+
+
+func _encode_value(value: Variant, kept: Variant, path: String, wanted: int) -> Variant:
 	var kind := typeof(value)
 	if kind == TYPE_OBJECT:
 		if value == null:
 			return null
-		return _encode_ref(value, ctx)
+		_reach_object(value, path)
+		return _encode_ref(value, wanted)
 	if kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
-		return _encode_ref(value, ctx)
+		return _encode_ref(value, wanted)
 	if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
-		var entry = _local_entry(value, ctx)
-		if entry != null:
-			if _entry_in_stack(entry, ctx):
-				_mark_cycle(ctx)
-			elif bool(entry[2]):
-				ctx.field_cycle = true
-			return {_MARK_ALIAS: int(entry[1])}
-		var pool := _pool_index(value)
-		if pool >= 0:
-			ctx.pools_used[pool] = true
-			return {_MARK_SHARED: pool}
-		entry = _register_local(value, ctx)
-		(ctx.stack as Array).append(value)
-		(ctx.stack_entries as Array).append(entry)
-		var encoded
-		if kind == TYPE_ARRAY:
-			encoded = _encode_array_body(value, ctx, kept)
-		else:
-			encoded = _encode_dict_body(value, ctx, kept)
-		(ctx.stack as Array).pop_back()
-		(ctx.stack_entries as Array).pop_back()
-		return encoded
-	if kind in _PACKED_TYPES:
-		return value
+		return _encode_container(value, kept, path, wanted)
 	return value
 
 
-func _entry_in_stack(entry: Array, ctx: Dictionary) -> bool:
-	for stacked in ctx.stack_entries:
-		if is_same(stacked, entry):
-			return true
-	return false
+func _encode_array_container(source: Array, kept: Variant, path: String, parent_key: int) -> Variant:
+	if source.size() <= _SLICE:
+		return _encode_array_body(source, kept, path, parent_key)
+	var meta = null
+	if source.is_typed():
+		meta = [source.get_typed_builtin(), String(source.get_typed_class_name())]
+		var script = source.get_typed_script()
+		meta.append(_encode_ref(script, _child_key(parent_key, 0x5C71)) if script != null else null)
+	var slice_keys := PackedInt64Array()
+	var slice_index := 0
+	var start := 0
+	while start < source.size():
+		var end := mini(start + _SLICE, source.size())
+		var items: Array = []
+		for i in range(start, end):
+			items.append(_encode_value(source[i], kept, path,
+				_child_key(parent_key, _mix_key(i, 0x51ED270B))))
+		_store_chunk(_slice_key(parent_key, slice_index), items)
+		slice_keys.append(_slice_key(parent_key, slice_index))
+		slice_index += 1
+		start = end
+	var body := {_MARK_SLICES: slice_keys, _MARK_SLICE_KIND: "array", _MARK_SIZE: source.size()}
+	if meta != null:
+		body[_MARK_TYPED] = meta
+	return body
 
 
-func _mark_cycle(ctx: Dictionary) -> void:
-	ctx.field_cycle = true
-	for entry in ctx.stack_entries:
-		entry[2] = true
+func _encode_dict_container(source: Dictionary, kept: Variant, path: String, parent_key: int) -> Variant:
+	if source.size() <= _SLICE:
+		return _encode_dict_body(source, kept, path, parent_key)
+	var slice_keys := PackedInt64Array()
+	var slice: Dictionary = {}
+	var slice_index := 0
+	for key in source:
+		var pair := _encode_dict_entry(key, source[key], kept, path, parent_key)
+		slice[pair[0]] = pair[1]
+		if slice.size() >= _SLICE:
+			_store_chunk(_slice_key(parent_key, slice_index), slice)
+			slice_keys.append(_slice_key(parent_key, slice_index))
+			slice_index += 1
+			slice = {}
+	if not slice.is_empty():
+		_store_chunk(_slice_key(parent_key, slice_index), slice)
+		slice_keys.append(_slice_key(parent_key, slice_index))
+	return {_MARK_SLICES: slice_keys, _MARK_SLICE_KIND: "dict", _MARK_SIZE: source.size()}
 
 
-func _encode_array_body(source: Array, ctx: Dictionary, kept: Variant) -> Variant:
+func _encode_array_body(source: Array, kept: Variant, path: String, parent_key: int) -> Variant:
 	if source.is_typed():
 		var meta: Array = [source.get_typed_builtin(), String(source.get_typed_class_name())]
 		var script = source.get_typed_script()
-		meta.append(_encode_ref(script, ctx) if script != null else null)
+		meta.append(_encode_ref(script, _child_key(parent_key, 0x5C71)) if script != null else null)
 		var items: Array = []
-		for item in source:
-			items.append(_encode_value(item, ctx, kept))
+		for i in source.size():
+			items.append(_encode_value(source[i], kept, path,
+				_child_key(parent_key, _mix_key(i, 0x51ED270B))))
 		return {_MARK_TYPED: meta, _MARK_ITEMS: items}
 	var out: Array = []
-	for item in source:
-		out.append(_encode_value(item, ctx, kept))
+	for i in source.size():
+		out.append(_encode_value(source[i], kept, path,
+			_child_key(parent_key, _mix_key(i, 0x51ED270B))))
 	return out
 
 
-func _encode_dict_body(source: Dictionary, ctx: Dictionary, kept: Variant) -> Dictionary:
+func _encode_dict_body(source: Dictionary, kept: Variant, path: String, parent_key: int) -> Dictionary:
 	var out: Dictionary = {}
 	for key in source:
-		var key_kind := typeof(key)
-		var encoded_key
-		if key_kind == TYPE_OBJECT and key == null:
-			encoded_key = null
-		elif key_kind == TYPE_OBJECT or key_kind == TYPE_CALLABLE or key_kind == TYPE_SIGNAL \
-				or key_kind == TYPE_RID:
-			encoded_key = _encode_ref(key, ctx)
-		elif key_kind == TYPE_ARRAY or key_kind == TYPE_DICTIONARY:
-			# The old store kept container keys live and never walked them; keep that.
-			encoded_key = _encode_ref(key, ctx)
-		else:
-			encoded_key = key
-		if kept != null and (kept as Dictionary).has(key):
-			out[encoded_key] = _encode_ref(source[key], ctx)
-		else:
-			out[encoded_key] = _encode_value(source[key], ctx, kept)
+		var pair := _encode_dict_entry(key, source[key], kept, path, parent_key)
+		out[pair[0]] = pair[1]
 	return out
 
 
-func _encode_ref(value: Variant, ctx: Dictionary) -> Variant:
+## One dictionary entry as [encoded key, encoded value]. A container key stays a live
+## reference and is never walked; a kept value is a live reference too.
+func _encode_dict_entry(key: Variant, value: Variant, kept: Variant, path: String, parent_key: int) -> Array:
+	var wanted := _child_key(parent_key, _mix_key(hash(key), 0x2545F491))
+	var key_kind := typeof(key)
+	var encoded_key
+	if key_kind == TYPE_OBJECT and key == null:
+		encoded_key = null
+	elif key_kind == TYPE_OBJECT or key_kind == TYPE_CALLABLE or key_kind == TYPE_SIGNAL \
+			or key_kind == TYPE_RID:
+		encoded_key = _encode_ref(key, wanted)
+	elif key_kind == TYPE_ARRAY or key_kind == TYPE_DICTIONARY:
+		encoded_key = _encode_ref(key, wanted)
+	else:
+		encoded_key = key
+	if kept != null and (kept as Dictionary).has(key):
+		return [encoded_key, _encode_ref(value, wanted)]
+	return [encoded_key, _encode_value(value, kept, path + "[" + str(key) + "]", wanted)]
+
+
+func _encode_ref(value: Variant, hint: int) -> Variant:
 	if value == null:
 		return null
-	var index := _ref_index(value)
-	ctx.refs_used[index] = true
-	return {_MARK_REF: index}
+	return {_MARK_REF: _ref_index(value, hint)}
 
 
-func _ref_index(value: Variant) -> int:
-	if value == null:
-		return -1
+func _ref_index(value: Variant, hint: int) -> int:
 	if typeof(value) == TYPE_OBJECT and is_instance_valid(value):
 		var id: int = (value as Object).get_instance_id()
 		if _ref_id_index.has(id):
@@ -1132,85 +1085,45 @@ func _ref_index(value: Variant) -> int:
 		_new_refs.append(value)
 		_ref_id_index[id] = index
 		return index
-	# A kept value already in the previous image keeps its ref slot, so unchanged
-	# stanzas keep byte-identical markers.
-	_ensure_prev_ref_buckets()
-	var key := _hash_key(value)
-	var bucket: Array = _prev_ref_buckets.get(key, [])
-	for pair in bucket:
-		if _same_ref(pair[0], value):
-			return int(pair[1])
+	# A kept value's slot is its structural place, not its content: an unchanged value keeps
+	# the same marker and a changed one takes a new slot, so a section blob is only rewritten
+	# when its own stored bytes change.
+	var found = _ref_step.fetch(hint)
+	if found != null and _same_ref(_ref_value_at(int(found)), value):
+		return int(found)
 	var index := _ref_base + _new_refs.size()
 	_new_refs.append(value)
+	(_ref_step.blobs as Dictionary)[hint] = index
 	return index
 
 
-func _ensure_prev_ref_buckets() -> void:
-	if _prev_ref_buckets_ready:
-		return
-	_prev_ref_buckets_ready = true
-	if _previous == null:
-		return
-	for i in _previous._refs.size():
-		var previous_ref = _previous._refs[i]
-		var ref_key := _hash_key(previous_ref)
-		var ref_bucket: Array = _prev_ref_buckets.get(ref_key, [])
-		ref_bucket.append([previous_ref, i])
-		_prev_ref_buckets[ref_key] = ref_bucket
-
-
-func _ref_at(index: int) -> Variant:
+func _ref_value_at(index: int) -> Variant:
 	if index < _ref_base:
 		return _previous._refs[index]
 	return _new_refs[index - _ref_base]
 
 
-
-func _encode_pool(k: int) -> PackedByteArray:
-	var container = _shared_refs[k]
-	var ctx := _new_encode_ctx()
-	var encoded
-	var entry := _register_local(container, ctx)
-	(ctx.stack as Array).append(container)
-	(ctx.stack_entries as Array).append(entry)
-	if typeof(container) == TYPE_ARRAY:
-		encoded = _encode_array_body(container, ctx, null)
-	else:
-		encoded = _encode_dict_body(container, ctx, null)
-	(ctx.stack as Array).pop_back()
-	(ctx.stack_entries as Array).pop_back()
-	var blob: PackedByteArray = var_to_bytes(encoded)
-	if _previous != null and k < _previous._shared_blobs.size() \
-			and k < _previous._shared_refs.size():
-		var previous_blob = _previous._shared_blobs[k]
-		# A previous pool entry no longer reached by the live graph is a stale snapshot:
-		# sections reused from the previous image still point at it, so keep its bytes.
-		if not _active_pools.has(k):
-			return previous_blob
-		if is_same(_previous._shared_refs[k], container) and previous_blob != null \
-				and previous_blob == blob and _ctx_reusable(ctx, _previous):
-			return previous_blob
-	_added_bytes += blob.size()
-	return blob
-
-
 func _encode_record_sections(index: int) -> Array:
 	var record: Array = _records[index]
 	var raw: Array = _raw_sections[index]
-	var sections: Array = _pending_sections[index]
-	var changed: Array = _changed_sections[index]
-	for section_id in 4:
-		if not bool(changed[section_id]):
-			continue
-		var fields = raw[section_id]
-		var part := _encode_section(fields, section_id, record, null)
-		var slot := section_id * 2
-		sections[slot] = part[0]
-		sections[slot + 1] = part[1]
 	var prev_index := int(_prev_index_by_id.get(int(record[R_ID]), -1))
-	if prev_index >= 0 and _previous != null and prev_index < _previous._sections.size() \
-			and _section_entry_equal(sections, _previous._sections[prev_index]):
-		return _previous._sections[prev_index]
+	var previous_entry = null
+	if prev_index >= 0 and _previous != null and prev_index < _previous._sections.size():
+		previous_entry = _previous._sections[prev_index]
+	var sections: Array = [-1, null, -1, null, -1, null, -1, null]
+	for section_id in 4:
+		var fields = raw[section_id]
+		if fields == null or (fields as Array).is_empty():
+			continue
+		var part: Array
+		if section_id == 3:
+			part = _encode_signals(fields, previous_entry)
+		else:
+			part = _encode_section(fields, section_id, record, previous_entry)
+		sections[section_id * 2] = part[0]
+		sections[section_id * 2 + 1] = part[1]
+	if previous_entry != null and _section_entry_equal(sections, previous_entry):
+		return previous_entry
 	return sections
 
 
@@ -1226,156 +1139,68 @@ func _section_entry_equal(a: Array, b: Array) -> bool:
 	return true
 
 
-## True when every live field still equals what the previous image stored, so the
-## previous section blob can be reused without encoding this section at all.
-func _section_matches_previous(fields: Array, section_id: int, record: Array, previous_entry: Array) -> bool:
+## A section of plain scalars can be stored as the live values themselves, so an
+## unchanged one is one var_to_bytes compare instead of a decoded field-by-field check.
+func _raw_section_values(fields: Array) -> Variant:
+	var values: Array = []
+	for field in fields:
+		if bool(field[4]):
+			return null
+		var kind := typeof(field[1])
+		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY or kind == TYPE_OBJECT \
+				or kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
+			return null
+		values.append(field[1])
+	return values
+
+
+## True when every field of a section holding no containers still equals the previous
+## image, compared straight against the decoded bytes, so the section is not encoded again.
+func _section_scalar_equal(fields: Array, section_id: int, record: Array, previous_entry: Array) -> bool:
 	var slot := section_id * 2
 	var schema_index := int(previous_entry[slot])
 	if schema_index < 0 or previous_entry[slot + 1] == null:
 		return false
-	if previous_entry[slot + 1] is PackedByteArray and (previous_entry[slot + 1] as PackedByteArray).is_empty():
-		return fields.is_empty()
 	var previous_schema: Array = _previous._schema_table[schema_index]
 	if previous_schema.size() != fields.size():
 		return false
 	for j in fields.size():
 		var field: Array = fields[j]
 		var desc: Array = previous_schema[j]
-		if bool(desc[5]):
-			return false
 		if String(field[0]) != String(desc[0]) or int(field[2]) != int(desc[1]) \
 				or String(field[3]) != String(desc[2]) or bool(field[4]) != bool(desc[3]) \
 				or bool(field[5]) != bool(desc[4]):
 			return false
-	# Fast path: a section of scalars and references can be compared straight against
-	# the decoded bytes, without materialising any container.
-	var encoded = bytes_to_var(previous_entry[slot + 1])
-	if (encoded as Array).size() != fields.size():
-		return false
-	var complex := false
-	for j in fields.size():
-		var field: Array = fields[j]
-		var live = field[1]
-		if bool(field[4]):
-			if not _encoded_ref_same(live, encoded[j]):
-				return false
+		var kind := typeof(field[1])
+		if not bool(field[4]) and kind != TYPE_OBJECT and kind != TYPE_CALLABLE \
+				and kind != TYPE_SIGNAL and kind != TYPE_RID \
+				and kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
 			continue
-		var kind := typeof(live)
 		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
-			complex = true
-			break
-		if kind == TYPE_OBJECT or kind == TYPE_CALLABLE or kind == TYPE_SIGNAL or kind == TYPE_RID:
-			if not _encoded_ref_same(live, encoded[j]):
-				return false
-		elif not _encoded_scalar_same(live, encoded[j]):
 			return false
-	if not complex:
-		return true
-	var ctx := {"aliases": [], "shared": {}}
-	var script_path := String(record[R_SCRIPT])
+	var decoded = bytes_to_var(previous_entry[slot + 1])
+	if not decoded is Array or (decoded as Array).size() != fields.size():
+		return false
 	for j in fields.size():
 		var field: Array = fields[j]
-		if bool(field[4]):
-			if not _encoded_ref_same(field[1], encoded[j]):
+		var kind := typeof(field[1])
+		if kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+			return false
+		if bool(field[4]) or kind == TYPE_OBJECT or kind == TYPE_CALLABLE \
+				or kind == TYPE_SIGNAL or kind == TYPE_RID:
+			if not _encoded_ref_same(field[1], (decoded as Array)[j]):
 				return false
+		elif typeof((decoded as Array)[j]) != kind or field[1] != (decoded as Array)[j]:
+			return false
+	# The section is unchanged, but a value it holds can still be an object the new image
+	# must capture (a dropped RefCounted or a detached node): reach it as encoding would.
+	var record_path := String(record[R_PATH])
+	var script_path := String(record[R_SCRIPT])
+	for field in fields:
+		if bool(field[4]) or typeof(field[1]) != TYPE_OBJECT:
 			continue
-		var keep: Array = _keep_keys(script_path, String(field[0])) if section_id == 1 else []
-		if not _encoded_deep_equal(field[1], encoded[j], _kept_set(keep), ctx):
-			return false
+		_reach_object(field[1], _field_path(record_path, section_id, String(field[0])))
 	return true
-
-
-## Compare a live value with a previous section's encoded value without materialising
-## containers. Containers register in pre-order in `ctx.aliases`, exactly as the encoder
-## numbered them, so alias/shared markers compare the right live instances.
-func _encoded_deep_equal(live: Variant, encoded: Variant, kept: Variant, ctx: Dictionary) -> bool:
-	if encoded is Dictionary:
-		var marker: Dictionary = encoded
-		if marker.size() == 1:
-			if marker.has(_MARK_REF):
-				return _encoded_ref_same(live, marker)
-			if marker.has(_MARK_ALIAS):
-				var alias := int(marker[_MARK_ALIAS])
-				if alias < 0 or alias >= (ctx.aliases as Array).size():
-					return false
-				return _container_same(live, ctx.aliases[alias])
-			if marker.has(_MARK_SHARED):
-				return _encoded_pool_equal(live, int(marker[_MARK_SHARED]), ctx.shared)
-		if marker.has(_MARK_TYPED):
-			if typeof(live) != TYPE_ARRAY or not (live as Array).is_typed():
-				return false
-			var meta: Array = marker[_MARK_TYPED]
-			var live_typed: Array = live
-			if live_typed.get_typed_builtin() != int(meta[0]) \
-					or String(live_typed.get_typed_class_name()) != String(meta[1]):
-				return false
-			(ctx.aliases as Array).append(live_typed)
-			var items: Array = marker[_MARK_ITEMS]
-			if live_typed.size() != items.size():
-				return false
-			for i in items.size():
-				if not _encoded_deep_equal(live_typed[i], items[i], kept, ctx):
-					return false
-			return true
-		if typeof(live) != TYPE_DICTIONARY:
-			return false
-		var live_dict: Dictionary = live
-		if live_dict.size() != (encoded as Dictionary).size():
-			return false
-		(ctx.aliases as Array).append(live_dict)
-		for encoded_key in encoded:
-			var live_key = _encoded_key_value(encoded_key)
-			if not live_dict.has(live_key):
-				return false
-			if kept != null and (kept as Dictionary).has(live_key):
-				if not _encoded_ref_same(live_dict[live_key], (encoded as Dictionary)[encoded_key]):
-					return false
-			elif not _encoded_deep_equal(live_dict[live_key], (encoded as Dictionary)[encoded_key], kept, ctx):
-				return false
-		return true
-	if encoded is Array:
-		if typeof(live) != TYPE_ARRAY:
-			return false
-		var live_array: Array = live
-		var encoded_array: Array = encoded
-		if live_array.is_typed() or live_array.size() != encoded_array.size():
-			return false
-		(ctx.aliases as Array).append(live_array)
-		for i in encoded_array.size():
-			if not _encoded_deep_equal(live_array[i], encoded_array[i], kept, ctx):
-				return false
-		return true
-	if typeof(live) == TYPE_OBJECT or typeof(live) == TYPE_CALLABLE \
-			or typeof(live) == TYPE_SIGNAL or typeof(live) == TYPE_RID:
-		return _encoded_ref_same(live, encoded)
-	return _encoded_scalar_same(live, encoded)
-
-
-func _encoded_key_value(encoded_key: Variant) -> Variant:
-	if encoded_key is Dictionary:
-		var marker: Dictionary = encoded_key
-		if marker.size() == 1 and marker.has(_MARK_REF):
-			var index := int(marker[_MARK_REF])
-			if index >= 0 and index < _previous._refs.size():
-				return _previous._refs[index]
-	return encoded_key
-
-
-func _container_same(live: Variant, previous_live: Variant) -> bool:
-	if live is Array or live is Dictionary:
-		return is_same(live, previous_live)
-	return live == previous_live
-
-
-func _encoded_pool_equal(live: Variant, k: int, shared: Dictionary) -> bool:
-	if shared.has(k):
-		return _container_same(live, shared[k])
-	if k < 0 or k >= _previous._shared_blobs.size():
-		return false
-	shared[k] = live
-	var decoded = bytes_to_var(_previous._shared_blobs[k])
-	var local := {"aliases": [], "shared": shared}
-	return _encoded_deep_equal(live, decoded, null, local)
 
 
 func _encoded_ref_same(live: Variant, encoded: Variant) -> bool:
@@ -1392,82 +1217,47 @@ func _encoded_ref_same(live: Variant, encoded: Variant) -> bool:
 	return _same_ref(_previous._refs[index], live)
 
 
-func _encoded_scalar_same(live: Variant, encoded: Variant) -> bool:
-	if live == null:
-		return encoded == null
-	if typeof(live) != typeof(encoded):
-		return false
-	# A packed array is a value, not a reference.
-	return live == encoded
-
-
-func _signals_match_previous(fields: Array, previous_entry: Array) -> bool:
-	var schema_index := int(previous_entry[S_SIGNALS])
-	if schema_index < 0 or previous_entry[S_SIGNALS + 1] == null:
-		return fields.is_empty()
-	var previous_schema: Array = _previous._schema_table[schema_index]
-	if previous_schema.size() != fields.size():
-		return false
-	for j in fields.size():
-		var desc: Array = previous_schema[j]
-		if String(fields[j][0]) != String(desc[0]) or int(fields[j][2]) != int(desc[1]):
-			return false
-	var decoded := _decode_previous_section(previous_entry, S_SIGNALS)
-	for j in fields.size():
-		if not (fields[j][1] == decoded.values[j]):
-			return false
-	return true
-
-
-func _decode_previous_section(previous_entry: Array, section_id: int) -> Dictionary:
-	var saved_schema := _schema_table
-	var saved_refs := _refs
-	var saved_blobs := _shared_blobs
-	_schema_table = _previous._schema_table
-	_refs = _previous._refs
-	_shared_blobs = _previous._shared_blobs
-	var decoded := _decode_section(previous_entry, section_id, {"shared": {}})
-	_schema_table = saved_schema
-	_refs = saved_refs
-	_shared_blobs = saved_blobs
-	return decoded
-
-
 func _encode_section(fields: Array, section_id: int, record: Array, previous_entry) -> Array:
-	if section_id == 3:
-		return _encode_signals(fields, previous_entry)
 	var slot := section_id * 2
-	if previous_entry != null and _section_matches_previous(fields, section_id, record, previous_entry):
-		var previous_schema := int(previous_entry[slot])
-		if previous_schema >= 0 and previous_entry[slot + 1] != null:
+	var previous_blob = previous_entry[slot + 1] if previous_entry != null else null
+	var raw_values = _raw_section_values(fields)
+	var raw_blob = var_to_bytes(raw_values) if raw_values != null else null
+	if previous_entry != null and previous_blob is PackedByteArray:
+		if raw_blob != null:
+			if raw_blob == previous_blob:
+				_stat_values += fields.size()
+				_stat_shared += fields.size()
+				return [int(previous_entry[slot]), previous_blob]
+		elif _section_scalar_equal(fields, section_id, record, previous_entry):
 			_stat_values += fields.size()
 			_stat_shared += fields.size()
-			return [previous_schema, previous_entry[slot + 1]]
-	var previous_blob = previous_entry[slot + 1] if previous_entry != null else null
+			return [int(previous_entry[slot]), previous_blob]
 	var schema: Array = []
 	var encoded: Array = []
-	var ctx := _new_encode_ctx()
 	var script_path := String(record[R_SCRIPT])
+	var record_path := String(record[R_PATH])
 	for field in fields:
 		var name := String(field[0])
 		var stamp := String(field[3])
 		var by_ref := bool(field[4])
 		var read_only := bool(field[5])
-		var cycle := false
 		var value_encoded
-		if by_ref:
-			value_encoded = _encode_ref(field[1], ctx)
+		if raw_values != null:
+			value_encoded = field[1]
+		elif by_ref:
+			value_encoded = _encode_ref(field[1], _field_key(record, section_id, name))
 		else:
-			ctx.field_cycle = false
 			var keep: Array = _keep_keys(script_path, name) if section_id == 1 else []
-			value_encoded = _encode_value(field[1], ctx, _kept_set(keep))
-			cycle = bool(ctx.field_cycle)
-		schema.append([name, int(field[2]), stamp, by_ref, read_only, cycle])
+			value_encoded = _encode_value(field[1], _kept_set(keep),
+				_field_path(record_path, section_id, name), _field_key(record, section_id, name))
+		schema.append([name, int(field[2]), stamp, by_ref, read_only, false])
 		encoded.append(value_encoded)
+	if raw_values != null:
+		encoded = raw_values
 	var schema_index := _intern_schema(schema)
-	var blob: PackedByteArray = var_to_bytes(encoded)
+	var blob: PackedByteArray = raw_blob if raw_blob != null else var_to_bytes(encoded)
 	var reused := false
-	if previous_blob != null and previous_blob == blob and _ctx_reusable(ctx, _previous):
+	if previous_blob is PackedByteArray and previous_blob == blob:
 		blob = previous_blob
 		reused = true
 	else:
@@ -1481,21 +1271,17 @@ func _encode_section(fields: Array, section_id: int, record: Array, previous_ent
 
 
 func _encode_signals(fields: Array, previous_entry) -> Array:
-	if previous_entry != null and _signals_match_previous(fields, previous_entry):
-		_stat_values += fields.size()
-		_stat_shared += fields.size()
-		return [int(previous_entry[S_SIGNALS]), previous_entry[S_SIGNALS + 1]]
 	var previous_blob = previous_entry[S_SIGNALS + 1] if previous_entry != null else null
 	var schema: Array = []
 	var encoded: Array = []
-	var ctx := _new_encode_ctx()
-	for connection in fields:
+	for i in fields.size():
+		var connection = fields[i]
 		schema.append([String(connection[0]), int(connection[2])])
-		encoded.append(_encode_ref(connection[1], ctx))
+		encoded.append(_encode_ref(connection[1], _mix_key(hash(String(connection[0])), i)))
 	var schema_index := _intern_schema(schema)
 	var blob: PackedByteArray = var_to_bytes(encoded)
 	var reused := false
-	if previous_blob != null and previous_blob == blob and _ctx_reusable(ctx, _previous):
+	if previous_blob is PackedByteArray and previous_blob == blob:
 		blob = previous_blob
 		reused = true
 	else:
@@ -1517,26 +1303,24 @@ func _encode_statics() -> void:
 	var schema: Array = []
 	var encoded: Array = []
 	var scripts: Array = []
-	var ctx := _new_encode_ctx()
 	for static_entry in _raw_statics:
 		var name := String(static_entry[2])
 		var stamp := String(static_entry[6])
 		var by_ref := bool(static_entry[7])
-		var cycle := false
 		var value_encoded
 		if by_ref:
-			value_encoded = _encode_ref(static_entry[4], ctx)
+			value_encoded = _encode_ref(static_entry[4], _mix_key(hash(String(static_entry[3])), 0x1234567))
 		else:
-			ctx.field_cycle = false
-			value_encoded = _encode_value(static_entry[4], ctx, null)
-			cycle = bool(ctx.field_cycle)
-		schema.append([String(static_entry[1]), name, int(static_entry[5]), stamp, by_ref, false, cycle])
+			value_encoded = _encode_value(static_entry[4], null, String(static_entry[3]),
+				_mix_key(hash(String(static_entry[3])), 0x1234567))
+		schema.append([String(static_entry[1]), name, int(static_entry[5]), stamp, by_ref,
+			false, false])
 		encoded.append(value_encoded)
 		scripts.append(static_entry[0])
 	var schema_index := _intern_schema(schema)
 	var blob: PackedByteArray = var_to_bytes(encoded)
-	if _previous != null and _previous._static_blob != null \
-			and _previous._static_blob == blob and _ctx_reusable(ctx, _previous):
+	if _previous != null and _previous._static_blob is PackedByteArray \
+			and _previous._static_blob == blob:
 		blob = _previous._static_blob
 	else:
 		_added_bytes += blob.size()
@@ -1544,7 +1328,7 @@ func _encode_statics() -> void:
 	_static_blob = blob
 	_static_scripts = scripts
 	_stat_values += _raw_statics.size()
-	if _previous != null and _previous._static_blob != null and blob == _previous._static_blob:
+	if _previous != null and _previous._static_blob is PackedByteArray and blob == _previous._static_blob:
 		_stat_shared += _raw_statics.size()
 	else:
 		_stat_copied += _raw_statics.size()
@@ -1561,24 +1345,6 @@ func _intern_schema(schema: Array) -> int:
 	# larger than one slot); this keeps added_bytes honest against the benchmark.
 	_added_bytes += 64 + schema.size() * 64
 	return index
-
-
-func _ctx_reusable(ctx: Dictionary, previous: StateImage) -> bool:
-	if previous == null:
-		return false
-	for index in ctx.refs_used:
-		var i := int(index)
-		if i >= previous._refs.size():
-			return false
-		if not _same_ref(previous._refs[i], _ref_at(i)):
-			return false
-	for index in ctx.pools_used:
-		var k := int(index)
-		if k >= _shared_refs.size() or k >= previous._shared_refs.size():
-			return false
-		if not is_same(previous._shared_refs[k], _shared_refs[k]):
-			return false
-	return true
 
 
 func _same_ref(a: Variant, b: Variant) -> bool:
@@ -1634,25 +1400,22 @@ func _share_with_previous() -> void:
 
 
 func _finish_capture() -> void:
+	_chunks = _chunk_step
+	_chunk_step = null
+	_ref_slots = _ref_step
+	_ref_step = null
+	_chunk_buckets = {}
+	_chunk_used = {}
 	_previous = null
 	_prev_index_by_id = {}
 	_raw_sections = []
 	_raw_statics = []
-	_pending_sections = []
-	_changed_sections = []
-	_reuse_record_ids = {}
 	_seen_node_by_id = {}
 	_seen_object_by_id = {}
 	_static_seen = {}
 	_static_paths = {}
 	_record_shared = []
 	_ref_id_index = {}
-	_prev_ref_buckets = {}
-	_prev_ref_buckets_ready = false
-	_walk_buckets = {}
-	_all_containers = []
-	_pool_buckets = {}
-	_active_pools = {}
 
 
 # ---------------------------------------------------------------------------------------
@@ -1666,7 +1429,7 @@ func _decode_section(entry: Array, section_id: int, shared_state: Dictionary) ->
 		return {"schema": [], "values": []}
 	var schema: Array = _schema_table[schema_index]
 	var encoded = bytes_to_var(blob)
-	var ctx := {"aliases": [], "shared": shared_state.shared}
+	var ctx := {"chunks": shared_state.get("chunks", {})}
 	var values: Array = []
 	for value in encoded:
 		values.append(_materialize_value(value, ctx))
@@ -1678,7 +1441,7 @@ func _decode_static(shared_state: Dictionary) -> Dictionary:
 		return {"schema": [], "values": []}
 	var schema: Array = _schema_table[_static_schema]
 	var encoded = bytes_to_var(_static_blob)
-	var ctx := {"aliases": [], "shared": shared_state.shared}
+	var ctx := {"chunks": shared_state.get("chunks", {})}
 	var values: Array = []
 	for value in encoded:
 		values.append(_materialize_value(value, ctx))
@@ -1689,65 +1452,93 @@ func _materialize_value(value: Variant, ctx: Dictionary) -> Variant:
 	var kind := typeof(value)
 	if kind == TYPE_DICTIONARY:
 		var dict: Dictionary = value
-		if dict.size() == 1:
-			if dict.has(_MARK_REF):
-				var ref_index := int(dict[_MARK_REF])
-				return _refs[ref_index] if ref_index >= 0 and ref_index < _refs.size() else null
-			if dict.has(_MARK_ALIAS):
-				var alias := int(dict[_MARK_ALIAS])
-				return ctx.aliases[alias] if alias >= 0 and alias < (ctx.aliases as Array).size() else null
-			if dict.has(_MARK_SHARED):
-				return _materialize_shared(int(dict[_MARK_SHARED]), ctx)
+		if dict.size() == 1 and dict.has(_MARK_CHUNK):
+			return _materialize_chunk(int(dict[_MARK_CHUNK]), ctx)
+		if dict.has(_MARK_REF):
+			var ref_index := int(dict[_MARK_REF])
+			return _refs[ref_index] if ref_index >= 0 and ref_index < _refs.size() else null
 		if dict.has(_MARK_TYPED):
 			var typed := _make_typed_empty(dict, ctx)
-			(ctx.aliases as Array).append(typed)
 			for item in dict[_MARK_ITEMS]:
 				typed.append(_materialize_value(item, ctx))
 			return typed
 		var out: Dictionary = {}
-		(ctx.aliases as Array).append(out)
 		for key in dict:
 			var materialized_key: Variant = _materialize_value(key, ctx)
 			out[materialized_key] = _materialize_value(dict[key], ctx)
 		return out
 	if kind == TYPE_ARRAY:
 		var out: Array = []
-		(ctx.aliases as Array).append(out)
 		for item in value:
 			out.append(_materialize_value(item, ctx))
 		return out
 	return value
 
 
-func _materialize_shared(k: int, ctx: Dictionary) -> Variant:
-	var shared: Dictionary = ctx.shared
-	if shared.has(k):
-		return shared[k]
-	if k < 0 or k >= _shared_blobs.size():
+## One chunk decoded once per call: the cache is registered before the body is filled, so
+## a container that contains itself is rebuilt as one shared, self-containing value.
+func _materialize_chunk(key: int, ctx: Dictionary) -> Variant:
+	var chunks: Dictionary = ctx.chunks
+	if chunks.has(key):
+		return chunks[key]
+	var blob = _chunks.fetch(key) if _chunks != null else null
+	if blob == null:
 		return null
-	var encoded = bytes_to_var(_shared_blobs[k])
-	var local := {"aliases": [], "shared": shared}
-	if typeof(encoded) == TYPE_DICTIONARY and (encoded as Dictionary).has(_MARK_TYPED):
-		var typed := _make_typed_empty(encoded, local)
-		shared[k] = typed
-		(local.aliases as Array).append(typed)
-		for item in (encoded as Dictionary)[_MARK_ITEMS]:
-			typed.append(_materialize_value(item, local))
+	if key & _RAW_BIT:
+		var plain = bytes_to_var(blob)
+		chunks[key] = plain
+		return plain
+	var body = bytes_to_var(blob)
+	if typeof(body) == TYPE_DICTIONARY and (body as Dictionary).has(_MARK_SLICES):
+		return _materialize_sliced(key, body, ctx)
+	if typeof(body) == TYPE_DICTIONARY and (body as Dictionary).has(_MARK_TYPED):
+		var typed := _make_typed_empty(body, ctx)
+		chunks[key] = typed
+		for item in (body as Dictionary)[_MARK_ITEMS]:
+			typed.append(_materialize_value(item, ctx))
 		return typed
-	if typeof(encoded) == TYPE_DICTIONARY:
+	if typeof(body) == TYPE_DICTIONARY:
 		var out: Dictionary = {}
-		shared[k] = out
-		(local.aliases as Array).append(out)
-		for key in encoded:
-			var materialized_key: Variant = _materialize_value(key, local)
-			out[materialized_key] = _materialize_value((encoded as Dictionary)[key], local)
+		chunks[key] = out
+		for body_key in body:
+			out[_materialize_value(body_key, ctx)] = _materialize_value((body as Dictionary)[body_key], ctx)
 		return out
 	var array: Array = []
-	shared[k] = array
-	(local.aliases as Array).append(array)
-	for item in encoded:
-		array.append(_materialize_value(item, local))
+	chunks[key] = array
+	for item in body:
+		array.append(_materialize_value(item, ctx))
 	return array
+
+
+func _materialize_sliced(key: int, body: Dictionary, ctx: Dictionary) -> Variant:
+	var chunks: Dictionary = ctx.chunks
+	var slice_keys: PackedInt64Array = body[_MARK_SLICES]
+	if String(body[_MARK_SLICE_KIND]) == "dict":
+		var out: Dictionary = {}
+		chunks[key] = out
+		for slice_key in slice_keys:
+			var part = _decode_slice(slice_key)
+			if part is Dictionary:
+				for part_key in part:
+					out[_materialize_value(part_key, ctx)] = _materialize_value((part as Dictionary)[part_key], ctx)
+		return out
+	var array: Array = []
+	if body.has(_MARK_TYPED):
+		array = _make_typed_empty(body, ctx)
+	chunks[key] = array
+	for slice_key in slice_keys:
+		var part = _decode_slice(slice_key)
+		if part is Array:
+			for item in part:
+				array.append(_materialize_value(item, ctx))
+	return array
+
+
+func _decode_slice(slice_key: int) -> Variant:
+	if _chunks == null:
+		return null
+	var blob = _chunks.fetch(slice_key)
+	return bytes_to_var(blob) if blob != null else null
 
 
 func _make_typed_empty(wrapper: Dictionary, ctx: Dictionary) -> Array:
@@ -1865,12 +1656,12 @@ func _field_path(record_path: String, section_id: int, name: String) -> String:
 func _property_cache_for(object: Object) -> Dictionary:
 	var node_class := String(object.get_class())
 	var script: Script = object.get_script() as Script
-	var script_key := ""
+	var key := node_class
 	if script != null:
-		script_key = script.resource_path
+		var script_key := script.resource_path
 		if script_key.is_empty():
 			script_key = "@" + str(script.get_instance_id())
-	var key := node_class + "|" + script_key
+		key = node_class + "|" + script_key
 	var cached = _property_cache.get(key)
 	if cached != null:
 		return cached
@@ -1897,34 +1688,37 @@ func _property_cache_for(object: Object) -> Dictionary:
 	return built
 
 
-## Alias-table key: a shallow mix of the immediate children, skipping keep-key entries so
-## a record's key never hashes its timeline arrays. Nested containers contribute their type
-## only (the bucket is resolved exactly with is_same), which keeps the key free of any deep
-## walk and safe on cyclic values.
+## Alias-table key: a cheap bucket hint, resolved exactly with is_same. It samples a few
+## entries two levels down (a container contributes its size and a few children), so the
+## buckets stay small without walking a whole value; a cyclic value is safe because the
+## recursion stops and nothing is compared for equality here.
 func _hash_key(value: Variant, kept: Variant = null) -> int:
+	return _sample_hash(value, 0)
+
+
+static func _sample_hash(value: Variant, depth: int) -> int:
 	var kind := typeof(value)
 	if kind == TYPE_ARRAY:
 		var source: Array = value
-		var h := (17 + kind * 31) * 1000003 + source.size()
-		for item in source:
-			var item_kind := typeof(item)
-			var part: int = hash(item) if item_kind != TYPE_ARRAY and item_kind != TYPE_DICTIONARY else 17 + item_kind * 31
-			h = (h * 1000003 + part) & 0x7FFFFFFF
+		var size := source.size()
+		var h := (17 + kind * 31) * 1000003 + size
+		if depth < 2:
+			for i in [0, size / 2, size - 1]:
+				if i < 0 or i >= size:
+					continue
+				h = (h * 1000003 + _sample_hash(source[i], depth + 1)) & 0x7FFFFFFF
 		return h
 	if kind == TYPE_DICTIONARY:
 		var source: Dictionary = value
 		var h := (17 + kind * 31) * 1000003 + source.size()
-		for dict_key in source:
-			if kept != null and (kept as Dictionary).has(dict_key):
-				continue
-			var key_kind := typeof(dict_key)
-			var key_part: int = hash(dict_key) if key_kind != TYPE_ARRAY and key_kind != TYPE_DICTIONARY else 17 + key_kind * 31
-			h = (h * 1000003 + key_part) & 0x7FFFFFFF
-			var child = source[dict_key]
-			var child_kind := typeof(child)
-			var child_part: int = hash(child) if child_kind != TYPE_ARRAY \
-				and child_kind != TYPE_DICTIONARY else 17 + child_kind * 31
-			h = (h * 1000003 + child_part) & 0x7FFFFFFF
+		if depth < 2:
+			var taken := 0
+			for dict_key in source:
+				h = (h * 1000003 + hash(dict_key)) & 0x7FFFFFFF
+				h = (h * 1000003 + _sample_hash(source[dict_key], depth + 1)) & 0x7FFFFFFF
+				taken += 1
+				if taken >= 4:
+					break
 		return h
 	return hash(value)
 
@@ -1975,7 +1769,7 @@ static func _auto_name_char(code: int, first: bool) -> bool:
 func _build_view() -> Dictionary:
 	var records := {}
 	var order: Array = []
-	var shared_state := {"shared": {}}
+	var shared_state := {"chunks": {}}
 	for i in _records.size():
 		var record: Array = _records[i]
 		var key := _view_auto_names(String(record[R_PATH]))
@@ -2205,7 +1999,7 @@ func _record_view_at(index: int) -> Dictionary:
 		"is_root": bool(record[R_ROOT]), "detached": bool(record[R_DETACHED]),
 		"script_path": String(record[R_SCRIPT]),
 		"skip_children": bool(record[R_SKIP_CHILDREN])}
-	var shared_state := {"shared": {}}
+	var shared_state := {"chunks": {}}
 	view["props"] = _debug_entries(index, S_PROPS, shared_state)
 	view["vars"] = _debug_entries(index, S_VARS, shared_state)
 	view["params"] = _debug_entries(index, S_PARAMS, shared_state)
