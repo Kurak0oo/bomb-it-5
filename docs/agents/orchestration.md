@@ -61,8 +61,7 @@ Use `Type: diagnose` when the cause is unknown or the requirements depend on rea
 reproduction, the probes, the cause marked `confirmed` or `hypothesis`, measured numbers, and
 a proposed fix with its size. Change is limited to probes under `.scratch/` and a new check;
 the gate is that check failing on `base` for the stated reason. You then decide who writes the
-fix. Dispatch diagnose briefs to `ds-implementer` until the owner adds a `ds-diagnoser`
-profile.
+fix. Dispatch diagnose briefs to `ds-diagnoser`.
 
 ### Edge-case list
 
