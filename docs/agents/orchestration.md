@@ -95,7 +95,8 @@ devspace agents events <id> --json | python3 -c 'import sys,json; [print(e["at"]
 - When your own work changes a fact a running worker relies on, write `NOTE <id>: <fact>` to
   its inbox; stop the worker if the fact invalidates its direction.
 
-`devspace agents continue` cannot reach a running turn: it fails with `AGENT_CONFLICT`
+`devspace agents events` cuts each message at 2,000 characters; read a full DELIVERY with
+`devspace agents show <id>`. `devspace agents continue` cannot reach a running turn: it fails with `AGENT_CONFLICT`
 (checked 2026-12-10). The inbox file is the only channel to a running worker; workers read it
 before each gate run and before reporting.
 
@@ -122,7 +123,8 @@ but it does not replace steps 1–6.
 ## Ledger discipline
 
 - Gate before merge. Never merge and then gate on the merged tree.
-- Fill in `verified` (`<sha> green|red`) on every row before `done`.
+- Fill in `verified` (`<sha> green|red`) on every row before `done`. The cell starts with the
+  merged sha; earlier attempts follow it (`tools/agents/loop_report.py` reads the first sha).
 - Three attempts per feature family, counting continues and follow-up slices (StateImage ran
   seven rounds as separate ids). At the ceiling, mark it `blocked` and re-plan, or take it
   yourself if it is UI. The ledger carries a `family` column after `id`.
