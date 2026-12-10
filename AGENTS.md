@@ -49,7 +49,7 @@ Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 - **Workers implement the orchestrator's design.** Non-UI code still goes to `ds-implementer`, through a complete brief in the format in orchestration.md. When a worker builds the wrong thing from a brief, that is the orchestrator's failure (kind `brief`).
 - Every task carries a gate. The orchestrator runs it before merging, and fills in `verified` before `done`.
 
-**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Do not change UI or art files (`scripts/ui/`, `scripts/art/`, `scenes/`, `tools/playground/`, `tests/goldens/`, the art pack) unless your brief names them; if the brief seems to need one, stop and say so under blockers. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. The sections below are reference for you too.
+**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Do not change UI or art files (`scripts/ui/`, `scripts/art/`, `scenes/`, `tools/playground/`, `tests/goldens/`, the art pack) unless your brief names them; if the brief seems to need one, stop and say so under blockers. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. Before you start, read [docs/agents/worker.md](docs/agents/worker.md): which problems you decide, which you report at once (FINDING, DECISION), your inbox, and the DELIVERY report. The sections below are reference for you too.
 
 There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root. Godot is `/Applications/Godot.app/Contents/MacOS/Godot` (4.5.stable). Timed 2026-11-18.
 
