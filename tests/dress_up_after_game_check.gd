@@ -20,6 +20,10 @@ const ROUNDS := [
 	{"robot": 1, "outcome": &"lost", "lives": 1, "level": 1, "then": &"restart"},
 	{"robot": 2, "outcome": &"won", "lives": 3, "level": 5, "then": &"game_win"},
 	{"robot": 3, "outcome": &"lost", "lives": 0, "level": 1, "then": &"game_over"},
+	{"robot": 4, "outcome": &"won", "lives": 3, "level": 1, "then": &"next"},
+	{"robot": 5, "outcome": &"lost", "lives": 1, "level": 1, "then": &"restart"},
+	{"robot": 6, "outcome": &"won", "lives": 3, "level": 5, "then": &"game_win"},
+	{"robot": 7, "outcome": &"lost", "lives": 0, "level": 1, "then": &"game_over"},
 ]
 var failures := 0
 var checks := 0
@@ -33,6 +37,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_check_tip_art()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	root.size = Vector2i(1280, 720)
 	app = load("res://scenes/main.tscn").instantiate()
@@ -47,6 +52,24 @@ func _run() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	print("%s: %d dress-up after game checks" % ["PASS" if failures == 0 else "FAIL", checks])
 	quit(0 if failures == 0 else 1)
+
+
+## `record_screen.py tips` writes the picked robot's P1 button and score-screen head for every
+## robot with a recorded results case; only robots 1-3 were in the file, so robots 4-7 fell
+## back to robot 0's badge on the tip and the score screens.
+func _check_tip_art() -> void:
+	const TIP_ART := "res://scenes/swf/score_tip_art.json"
+	_expect(FileAccess.file_exists(TIP_ART), "the tip art file exists")
+	if not FileAccess.file_exists(TIP_ART): return
+	var data = JSON.parse_string(FileAccess.get_file_as_string(TIP_ART))
+	_expect(data is Dictionary, "the tip art file holds the per-robot entries")
+	if not data is Dictionary: return
+	for robot in range(1, 8):
+		var entry: Dictionary = data.get(str(robot), {})
+		_expect(entry.get("button") is Dictionary and not entry.button.is_empty(),
+			"score_tip_art.json has robot %d's P1 button" % robot)
+		_expect(entry.get("score_head") is Dictionary and not entry.score_head.is_empty(),
+			"score_tip_art.json has robot %d's score heads" % robot)
 
 
 ## One picked robot: character select through START, the round's result, and the post-game
