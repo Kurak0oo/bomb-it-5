@@ -68,6 +68,12 @@ class MergeTime(unittest.TestCase):
             report = loop_report.report_row(turn, ledger[agent], merged, None)
             self.assertEqual(report["report_to_merge_min"], expected)
 
+    def test_real_history_merge_edges(self):
+        self.assertIsNone(loop_report.merge_time(REPO, "bdaa783"))
+        third = loop_report.merge_time(REPO, "c80d904")
+        self.assertIsNotNone(third, "repo history lacks c80d904; expected the merge 87f96d7")
+        self.assertEqual(third, utc("2026-12-07T21:03:39Z"))
+
     def test_temporary_repo_no_ff_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -103,6 +109,16 @@ class MergeTime(unittest.TestCase):
             subprocess.run(git + ["add", "."], check=True)
             subprocess.run(git + ["commit", "-q", "-m", "later"], check=True)
             self.assertIsNone(loop_report.merge_time(repo, unmerged))
+
+            direct = subprocess.run(git + ["rev-parse", "HEAD"], check=True,
+                                    capture_output=True, text=True).stdout.strip()
+            subprocess.run(git + ["checkout", "-q", "-b", "other"], check=True)
+            (repo / "other.txt").write_text("other\n")
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "other"], check=True)
+            subprocess.run(git + ["checkout", "-q", main], check=True)
+            subprocess.run(git + ["merge", "-q", "--no-ff", "-m", "merge other", "other"], check=True)
+            self.assertIsNone(loop_report.merge_time(repo, direct))
 
 
 class Classify(unittest.TestCase):
@@ -160,6 +176,38 @@ class ParseLedger(unittest.TestCase):
         self.assertEqual(rows["agt_aaaa"].sha, "abc1234")
         self.assertEqual(rows["agt_bbbb"].family, "fam")
         self.assertEqual(rows["agt_bbbb"].sha, "def5678")
+
+    def test_note_line_between_rows_keeps_the_table_columns(self):
+        text = """
+| id | task | status | attempts | failure | agent | verified |
+|----|------|--------|----------|---------|-------|----------|
+| A1 | one | done | 1 | | agt_aaaa | abc1234 green |
+Rule (owner, 2026-11-19): a note line inside the table, not a row.
+Redirect 25: another note line.
+| A2 | two | red | 2 | brief | agt_bbbb | def5678 red |
+"""
+        rows = loop_report.parse_ledger(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows["agt_aaaa"].sha, "abc1234")
+        self.assertEqual(rows["agt_bbbb"].status, "red")
+        self.assertEqual(rows["agt_bbbb"].attempts, "2")
+        self.assertEqual(rows["agt_bbbb"].failure, "brief")
+        self.assertEqual(rows["agt_bbbb"].family, "")
+
+    def test_note_line_then_new_header_uses_new_columns(self):
+        text = """
+| id | task | status | attempts | failure | agent | verified |
+|----|------|--------|----------|---------|-------|----------|
+| A1 | one | done | 1 | | agt_aaaa | abc1234 green |
+close7: a note line before the next header.
+| id | family | task | status | attempts | failure | agent | verified |
+|----|--------|------|--------|----------|---------|-------|----------|
+| B2 | fam | two | done | 2 | | agt_bbbb | def5678 red |
+"""
+        rows = loop_report.parse_ledger(text)
+        self.assertEqual(rows["agt_aaaa"].family, "")
+        self.assertEqual(rows["agt_bbbb"].family, "fam")
+        self.assertEqual(rows["agt_bbbb"].id, "B2")
 
     def test_fixture_rows(self):
         rows = loop_report.parse_ledger((FIXTURES / "ledger.md").read_text())

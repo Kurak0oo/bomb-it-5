@@ -152,41 +152,50 @@ def _cell(cells, index) -> str:
 
 
 def parse_ledger(text: str) -> dict:
-    """Parse every markdown table in the ledger, keyed by agent id."""
+    """Parse every markdown table in the ledger, keyed by agent id.
+
+    A table continues across note and prose lines until a ``#`` heading or the next
+    header row (a table row followed by a separator row).
+    """
     rows = {}
     lines = text.splitlines()
+    positions = None
     index = 0
-    while index < len(lines) - 1:
-        header_cells = _table_cells(lines[index])
-        separator = _table_cells(lines[index + 1])
-        if header_cells is None or separator is None or not _is_separator(separator):
+    while index < len(lines):
+        line = lines[index]
+        cells = _table_cells(line)
+        if cells is None:
+            if positions is not None and line.lstrip().startswith("#"):
+                positions = None
             index += 1
             continue
-        header = [cell.strip().lower() for cell in header_cells]
-        positions = {name: at for at, name in enumerate(header)}
-        index += 2
-        while index < len(lines):
-            cells = _table_cells(lines[index])
-            if cells is None:
-                break
+        following = _table_cells(lines[index + 1]) if index + 1 < len(lines) else None
+        if following is not None and _is_separator(following):
+            positions = {name: at for at, name in
+                         enumerate(cell.strip().lower() for cell in cells)}
+            index += 2
+            continue
+        if positions is None:
             index += 1
-            if _is_separator(cells):
-                continue
-            agent_cell = _cell(cells, positions.get("agent", -1))
-            match = AGENT_ID.search(agent_cell)
-            if match is None:
-                continue
-            verified = _cell(cells, positions.get("verified", -1))
-            sha_match = HEX_SHA.search(verified)
-            rows[match.group(0)] = Row(
-                id=_cell(cells, positions.get("id", -1)),
-                family=_cell(cells, positions.get("family", -1)),
-                status=_cell(cells, positions.get("status", -1)),
-                attempts=_cell(cells, positions.get("attempts", -1)),
-                failure=_cell(cells, positions.get("failure", -1)),
-                verified=verified,
-                sha=sha_match.group(0) if sha_match else "",
-            )
+            continue
+        index += 1
+        if _is_separator(cells):
+            continue
+        agent_cell = _cell(cells, positions.get("agent", -1))
+        match = AGENT_ID.search(agent_cell)
+        if match is None:
+            continue
+        verified = _cell(cells, positions.get("verified", -1))
+        sha_match = HEX_SHA.search(verified)
+        rows[match.group(0)] = Row(
+            id=_cell(cells, positions.get("id", -1)),
+            family=_cell(cells, positions.get("family", -1)),
+            status=_cell(cells, positions.get("status", -1)),
+            attempts=_cell(cells, positions.get("attempts", -1)),
+            failure=_cell(cells, positions.get("failure", -1)),
+            verified=verified,
+            sha=sha_match.group(0) if sha_match else "",
+        )
     return rows
 
 
@@ -196,18 +205,26 @@ def _git(repo: Path, args: List[str]):
 
 
 def merge_time(repo: Path, sha: str, ref: str = "HEAD") -> Optional[datetime]:
-    """UTC committer time of the merge commit that brought ``sha`` into ``ref``."""
+    """UTC committer time of the merge commit that lists ``sha`` as a later parent."""
     if not sha:
         return None
     try:
-        merged = _git(repo, ["rev-list", "--first-parent", "--ancestry-path",
-                             "%s..%s" % (sha, ref)])
+        resolved = _git(repo, ["rev-parse", "--verify", "%s^{commit}" % sha])
+        if resolved.returncode != 0 or not resolved.stdout.strip():
+            return None
+        full = resolved.stdout.strip().splitlines()[0]
+        merged = _git(repo, ["rev-list", "--merges", "--parents", "--ancestry-path",
+                             "%s..%s" % (full, ref)])
         if merged.returncode != 0:
             return None
-        commits = [line.strip() for line in merged.stdout.splitlines() if line.strip()]
-        if not commits:
+        merge = None
+        for line in merged.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and full in parts[2:]:
+                merge = parts[0]
+        if merge is None:
             return None
-        shown = _git(repo, ["show", "-s", "--format=%cI", commits[-1]])
+        shown = _git(repo, ["show", "-s", "--format=%cI", merge])
         if shown.returncode != 0 or not shown.stdout.strip():
             return None
         return parse_time(shown.stdout.strip().splitlines()[0])
