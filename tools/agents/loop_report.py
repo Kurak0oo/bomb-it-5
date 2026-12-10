@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 TYPED_KINDS = {"FINDING", "DECISION", "DELIVERY"}
@@ -24,12 +24,15 @@ HEX_SHA = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{7,40}(?![0-9A-Fa-f])")
 AGENT_ID = re.compile(r"agt_[A-Za-z0-9]+")
 SEPARATOR_CELL = re.compile(r"^:?-+:?$")
 WORD = re.compile(r"[A-Za-z]+")
+LATE_FINDING = re.compile(
+    r"^[\s>*#`\-]*FINDING\s+\S+\s+.*?\b(confirmed|hypothesis)\b")
+LEADING_MARKDOWN = " \t\r\n>*#`-"
 
 COLUMNS = [
     "task", "family", "agent", "start", "turn_min", "tool_calls", "narration",
-    "findings", "decisions", "first_finding_min", "answer_after_decision_min",
-    "idle_after_decision_min", "delivery", "report_to_merge_min", "status",
-    "attempts", "failure",
+    "findings", "findings_late", "decisions", "first_finding_min",
+    "answer_after_decision_min", "idle_after_decision_min", "delivery",
+    "report_chars", "report_to_merge_min", "status", "attempts", "failure",
 ]
 
 
@@ -51,6 +54,8 @@ class Turn:
     tool_calls: int
     messages: List[Message]
     tool_starts: List[datetime] = field(default_factory=list)
+    report_text: str = ""
+    report_full: bool = False
 
 
 @dataclass
@@ -103,7 +108,30 @@ def classify(text: str, is_last: bool):
     return ("report" if is_last else "narration"), ""
 
 
-def parse_events(doc: dict) -> Turn:
+def full_report(last_text: str, response: Optional[str]) -> str:
+    """Return the last message's full report, recovered from the turn's response.
+
+    ``devspace agents events`` cuts each message at 2,000 characters;
+    ``devspace agents show`` joins every message of the latest turn with no
+    separator, so the report is the tail starting at the last message's head.
+    """
+    if not response or not last_text:
+        return last_text
+    at = response.rfind(last_text[:200])
+    return response[at:] if at >= 0 else last_text
+
+
+def late_findings(report: str) -> List[Tuple[str, str]]:
+    """Return (label, first line) for each FINDING line inside a report."""
+    found = []
+    for line in report.splitlines():
+        match = LATE_FINDING.match(line)
+        if match is not None:
+            found.append((match.group(1), line.lstrip(LEADING_MARKDOWN)))
+    return found
+
+
+def parse_events(doc: dict, response: Optional[str] = None) -> Turn:
     """Build a Turn from one ``devspace agents events --json`` object."""
     events = sorted(doc.get("events") or [], key=lambda e: e.get("seq", 0))
     started = next((e for e in events if e.get("type") == "turn_started"), None)
@@ -128,9 +156,14 @@ def parse_events(doc: dict) -> Turn:
         messages.append(Message(at=at, minute=_minutes(start, at), kind=kind,
                                 label=label, text=text))
 
+    last_text = messages[-1].text if messages else ""
+    report_text = full_report(last_text, response)
+    report_full = bool(last_text and response and response.rfind(last_text[:200]) >= 0)
+
     return Turn(agent=doc.get("agentId", ""), turn=turn_id, start=start, end=end,
                 tool_calls=len(tool_starts), messages=messages,
-                tool_starts=tool_starts)
+                tool_starts=tool_starts, report_text=report_text,
+                report_full=report_full)
 
 
 def _table_cells(line: str):
@@ -266,6 +299,9 @@ def report_row(turn: Turn, row: Row, merged_at: Optional[datetime],
     if merged_at is not None and turn.end is not None:
         report_to_merge = _minutes(turn.end, merged_at)
 
+    last_kind = turn.messages[-1].kind if turn.messages else ""
+    late = late_findings(turn.report_text) if last_kind in ("DELIVERY", "report") else []
+
     return {
         "task": row.id,
         "family": row.family,
@@ -275,11 +311,15 @@ def report_row(turn: Turn, row: Row, merged_at: Optional[datetime],
         "tool_calls": turn.tool_calls,
         "narration": sum(1 for m in turn.messages if m.kind == "narration"),
         "findings": [_finding_text(m) for m in findings],
+        "findings_late": len(late),
+        "late_findings": [("%s %s" % (label, line))[:200] for label, line in late],
         "decisions": ["%.1fm" % m.minute for m in decisions],
         "first_finding_min": findings[0].minute if findings else None,
         "answer_after_decision_min": answer_after,
         "idle_after_decision_min": idle_after,
         "delivery": bool(turn.messages and turn.messages[-1].kind == "DELIVERY"),
+        "report_chars": len(turn.report_text),
+        "report_full": turn.report_full,
         "report_to_merge_min": report_to_merge,
         "status": row.status,
         "attempts": row.attempts,
@@ -332,6 +372,48 @@ def _load_events(agent: str, events_dir: Optional[Path]) -> dict:
     return json.loads(done.stdout)
 
 
+def _show_failure(agent: str, detail: str) -> None:
+    print("%s: devspace agents show: %s" % (agent, detail), file=sys.stderr)
+
+
+def _load_response(agent: str, events_dir: Optional[Path]) -> Optional[str]:
+    """Return the latest turn's full response, or None when it is unavailable."""
+    if events_dir is not None:
+        path = Path(events_dir) / (agent + ".show.json")
+        if not path.exists():
+            return None
+        try:
+            doc = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            _show_failure(agent, exc)
+            return None
+    else:
+        try:
+            done = subprocess.run(["devspace", "agents", "show", agent, "--json"],
+                                  capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            _show_failure(agent, "timed out after 30 s")
+            return None
+        except OSError as exc:
+            _show_failure(agent, exc)
+            return None
+        if done.returncode != 0:
+            detail = (done.stderr or done.stdout or "").strip().splitlines()
+            _show_failure(agent, "exited %d%s" % (
+                done.returncode, (": " + detail[0]) if detail else ""))
+            return None
+        try:
+            doc = json.loads(done.stdout)
+        except ValueError as exc:
+            _show_failure(agent, exc)
+            return None
+    response = doc.get("response") if isinstance(doc, dict) else None
+    if not isinstance(response, str):
+        _show_failure(agent, "no response")
+        return None
+    return response
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Report one row per worker turn: how fast findings reached the "
@@ -366,7 +448,7 @@ def main(argv=None) -> int:
             doc = _load_events(agent, args.events_dir)
             if not isinstance(doc, dict):
                 raise ValueError("events JSON is not an object")
-            turn = parse_events(doc)
+            turn = parse_events(doc, _load_response(agent, args.events_dir))
         except subprocess.TimeoutExpired:
             print("%s: devspace timed out after 30 s" % agent, file=sys.stderr)
             continue
