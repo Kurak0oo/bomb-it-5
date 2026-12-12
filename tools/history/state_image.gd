@@ -85,6 +85,8 @@ static var _reuse_mismatches: Array = []
 ## Counts for the HC5 report and checks: node snapshots served from the cache / rebuilt.
 static var _reuse_hits: int = 0
 static var _reuse_fulls: int = 0
+static var _reuse_verify_us: int = 0
+static var _reuse_verify_calls: int = 0
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -3249,6 +3251,8 @@ static func _reset_reuse() -> void:
 	_reuse_mismatches = []
 	_reuse_hits = 0
 	_reuse_fulls = 0
+	_reuse_verify_us = 0
+	_reuse_verify_calls = 0
 
 
 ## The reuse entry for `node`, creating it on first sight (or after an instance id is reused).
@@ -3278,17 +3282,22 @@ static func verify_reused(max_reads: int = 800) -> Array:
 	var found: Array = []
 	if not _reuse_enabled or _reuse_order.is_empty():
 		return found
+	var t0 := Time.get_ticks_usec()
 	var reads := 0
 	while _reuse_cursor < _reuse_order.size() and reads < max_reads:
 		var id = _reuse_order[_reuse_cursor]
 		var entry = _reuse_values.get(id)
 		if entry == null:
-			_reuse_order.remove_at(_reuse_cursor)
+			# Leave a -1 tombstone and compact once per rotation: remove_at here is O(n)
+			# and the order grows with every node the session ever met.
+			_reuse_order[_reuse_cursor] = -1
+			_reuse_cursor += 1
 			continue
 		var node = (entry["ref"] as WeakRef).get_ref()
 		if node == null or not is_instance_valid(node):
 			_reuse_values.erase(id)
-			_reuse_order.remove_at(_reuse_cursor)
+			_reuse_order[_reuse_cursor] = -1
+			_reuse_cursor += 1
 			continue
 		if not bool(entry.get("valid", false)):
 			_reuse_cursor += 1
@@ -3321,7 +3330,15 @@ static func verify_reused(max_reads: int = 800) -> Array:
 			break
 		_reuse_cursor += 1
 	if _reuse_cursor >= _reuse_order.size():
+		# Compact the tombstones left by freed nodes, then start the next rotation.
+		var kept: Array = []
+		for id in _reuse_order:
+			if id != -1 and _reuse_values.has(id):
+				kept.append(id)
+		_reuse_order = kept
 		_reuse_cursor = 0
+	_reuse_verify_us += Time.get_ticks_usec() - t0
+	_reuse_verify_calls += 1
 	return found
 
 
@@ -3343,7 +3360,8 @@ static func forget_reuse() -> void:
 
 ## Counts of keyframe node snapshots served from the reuse cache and rebuilt (informational).
 static func reuse_stats() -> Dictionary:
-	return {"hits": _reuse_hits, "fulls": _reuse_fulls, "entries": _reuse_values.size()}
+	return {"hits": _reuse_hits, "fulls": _reuse_fulls, "entries": _reuse_values.size(),
+		"verify_us": _reuse_verify_us, "verify_calls": _reuse_verify_calls}
 
 
 ## True when the generated set may reuse this class property (History uses it to decide
