@@ -92,6 +92,9 @@ var frame_msec := 0.0
 var _last_image = null
 ## The frame `_last_image` was taken at, so dropping the branch drops it too.
 var _last_frame := -1
+## True after a capture in this window frame: the keyframe's assembly can wait one frame,
+## so the frame that paid for the snapshot does not also pay for an assembly slice.
+var _captured_this_frame := false
 
 
 ## Start recording a new session on `app` (drops the old one).
@@ -135,6 +138,7 @@ func _config() -> Dictionary:
 func begin_frame() -> void:
 	last_frame_msec = frame_msec
 	frame_msec = 0.0
+	_captured_this_frame = false
 
 
 ## Take frame `frame`'s keyframe when it is due (every INTERVAL frames) and not taken yet.
@@ -155,6 +159,7 @@ func capture(frame: int, pos: Dictionary) -> void:
 	_hold(image)
 	_last_image = image
 	_last_frame = frame
+	_captured_this_frame = true
 	_prune()
 	last_capture_msec = (Time.get_ticks_usec() - t0) / 1000.0
 	frame_msec += last_capture_msec
@@ -163,6 +168,11 @@ func capture(frame: int, pos: Dictionary) -> void:
 
 ## Spend at most `budget_usec` of this window frame finishing pending keyframes.
 func advance(budget_usec: int = StateImage.DEFERRED_BUDGET_USEC) -> void:
+	if _captured_this_frame:
+		# The keyframe frame just paid for the snapshot; the 35-frame interval leaves room
+		# to assemble it on a later frame.
+		_captured_this_frame = false
+		return
 	var t0 := Time.get_ticks_usec()
 	for at in keyframes:
 		var image = keyframes[at].image
