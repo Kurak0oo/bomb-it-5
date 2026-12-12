@@ -30,6 +30,34 @@
     "scale": 3.0
    }
   },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-1.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1104,
+    480
+   ],
+   "pixel_size": [
+    175,
+    165
+   ],
+   "render_bounds": [
+    367.55,
+    159.35,
+    427.0,
+    215.65
+   ],
+   "scale": 3.0
+  },
   "preview": {
    "at": [
     0.45503610372543335,
@@ -148,6 +176,34 @@
     ],
     "scale": 3.0
    }
+  },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-2.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1096,
+    473
+   ],
+   "pixel_size": [
+    192,
+    167
+   ],
+   "render_bounds": [
+    364.7,
+    157.3,
+    429.8,
+    213.9
+   ],
+   "scale": 3.0
   },
   "preview": {
    "at": [
@@ -268,6 +324,34 @@
     "scale": 3.0
    }
   },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-3.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1107,
+    485
+   ],
+   "pixel_size": [
+    169,
+    150
+   ],
+   "render_bounds": [
+    368.55,
+    161.0,
+    425.9,
+    212.1
+   ],
+   "scale": 3.0
+  },
   "preview": {
    "at": [
     0.46667346358299255,
@@ -386,6 +470,34 @@
     ],
     "scale": 3.0
    }
+  },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-4.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1096,
+    486
+   ],
+   "pixel_size": [
+    192,
+    156
+   ],
+   "render_bounds": [
+    364.85,
+    161.65,
+    429.7,
+    214.45
+   ],
+   "scale": 3.0
   },
   "preview": {
    "at": [
@@ -506,6 +618,34 @@
     "scale": 3.0
    }
   },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-5.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1102,
+    491
+   ],
+   "pixel_size": [
+    173,
+    1039
+   ],
+   "render_bounds": [
+    366.95,
+    163.15,
+    425.45,
+    7751.15
+   ],
+   "scale": 3.0
+  },
   "preview": {
    "at": [
     0.45503610372543335,
@@ -625,6 +765,34 @@
     "scale": 3.0
    }
   },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-6.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1102,
+    489
+   ],
+   "pixel_size": [
+    180,
+    1041
+   ],
+   "render_bounds": [
+    366.95,
+    162.5,
+    427.8,
+    7751.15
+   ],
+   "scale": 3.0
+  },
   "preview": {
    "at": [
     0.4326176941394806,
@@ -743,6 +911,34 @@
     ],
     "scale": 3.0
    }
+  },
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-7.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    1102,
+    499
+   ],
+   "pixel_size": [
+    171,
+    1031
+   ],
+   "render_bounds": [
+    366.95,
+    165.85,
+    424.8,
+    7751.15
+   ],
+   "scale": 3.0
   },
   "preview": {
    "at": [

@@ -625,6 +625,12 @@ def record_tip_art(_case_name, player_path, swf):
             file = target / f'tip-preview-{robot}.png'
             entry['preview'] = _tip_render(p, TIP_PREVIEW % robot, file)
             total += 1
+            # The head clip alone (`initSetting` addresses it): the picked robot's face over
+            # the recorded button, whose own frames keep the box's glow and eye animation.
+            file = target / f'tip-head-{robot}.png'
+            entry['head'] = _tip_render(p, TIP_HEAD, file)
+            entry['head']['pack'] = 'score'
+            total += 1
             # The whole selected P1 button, rendered from this robot's capture: its head clip is
             # part of the button, so the picked robot's face and glow come with it. The capture
             # is on frame 3 (`selectRobotBtn`); rendering the clip at that frame would restart
