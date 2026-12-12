@@ -16,7 +16,11 @@ extends SceneTree
 ##  4. Immutable value type: containers, objects, RIDs, callables and signals are excluded,
 ##     because reusing a reference could alias a value the game mutates later.
 ##
+## The evidence must be captured with reuse OFF (`HC5_NOREUSE=1` in .scratch/hc5/profile.gd):
+## a reuse-enabled probe would compare cached values with themselves and never see a change.
+##
 ## Run (after copying the profile):
+##   HC5_NOREUSE=1 godot ... --script res://.scratch/hc5/profile.gd
 ##   cp .scratch/hc5/reads.json tools/history/skip_reads.json
 ##   HOME=$PWD/.scratch/godot-home godot --headless --path . \
 ##     --script res://tools/history/generate_skip_props.gd
