@@ -78,6 +78,9 @@ const CONFIG := {
 var keyframes: Dictionary = {}
 ## Nodes the app let go of while recording (see the class notes): instance id -> node.
 var kept: Dictionary = {}
+## Node instance id -> how many keyframes hold it. A kept node no keyframe holds is
+## freed at the next keyframe; the counts make that check O(kept), not O(keyframes x nodes).
+var _held: Dictionary = {}
 var roots: Array[Node] = []
 ## Milliseconds of the last capture and restore, and the largest capture so far.
 var last_capture_msec := 0.0
@@ -105,6 +108,7 @@ func clear() -> void:
 	keyframes.clear()
 	_last_image = null
 	_last_frame = -1
+	_held.clear()
 	if Retire.keep == keep:
 		Retire.keep = Callable()
 	for node in kept.values():
@@ -145,7 +149,10 @@ func maybe_capture(frame: int, pos: Dictionary) -> void:
 func capture(frame: int, pos: Dictionary) -> void:
 	var t0 := Time.get_ticks_usec()
 	var image = StateImage.begin_deferred(roots, _config())
+	if keyframes.has(frame):
+		_release(keyframes[frame].image)
 	keyframes[frame] = {"image": image, "pos": pos.duplicate()}
+	_hold(image)
 	_last_image = image
 	_last_frame = frame
 	_prune()
@@ -196,6 +203,7 @@ func nearest(frame: int) -> int:
 func drop_from(frame: int) -> void:
 	for at in keyframes.keys():
 		if int(at) >= frame:
+			_release(keyframes[at].image)
 			keyframes.erase(at)
 	# The last capture's image is only a reference for later sharing: a dropped branch must
 	# not keep its deferred work (or what it froze) alive.
@@ -241,18 +249,30 @@ func memory() -> Dictionary:
 	return {"keyframes": keyframes.size(), "image_bytes": bytes, "kept_nodes": kept.size()}
 
 
+## Count `image`'s nodes as held: a kept node one keyframe holds is not freed at the next.
+func _hold(image) -> void:
+	for id in image.node_ids():
+		_held[id] = int(_held.get(id, 0)) + 1
+
+
+## Undo `_hold` for a keyframe being dropped.
+func _release(image) -> void:
+	for id in image.node_ids():
+		var count := int(_held.get(id, 0)) - 1
+		if count <= 0:
+			_held.erase(id)
+		else:
+			_held[id] = count
+
+
 ## Free kept nodes that no keyframe holds and that are out of the tree.
 func _prune() -> void:
 	if kept.is_empty():
 		return
-	var held := {}
-	for at in keyframes:
-		for id in keyframes[at].image.node_ids():
-			held[id] = true
 	for id in kept.keys():
 		var node = kept[id]
 		if not is_instance_valid(node):
 			kept.erase(id)
-		elif not node.is_inside_tree() and not held.has(id):
+		elif not node.is_inside_tree() and not _held.has(id):
 			kept.erase(id)
 			node.free()
