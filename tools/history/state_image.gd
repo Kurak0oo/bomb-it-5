@@ -1426,7 +1426,7 @@ static func _script_cache_key(object: Object) -> String:
 func _snapshot_node_props(node: Node, script_path: String, is_root: bool) -> Array:
 	var meta_names := node.get_meta_list()
 	var node_class := String(node.get_class())
-	if _deferred and _reuse_enabled:
+	if _deferred and _reuse_enabled and _reuse_set.has(node_class):
 		var always: Dictionary = _reuse_always.get(node_class, {})
 		var entry: Dictionary = _reuse_entry(node, node_class)
 		if bool(entry.get("valid", false)) and always.is_empty() \
