@@ -96,6 +96,8 @@ func reset(app: Node) -> void:
 	clear()
 	roots = [app]
 	Retire.keep = keep
+	# Build the per-class property/signal/static caches once, off the first keyframes.
+	StateImage.prewarm(roots, _config())
 
 
 ## Drop the whole history and free what it kept; stop keeping retired nodes.
@@ -241,6 +243,8 @@ func memory() -> Dictionary:
 
 ## Free kept nodes that no keyframe holds and that are out of the tree.
 func _prune() -> void:
+	if kept.is_empty():
+		return
 	var held := {}
 	for at in keyframes:
 		for id in keyframes[at].image.node_ids():

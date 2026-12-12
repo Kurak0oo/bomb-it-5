@@ -58,6 +58,8 @@ class_name StateImage extends RefCounted
 
 static var _property_cache: Dictionary = {}
 static var _signal_name_cache: Dictionary = {}
+## Script path -> its script variable names and usages (the static_vars schema).
+static var _static_name_cache: Dictionary = {}
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -230,6 +232,32 @@ var _freeze_field: int = 0
 var _freeze_seq: int = 0
 ## Records the deferred assembly has to build.
 var _deferred_records: int = 0
+
+
+## Fill the per-class property, signal and static script caches for these roots now, so the
+## first keyframes do not pay for building them. Call once at history start; later classes
+## still cache lazily.
+static func prewarm(roots: Array[Node], config: Dictionary) -> void:
+	var image := new()
+	for node in roots:
+		if is_instance_valid(node):
+			image._prewarm_node(node)
+	for path in config.get("static_vars", {}):
+		var script_path := str(path)
+		if script_path.is_empty() or _static_name_cache.has(script_path):
+			continue
+		if not ResourceLoader.exists(script_path):
+			continue
+		var script = load(script_path)
+		if script is Script:
+			image._static_names(script, script_path)
+
+
+func _prewarm_node(node: Node) -> void:
+	_property_cache_for(node)
+	_signal_names_for(node)
+	for child in node.get_children(false):
+		_prewarm_node(child)
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
@@ -1777,10 +1805,7 @@ func _note_script(script: Script, script_path: String) -> void:
 	var names = _config.get("static_vars", {}).get(script_path, [])
 	if names.is_empty():
 		return
-	var static_names := {}
-	for property in script.get_property_list():
-		if int(property.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE:
-			static_names[String(property.name)] = int(property.usage)
+	var static_names := _static_names(script, script_path)
 	for name in names:
 		var key := str(name)
 		if not static_names.has(key):
@@ -2814,6 +2839,22 @@ func _field_path(record_path: String, section_id: int, name: String) -> String:
 	if section_id == 2:
 		return record_path + ".param:" + name
 	return record_path + "." + name
+
+
+## A script's variable names and usages, cached per path (the static_vars schema).
+func _static_names(script: Script, script_path: String) -> Dictionary:
+	var key := script_path
+	if key.is_empty():
+		key = "@" + str(script.get_instance_id())
+	var cached = _static_name_cache.get(key)
+	if cached != null:
+		return cached
+	var names := {}
+	for property in script.get_property_list():
+		if int(property.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			names[String(property.name)] = int(property.usage)
+	_static_name_cache[key] = names
+	return names
 
 
 func _property_cache_for(object: Object) -> Dictionary:
