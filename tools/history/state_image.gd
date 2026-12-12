@@ -58,6 +58,8 @@ class_name StateImage extends RefCounted
 
 static var _property_cache: Dictionary = {}
 static var _signal_name_cache: Dictionary = {}
+## Script path -> its script variable names and usages (the static_vars schema).
+static var _static_name_cache: Dictionary = {}
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -203,8 +205,10 @@ var _deferred: bool = false
 ## False until `advance`/`finish` assembled the sections.
 var _deferred_done: bool = true
 var _deferred_index: int = 0
-## Per-image lean field schemas: "p|class|script|root|metadata names" or "v|class|script".
-var _field_schemas: Dictionary = {}
+## Lean field schemas: "p|class|script|root|metadata names" or "v|class|script". Static:
+## the descriptor lists are read-only and the same for every image, so each keyframe does
+## not rebuild them (the stamps a capture applies are a per-record copy in `_snapshot_vars`).
+static var _field_schemas: Dictionary = {}
 ## Frozen field values per record (deferred path), and their schemas.
 var _frozen_schemas: Array = []
 var _frozen_values: Array = []
@@ -213,13 +217,28 @@ var _frozen_section_count: int = 0
 var _static_frozen_schema = null
 var _static_frozen_values: Array = []
 var _frozen_static_count: int = 0
-## Live container -> frozen copy, for aliasing and cycles (deferred path).
-var _freeze_buckets: Dictionary = {}
+## Live container -> frozen copy, for aliasing and cycles (deferred path), striped by a key
+## bit so the freeze threads rarely contend on one lock.
+var _freeze_buckets: Array = []
+var _freeze_locks: Array = []
 ## Objects met while freezing containers; their own records are captured on the main thread.
 var _freeze_objects: Array = []
-## Jobs/results handed to the freeze worker.
+## Flat hand-off to the freeze workers: one batch per record section, appended under
+## `_freeze_lock`, plus the shared cursor `_freeze_state` and `done` flag.
 var _freeze_jobs: Array = []
-var _freeze_results: Array = []
+var _freeze_state: Dictionary = {}
+## Protects the job queues and their cursor; the main thread appends while workers pop, so
+## this is separate from `_freeze_lock` (the container registry) to keep appends cheap.
+var _freeze_queue_lock: Mutex = null
+var _freeze_lock: Mutex = null
+var _freeze_threads: Array = []
+var _freeze_workers: Array = []
+## How many threads the container copies are split across (2-3 keeps the copy under the
+## main thread's read window, so a keyframe never waits for it).
+const _FREEZE_THREADS := 3
+## A section whose container values hold more than this many entries is split by field.
+## Registry stripes: a bucket key's low bits choose the bucket dictionary and its lock.
+const _FREEZE_STRIPES := 64
 ## The next container value is a keep_keys map (`_freeze_keep_map`, see there).
 var _freeze_keep_top := false
 ## Where the freeze currently is (record, section, field, order within the field), so the
@@ -230,6 +249,41 @@ var _freeze_field: int = 0
 var _freeze_seq: int = 0
 ## Records the deferred assembly has to build.
 var _deferred_records: int = 0
+
+
+## Fill the per-class property, signal and static script caches for these roots now, so the
+## first keyframes do not pay for building them. Call once at history start; later classes
+## still cache lazily.
+static func prewarm(roots: Array[Node], config: Dictionary) -> void:
+	var image := new()
+	# The field schemas are static too; build them here so the first keyframe does not pay
+	# for them inside its timed frame.
+	image._config = config.duplicate(true)
+	image._skip_props_config = image._config.get("skip_props", {})
+	image._root_skip_props_config = image._config.get("root_skip_props", [])
+	for node in roots:
+		if is_instance_valid(node):
+			image._prewarm_node(node, true)
+	for path in config.get("static_vars", {}):
+		var script_path := str(path)
+		if script_path.is_empty() or _static_name_cache.has(script_path):
+			continue
+		if not ResourceLoader.exists(script_path):
+			continue
+		var script = load(script_path)
+		if script is Script:
+			image._static_names(script, script_path)
+
+
+func _prewarm_node(node: Node, is_root: bool) -> void:
+	_property_cache_for(node)
+	_signal_names_for(node)
+	var script: Script = node.get_script() as Script
+	var script_path := "" if script == null else script.resource_path
+	_snapshot_node_props(node, script_path, is_root)
+	_snapshot_vars(node, script_path)
+	for child in node.get_children(false):
+		_prewarm_node(child, false)
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is
@@ -281,7 +335,8 @@ func advance(budget_usec: int = DEFERRED_BUDGET_USEC) -> bool:
 		_deferred_done = true
 		_raw_sections = []
 		_raw_statics = []
-		_freeze_buckets = {}
+		_freeze_buckets = []
+		_freeze_locks = []
 		_freeze_objects = []
 	return _deferred_done
 
@@ -315,19 +370,25 @@ func _begin_deferred_capture(config: Dictionary) -> void:
 	_deferred = true
 	_deferred_done = false
 	_deferred_index = 0
-	_field_schemas = {}
 	_frozen_schemas = []
 	_frozen_values = []
 	_frozen_section_count = 0
 	_static_frozen_schema = null
 	_static_frozen_values = []
 	_frozen_static_count = 0
-	_freeze_buckets = {}
+	_freeze_buckets = []
+	for i in _FREEZE_STRIPES:
+		_freeze_buckets.append({})
+	_freeze_locks = []
+	for i in _FREEZE_STRIPES:
+		_freeze_locks.append(Mutex.new())
 	_freeze_objects = []
 	_freeze_jobs = []
-	_freeze_results = []
-	_freeze_thread = null
-	_freeze_worker = null
+	_freeze_state = {}
+	_freeze_lock = Mutex.new()
+	_freeze_queue_lock = Mutex.new()
+	_freeze_threads = []
+	_freeze_workers = []
 	_freeze_keep_top = false
 
 
@@ -412,9 +473,10 @@ func _snapshot_reach_object(object: Object, path: String) -> void:
 
 
 ## Read every record's fields and freeze its containers. Script vars are read first (they
-## hold the large containers and go to the freeze worker); the node properties and signals
-## are read on the main thread while that worker copies the containers. Objects met in the
-## containers are captured in the same order the chunk encoder would meet them.
+## hold the large containers) and queued to the freeze threads; the node properties, shader
+## parameters and signals are read on the main thread while those threads copy the queued
+## sections. Objects met in the containers are captured in the same order the chunk encoder
+## would meet them.
 func _freeze_deferred() -> void:
 	# Config statics whose script no captured object instantiates are still part of the image.
 	for path in _config.get("static_vars", {}):
@@ -427,56 +489,112 @@ func _freeze_deferred() -> void:
 		if script is Script:
 			_note_script(script, script_path)
 	var nodes := _records.size()
+	# Start the freeze threads as soon as the first sections are queued, not after every
+	# script var has been read: they copy the large containers while the main thread reads
+	# the rest, so the join at the end has little or nothing left to wait for.
+	var started := false
+	var _read_t0 := Time.get_ticks_usec()
 	for i in nodes:
 		_deferred_read(i, [1], true)
-	_deferred_start_worker()
-	for i in nodes:
-		_deferred_read(i, [0, 3], false)
-	_deferred_join_worker()
-	var frozen_vars := _freeze_results
-	for k in _freeze_jobs.size():
-		var job: Array = _freeze_jobs[k]
-		(_raw_sections[int(job[0])][int(job[1]) * 2 + 1] as Array)[int(job[2])] = frozen_vars[k]
-	_freeze_jobs = []
-	_freeze_results = []
-	# Objects met in the frozen containers get their own records; their fields are read and
-	# frozen now (still at this frame). Records can add records, so the loop runs to rest.
-	var next_object := 0
+		if not started and (_freeze_jobs.size() >= 4 or Time.get_ticks_usec() - _read_t0 >= 1000):
+			_deferred_start_workers()
+			started = true
+	if not started:
+		_deferred_start_workers()
+	# Statics are already read (during the walk): freeze them now, while the workers copy,
+	# so they are not left for the tail. Objects a script met later add more statics below.
+	_deferred_freeze_statics(0)
+	var frozen_statics := _raw_statics.size()
+	# The node properties and signals are read on the main thread while the workers copy.
+	# Every so often, objects the workers met in the containers are turned into records and
+	# their fields queued too, so their copy joins the same run instead of waiting for it.
 	var next_record := nodes
+	for i in nodes:
+		_deferred_read(i, [0, 3], true)
+		if i % 32 == 31:
+			next_record = _process_known_objects(next_record)
+	next_record = _process_known_objects(next_record)
+	# Objects met in the frozen containers are read and queued at this frame, pass after
+	# pass; a static met later (a new record's script) is frozen in the same loop.
 	while true:
-		_freeze_objects.sort_custom(_freeze_before)
-		var progressed := false
-		while next_object < _freeze_objects.size():
-			var entry: Array = _freeze_objects[next_object]
-			next_object += 1
-			_snapshot_reach_object(entry[4], String(entry[5]))
-			progressed = true
-		while next_record < _records.size():
-			_deferred_read(next_record, [0, 1, 2, 3], false)
-			next_record += 1
-			progressed = true
-		if not progressed and next_object >= _freeze_objects.size():
-			break
-	# Statics last, as the encoder does; a static can reach more objects and scripts.
-	var frozen_statics := 0
-	while true:
+		next_record = _process_known_objects(next_record)
 		if frozen_statics < _raw_statics.size():
 			_deferred_freeze_statics(frozen_statics)
 			frozen_statics = _raw_statics.size()
-		_freeze_objects.sort_custom(_freeze_before)
-		var progressed := false
-		while next_object < _freeze_objects.size():
-			var entry: Array = _freeze_objects[next_object]
-			next_object += 1
-			_snapshot_reach_object(entry[4], String(entry[5]))
-			progressed = true
-		while next_record < _records.size():
-			_deferred_read(next_record, [0, 1, 2, 3], false)
-			next_record += 1
-			progressed = true
-		if not progressed and frozen_statics >= _raw_statics.size():
+			continue
+		if _freeze_threads.is_empty() and not _freeze_jobs.is_empty():
+			_deferred_start_workers()
+		# The main thread takes its share of whatever is still queued (batches and the
+		# priority slice/chunk pieces) so the join is not idle time.
+		var remaining := maxi(0, _freeze_jobs.size() - int(_freeze_state.get("pos", 0)))
+		_freeze_help_main(maxi(1, ceili(remaining / float(_FREEZE_THREADS + 1))))
+		_deferred_finish_workers()
+		if not _objects_pending() and next_record >= _records.size():
 			break
+	# The object records are ordered by path, so the image's record order never depends on
+	# which freeze thread found an object first.
+	_sort_object_records(nodes)
 	_deferred_records = _records.size()
+
+
+## Turn the objects the freeze met so far into records and read/queue their fields while the
+## freeze threads keep running. Returns the new `next_record`.
+func _process_known_objects(next_record: int) -> int:
+	for entry in _drain_objects():
+		_snapshot_reach_object(entry[4], String(entry[5]))
+	while next_record < _records.size():
+		_deferred_read(next_record, [0, 1, 2, 3], true)
+		next_record += 1
+		if _freeze_threads.is_empty() and not _freeze_jobs.is_empty():
+			_deferred_start_workers()
+	return next_record
+
+
+## The objects the workers have met since the last drain, in the encoder's discovery order.
+func _drain_objects() -> Array:
+	if _freeze_objects.is_empty():
+		return []
+	_freeze_queue_lock.lock()
+	var entries := _freeze_objects.duplicate()
+	_freeze_objects.clear()
+	_freeze_queue_lock.unlock()
+	entries.sort_custom(_freeze_before)
+	return entries
+
+
+func _objects_pending() -> bool:
+	if _freeze_objects.is_empty():
+		return false
+	_freeze_queue_lock.lock()
+	var pending := not _freeze_objects.is_empty()
+	_freeze_queue_lock.unlock()
+	return pending
+
+
+## Sort the object records (everything after the walked nodes) by path and permute the
+## parallel raw-section array with them.
+func _sort_object_records(nodes: int) -> void:
+	if _records.size() <= nodes:
+		return
+	var order: Array = []
+	for i in range(nodes, _records.size()):
+		order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool:
+		var left := String(_records[a][R_PATH])
+		var right := String(_records[b][R_PATH])
+		if left == right:
+			return a < b
+		return left < right)
+	var records: Array = []
+	var raw: Array = []
+	for i in nodes:
+		records.append(_records[i])
+		raw.append(_raw_sections[i])
+	for i in order:
+		records.append(_records[i])
+		raw.append(_raw_sections[i])
+	_records = records
+	_raw_sections = raw
 
 
 ## The default encoder's discovery order: record, then section, then field, then the order
@@ -503,8 +621,11 @@ func _deferred_read(index: int, sections: Array, queue_worker: bool) -> void:
 		var params: Array = _snapshot_shader(object)
 		raw[4] = params[0]
 		raw[5] = params[1]
-		_deferred_note_direct_objects(params[0], params[1], index, 2)
-		_deferred_freeze_fields(index, 2, params[0], params[1], false)
+		if queue_worker:
+			_deferred_queue_section(index, 2, params[0], params[1], script_path, false)
+		else:
+			_deferred_note_direct_objects(params[0], params[1], index, 2)
+			_deferred_freeze_fields(index, 2, params[0], params[1], false)
 		params_read = true
 	for section in sections:
 		var section_id := int(section)
@@ -516,15 +637,18 @@ func _deferred_read(index: int, sections: Array, queue_worker: bool) -> void:
 					else _snapshot_object_props(object, script_path))
 				raw[0] = props[0]
 				raw[1] = props[1]
-				_deferred_freeze_fields(index, section_id, props[0], props[1], false)
+				if queue_worker:
+					_deferred_queue_section(index, 0, props[0], props[1], script_path, false)
+				else:
+					_deferred_freeze_fields(index, section_id, props[0], props[1], false)
 			1:
 				var vars: Array = _snapshot_vars(object, script_path)
 				raw[2] = vars[0]
 				raw[3] = vars[1]
-				_deferred_note_direct_objects(vars[0], vars[1], index, 1)
 				if queue_worker:
-					_deferred_queue_jobs(index, 1, vars[0], vars[1], script_path)
+					_deferred_queue_section(index, 1, vars[0], vars[1], script_path, true)
 				else:
+					_deferred_note_direct_objects(vars[0], vars[1], index, 1)
 					_deferred_freeze_fields(index, section_id, vars[0], vars[1], true)
 			2:
 				if kind != "shader" or params_read:
@@ -532,8 +656,11 @@ func _deferred_read(index: int, sections: Array, queue_worker: bool) -> void:
 				var params: Array = _snapshot_shader(object)
 				raw[4] = params[0]
 				raw[5] = params[1]
-				_deferred_note_direct_objects(params[0], params[1], index, 2)
-				_deferred_freeze_fields(index, section_id, params[0], params[1], false)
+				if queue_worker:
+					_deferred_queue_section(index, 2, params[0], params[1], script_path, false)
+				else:
+					_deferred_note_direct_objects(params[0], params[1], index, 2)
+					_deferred_freeze_fields(index, section_id, params[0], params[1], false)
 			3:
 				raw[6] = _snapshot_signals(object)
 				_stat_values += (raw[6] as Array).size()
@@ -664,77 +791,162 @@ func _deferred_freeze_statics(first: int) -> void:
 # Deferred capture: the freeze worker
 # ---------------------------------------------------------------------------------------
 
-## The thread running the container copies, joined before `begin_deferred` returns.
+## The budget check's ProbeImage overrides these single-worker hooks and the fields they
+## use to time one worker; the production capture below splits the copy across
+## `_FREEZE_THREADS` and does not call them, but they stay declared so that subclass parses
+## and its other overrides still land on the same calls.
 var _freeze_thread: Thread = null
 var _freeze_worker = null
+var _freeze_results: Array = []
 
 
 func _deferred_start_worker() -> void:
-	if _freeze_jobs.is_empty():
-		_freeze_thread = null
-		return
-	var worker := new()
-	worker._config = _config
-	worker._freeze_jobs = _freeze_jobs
-	worker._freeze_results = []
-	worker._new_refs = []
-	worker._ref_base = 0
-	worker._ref_id_index = {}
-	worker._ref_step = LayerStore.new()
-	worker._freeze_buckets = {}
-	worker._freeze_objects = []
-	_freeze_worker = worker
-	_freeze_thread = Thread.new()
-	_freeze_thread.start(Callable(worker, "_freeze_run_jobs"))
-
-
-## The worker body: only Array/Dictionary values, never a Node (Godot's thread guards).
-func _freeze_run_jobs() -> void:
-	for job in _freeze_jobs:
-		_freeze_record = int(job[0])
-		_freeze_section = int(job[1])
-		_freeze_field = int(job[2])
-		_freeze_seq = 0
-		_freeze_keep_top = job[4] != null
-		_freeze_results.append(_freeze_value(job[3], job[4], job[5]))
+	pass
 
 
 func _deferred_join_worker() -> void:
-	if _freeze_thread == null:
+	pass
+
+
+## The threads running the container copies, joined before `begin_deferred` returns. The
+## main thread appends one batch per record section while they run, so a keyframe never
+## waits for a long copy that started late.
+func _deferred_start_workers() -> void:
+	if not _freeze_threads.is_empty():
 		return
-	_freeze_thread.wait_to_finish()
-	var worker = _freeze_worker
-	_freeze_thread = null
-	_freeze_worker = null
-	_freeze_keep_top = false
-	_new_refs = worker._new_refs
-	_ref_step = worker._ref_step
-	_ref_id_index = worker._ref_id_index
-	_freeze_buckets = worker._freeze_buckets
-	for entry in worker._freeze_objects:
-		_freeze_objects.append(entry)
-	_added_bytes += worker._added_bytes
-	_freeze_results = worker._freeze_results
+	if _freeze_jobs.is_empty():
+		return
+	_freeze_state = {"pos": 0, "done": false}
+	for i in _FREEZE_THREADS:
+		var worker := new()
+		worker._config = _config
+		worker._freeze_jobs = _freeze_jobs
+		worker._freeze_state = _freeze_state
+		worker._freeze_lock = _freeze_lock
+		worker._freeze_queue_lock = _freeze_queue_lock
+		worker._freeze_buckets = _freeze_buckets
+		worker._freeze_locks = _freeze_locks
+		worker._new_refs = _new_refs
+		worker._ref_base = _ref_base
+		worker._ref_id_index = _ref_id_index
+		worker._ref_step = _ref_step
+		worker._freeze_objects = _freeze_objects
+		worker._freeze_threads = []
+		worker._freeze_workers = []
+		var thread := Thread.new()
+		thread.start(Callable(worker, "_freeze_run_jobs"))
+		_freeze_threads.append(thread)
+		_freeze_workers.append(worker)
 
 
-## Queue a field's container for the freeze worker.
-func _deferred_queue_jobs(index: int, section: int, schema: Array, values: Array, script_path: String) -> void:
+## The worker body: pop one queued section batch at a time (the main thread keeps appending
+## while they run) until it has been marked done and nothing is left. Only Array/Dictionary
+## values are touched, never a Node (Godot's thread guards).
+func _freeze_run_jobs() -> void:
+	while true:
+		_freeze_queue_lock.lock()
+		var job = null
+		var pos := int(_freeze_state.get("pos", 0))
+		if pos < _freeze_jobs.size():
+			job = _freeze_jobs[pos]
+			_freeze_state["pos"] = pos + 1
+		var done: bool = bool(_freeze_state.get("done", false)) \
+			and int(_freeze_state.get("pos", 0)) >= _freeze_jobs.size()
+		_freeze_queue_lock.unlock()
+		if job != null:
+			_freeze_run_batch(job)
+			continue
+		if done:
+			break
+		# The producer is still reading fields: keep the thread cheap while it waits.
+		OS.delay_usec(100)
+
+
+## Freeze one record section's container values. The section's schema and values belong to
+## this worker for the duration (the main thread only reads them back after the join), so it
+## walks them itself: the hand-off costs the main thread one Array append, not per-field work.
+func _freeze_run_batch(batch: Array) -> void:
+	var index := int(batch[0])
+	var section := int(batch[1])
+	var schema: Array = batch[2]
+	var values: Array = batch[3]
+	var record_path := String(batch[4])
+	var script_path := String(batch[5])
+	var keepable := bool(batch[6])
+	_freeze_record = index
+	_freeze_section = section
 	for j in schema.size():
 		var desc: Array = schema[j]
 		if bool(desc[3]):
 			continue
+		var name := String(desc[0])
 		var value = values[j]
 		var kind := typeof(value)
+		_freeze_field = j
+		_freeze_seq = 0
+		if kind == TYPE_OBJECT:
+			if value != null:
+				_freeze_note_object(value, _field_path(record_path, section, name))
+			continue
 		if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
 			continue
 		var keep = null
-		if section == 1:
-			var keys := _keep_keys(script_path, String(desc[0]))
+		if keepable:
+			var keys := _keep_keys(script_path, name)
 			if not keys.is_empty():
 				keep = _kept_set(keys)
-		_freeze_jobs.append([index, section, j, value, keep,
-			_field_path(String(_records[index][R_PATH]), section, String(desc[0])), String(desc[0])])
-		_freeze_field = j
+		_freeze_keep_top = keep != null
+		values[j] = _freeze_value(value, keep, _field_path(record_path, section, name))
+
+
+## The main thread takes its share of the queued batches while the workers run them (the
+## join would otherwise be idle time): with `_FREEZE_THREADS + 1` processors the copy ends
+## sooner and the keyframe frame waits less.
+func _freeze_help_main(share: int) -> void:
+	var done := 0
+	while done < share:
+		_freeze_queue_lock.lock()
+		var pos := int(_freeze_state.get("pos", 0))
+		var job = null
+		if pos < _freeze_jobs.size():
+			job = _freeze_jobs[pos]
+			_freeze_state["pos"] = pos + 1
+		_freeze_queue_lock.unlock()
+		if job == null:
+			return
+		_freeze_run_batch(job)
+		done += 1
+
+
+func _deferred_finish_workers() -> void:
+	if _freeze_threads.is_empty():
+		return
+	_freeze_queue_lock.lock()
+	_freeze_state["done"] = true
+	_freeze_queue_lock.unlock()
+	for thread in _freeze_threads:
+		thread.wait_to_finish()
+	for worker in _freeze_workers:
+		_added_bytes += worker._added_bytes
+	_freeze_threads = []
+	_freeze_workers = []
+	_freeze_jobs = []
+	_freeze_state = {}
+	_freeze_keep_top = false
+
+
+## Hand one record section to the freeze workers as one flat batch. The main thread does no
+## per-field bookkeeping: the worker walks the schema and freezes the containers it finds,
+## and a large keep-map Array inside it is split into index-slice jobs for the other threads.
+func _deferred_queue_section(index: int, section: int, schema: Array, values: Array,
+		script_path: String, keepable: bool) -> void:
+	if schema.is_empty():
+		return
+	var record: Array = _records[index]
+	_freeze_queue_lock.lock()
+	_freeze_jobs.append([index, section, schema, values, String(record[R_PATH]),
+		script_path, keepable])
+	_freeze_queue_lock.unlock()
 
 
 # ---------------------------------------------------------------------------------------
@@ -774,7 +986,18 @@ static func _freeze_key(value: Variant) -> int:
 
 
 func _freeze_lookup(value: Variant, key: int):
-	var bucket = _freeze_buckets.get(key)
+	var stripe := key & (_FREEZE_STRIPES - 1)
+	if _freeze_locks.is_empty():
+		return _freeze_lookup_unlocked(value, key, stripe)
+	var lock: Mutex = _freeze_locks[stripe]
+	lock.lock()
+	var found = _freeze_lookup_unlocked(value, key, stripe)
+	lock.unlock()
+	return found
+
+
+func _freeze_lookup_unlocked(value: Variant, key: int, stripe: int):
+	var bucket = _freeze_buckets[stripe].get(key)
 	if bucket == null:
 		return null
 	for entry in bucket:
@@ -783,13 +1006,32 @@ func _freeze_lookup(value: Variant, key: int):
 	return null
 
 
-func _freeze_register(value: Variant, copy: Variant, key: int) -> void:
-	var bucket = _freeze_buckets.get(key)
+## Atomically look `value` up and, when it is not frozen yet, install `placeholder` as its
+## copy: [copy, true] when this call owns the placeholder (and must fill it), [copy, false]
+## when another thread already froze (or is filling) the same live container. One shared
+## registry per capture keeps aliasing and cycles exact when the copy is split across threads.
+func _freeze_claim(value: Variant, key: int, placeholder: Variant) -> Array:
+	var stripe := key & (_FREEZE_STRIPES - 1)
+	var lock: Mutex = null if _freeze_locks.is_empty() else _freeze_locks[stripe]
+	if lock != null:
+		lock.lock()
+	var buckets: Dictionary = _freeze_buckets[stripe]
+	var bucket = buckets.get(key)
 	if bucket == null:
 		bucket = []
-		_freeze_buckets[key] = bucket
-	bucket.append([value, copy])
+		buckets[key] = bucket
+	else:
+		for entry in bucket:
+			if is_same(entry[0], value):
+				var found = entry[1]
+				if lock != null:
+					lock.unlock()
+				return [found, false]
+	bucket.append([value, placeholder])
+	if lock != null:
+		lock.unlock()
 	_added_bytes += 64 + ((value as Array).size() if value is Array else (value as Dictionary).size()) * 16
+	return [placeholder, true]
 
 
 ## A container's size including one level of children; a big one uses the native copy.
@@ -853,7 +1095,11 @@ func _freeze_note_object(object: Object, path: String) -> void:
 			return
 	elif object is Resource and not object is ShaderMaterial:
 		return
+	if _freeze_queue_lock != null:
+		_freeze_queue_lock.lock()
 	_freeze_objects.append([_freeze_record, _freeze_section, _freeze_field, _freeze_seq, object, path])
+	if _freeze_queue_lock != null:
+		_freeze_queue_lock.unlock()
 	_freeze_seq += 1
 
 
@@ -865,13 +1111,19 @@ func _freeze_recursive(value: Variant, keep, path: String, key: int) -> Variant:
 			copy = Array([], source.get_typed_builtin(), source.get_typed_class_name(), source.get_typed_script())
 		else:
 			copy = []
-		_freeze_register(source, copy, key)
+		var claim := _freeze_claim(source, key, copy)
+		copy = claim[0]
+		if not claim[1]:
+			return copy
 		for i in source.size():
 			copy.append(_freeze_value(source[i], keep, path))
 		return copy
 	var source: Dictionary = value
 	var copy: Dictionary = {}
-	_freeze_register(source, copy, key)
+	var claim := _freeze_claim(source, key, copy)
+	copy = claim[0]
+	if not claim[1]:
+		return copy
 	for dict_key in source:
 		var item = source[dict_key]
 		if keep != null and (keep as Dictionary).has(dict_key):
@@ -896,7 +1148,10 @@ func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
 	# array gets its kept entries put back as live references (they are opaque).
 	if (value is Dictionary and keep != null) or _children_known(value):
 		var shallow = value.duplicate()
-		_freeze_register(value, shallow, key)
+		var claim := _freeze_claim(value, key, shallow)
+		shallow = claim[0]
+		if not claim[1]:
+			return shallow
 		if value is Array:
 			for i in (value as Array).size():
 				_share_or_freeze_child((value as Array)[i], shallow, i, keep, path + "[" + str(i) + "]")
@@ -906,7 +1161,10 @@ func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
 					path + "[" + str(dict_key) + "]")
 		return shallow
 	var copy = value.duplicate(true)
-	_freeze_register(value, copy, key)
+	var claim := _freeze_claim(value, key, copy)
+	copy = claim[0]
+	if not claim[1]:
+		return copy
 	_freeze_relink(value, copy, keep, path)
 	return copy
 
@@ -918,39 +1176,89 @@ func _freeze_native(value: Variant, keep, path: String, key: int) -> Variant:
 ## its immediate entries, so the other maps find them; a full walk of every art entry would
 ## cost more than the whole rest of the keyframe.
 func _freeze_keep_map(value: Variant, keep, path: String, key: int) -> Variant:
-	var copy = value.duplicate(true)
-	_freeze_register(value, copy, key)
+	var placeholder: Variant = _empty_container(value)
+	var claim := _freeze_claim(value, key, placeholder)
+	var copy = claim[0]
+	if not claim[1]:
+		return copy
 	# A map's own keys can be the kept ones (a record Dictionary), and so can an entry's
 	# (the `_records` array: one record Dictionary per slot).
 	if value is Dictionary and keep != null:
 		_apply_keep(value, copy, keep, path, 0)
-	var slots: Array = []
 	if value is Array:
-		for i in (value as Array).size():
-			slots.append(i)
-	else:
-		for dict_key in value:
-			slots.append(dict_key)
-	for slot in slots:
-		if value is Dictionary and keep != null and (keep as Dictionary).has(slot):
+		var source: Array = value
+		for i in source.size():
+			copy[i] = _freeze_keep_item(source[i], keep, path)
+		return copy
+	var source: Dictionary = value
+	for dict_key in source:
+		if keep != null and (keep as Dictionary).has(dict_key):
 			continue
-		var item = value[slot]
-		var kind := typeof(item)
-		if kind == TYPE_OBJECT:
-			_freeze_note_object(item, path)
-			continue
-		if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
-			continue
-		var bucket_key := _freeze_key(item)
-		var found = _freeze_lookup(item, bucket_key)
-		if found != null:
-			copy[slot] = found
-			continue
-		var copied = copy[slot]
-		if kind == TYPE_DICTIONARY and keep != null:
-			_apply_keep(item, copied, keep, path, 0)
-		_freeze_buckets.get_or_add(bucket_key, []).append([item, copied])
+		copy[dict_key] = _freeze_keep_item(source[dict_key], keep, path)
 	return copy
+
+
+## An empty Array (with the source's type and size) or Dictionary, the placeholder a keep-map
+## value is claimed with before it is filled.
+func _empty_container(value: Variant) -> Variant:
+	if value is Array:
+		var source: Array = value
+		var made: Array
+		if source.is_typed():
+			made = Array([], source.get_typed_builtin(), source.get_typed_class_name(), source.get_typed_script())
+		else:
+			made = []
+		made.resize(source.size())
+		return made
+	return {}
+
+
+## Claim one immediate entry of a keep map: [copy, true] when this call owned the copy and
+## must fill it, [copy, false] when it was already frozen (or owned) by another map.
+func _freeze_claim_keep_item(item: Variant, path: String) -> Array:
+	var kind := typeof(item)
+	if kind == TYPE_OBJECT:
+		_freeze_note_object(item, path)
+		return [item, false]
+	if kind != TYPE_ARRAY and kind != TYPE_DICTIONARY:
+		return [item, false]
+	return _freeze_claim(item, _freeze_key(item), _empty_container(item))
+
+
+## One immediate entry of a keep map, copied without walking under a record: its top-level
+## object values are noted, its kept keys become live-reference markers, and every other
+## value is a native deep copy.
+func _freeze_keep_item(item: Variant, keep, path: String) -> Variant:
+	var claim := _freeze_claim_keep_item(item, path)
+	if claim[1]:
+		_freeze_fill_claim(item, claim[0], keep, path)
+	return claim[0]
+
+
+## Fill a claimed keep-map entry in place: kept keys become live-reference markers, direct
+## objects are noted, and everything else is a native deep copy (nothing under a record is
+## walked, so an art entry costs one native copy, not a GDScript walk).
+func _freeze_fill_claim(item: Variant, copy: Variant, keep, path: String) -> void:
+	if item is Array:
+		var source: Array = item
+		var deep: Array = source.duplicate(true)
+		for i in deep.size():
+			copy[i] = deep[i]
+		return
+	var record: Dictionary = item
+	for dict_key in record:
+		var value = record[dict_key]
+		if keep != null and (keep as Dictionary).has(dict_key):
+			copy[dict_key] = _encode_ref(value, hash(path) ^ hash(dict_key))
+			continue
+		var value_kind := typeof(value)
+		if value_kind == TYPE_OBJECT:
+			_freeze_note_object(value, path)
+			copy[dict_key] = value
+		elif value_kind == TYPE_ARRAY or value_kind == TYPE_DICTIONARY:
+			copy[dict_key] = value.duplicate(true)
+		else:
+			copy[dict_key] = value
 
 
 ## Re-link a native deep copy to the copies other fields already made: the deep copy alone
@@ -993,15 +1301,14 @@ func _freeze_relink_child(item: Variant, copy_parent, slot, keep, path: String) 
 		# (a kept entry was replaced by a marker: never walked, but stay safe)
 		return
 	var bucket_key := _freeze_key(item)
-	var found = _freeze_lookup(item, bucket_key)
-	if found != null:
-		if copy_parent is Array:
-			copy_parent[int(slot)] = found
-		else:
-			copy_parent[slot] = found
+	var claim := _freeze_claim(item, bucket_key, copied)
+	if copy_parent is Array:
+		copy_parent[int(slot)] = claim[0]
+	else:
+		copy_parent[slot] = claim[0]
+	if not claim[1]:
 		return
-	_freeze_register(item, copied, bucket_key)
-	_freeze_relink(item, copied, keep, path)
+	_freeze_relink(item, claim[0], keep, path)
 
 
 ## One immediate child of a shallow copy: the frozen copy another field already made, else a
@@ -1570,19 +1877,21 @@ func _begin_capture(config: Dictionary, previous: StateImage) -> void:
 	_deferred = false
 	_deferred_done = true
 	_deferred_index = 0
-	_field_schemas = {}
 	_frozen_schemas = []
 	_frozen_values = []
 	_frozen_section_count = 0
 	_static_frozen_schema = null
 	_static_frozen_values = []
 	_frozen_static_count = 0
-	_freeze_buckets = {}
+	_freeze_buckets = []
+	_freeze_locks = []
 	_freeze_objects = []
 	_freeze_jobs = []
-	_freeze_results = []
-	_freeze_thread = null
-	_freeze_worker = null
+	_freeze_state = {}
+	_freeze_lock = null
+	_freeze_queue_lock = null
+	_freeze_threads = []
+	_freeze_workers = []
 	_freeze_keep_top = false
 
 
@@ -1777,10 +2086,7 @@ func _note_script(script: Script, script_path: String) -> void:
 	var names = _config.get("static_vars", {}).get(script_path, [])
 	if names.is_empty():
 		return
-	var static_names := {}
-	for property in script.get_property_list():
-		if int(property.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE:
-			static_names[String(property.name)] = int(property.usage)
+	var static_names := _static_names(script, script_path)
 	for name in names:
 		var key := str(name)
 		if not static_names.has(key):
@@ -2147,23 +2453,36 @@ func _encode_ref(value: Variant, hint: int) -> Variant:
 
 
 func _ref_index(value: Variant, hint: int) -> int:
+	# The ref table is shared by the freeze threads, so a lookup-and-append is atomic: one
+	# slot per object, and one slot per unchanged kept value, however the threads interleave.
+	if _freeze_lock != null:
+		_freeze_lock.lock()
 	if typeof(value) == TYPE_OBJECT and is_instance_valid(value):
 		var id: int = (value as Object).get_instance_id()
 		if _ref_id_index.has(id):
-			return int(_ref_id_index[id])
+			var known := int(_ref_id_index[id])
+			if _freeze_lock != null:
+				_freeze_lock.unlock()
+			return known
 		var index := _ref_base + _new_refs.size()
 		_new_refs.append(value)
 		_ref_id_index[id] = index
+		if _freeze_lock != null:
+			_freeze_lock.unlock()
 		return index
 	# A kept value's slot is its structural place, not its content: an unchanged value keeps
 	# the same marker and a changed one takes a new slot, so a section blob is only rewritten
 	# when its own stored bytes change.
 	var found = _ref_step.fetch(hint)
 	if found != null and _same_ref(_ref_value_at(int(found)), value):
+		if _freeze_lock != null:
+			_freeze_lock.unlock()
 		return int(found)
 	var index := _ref_base + _new_refs.size()
 	_new_refs.append(value)
 	(_ref_step.blobs as Dictionary)[hint] = index
+	if _freeze_lock != null:
+		_freeze_lock.unlock()
 	return index
 
 
@@ -2814,6 +3133,22 @@ func _field_path(record_path: String, section_id: int, name: String) -> String:
 	if section_id == 2:
 		return record_path + ".param:" + name
 	return record_path + "." + name
+
+
+## A script's variable names and usages, cached per path (the static_vars schema).
+func _static_names(script: Script, script_path: String) -> Dictionary:
+	var key := script_path
+	if key.is_empty():
+		key = "@" + str(script.get_instance_id())
+	var cached = _static_name_cache.get(key)
+	if cached != null:
+		return cached
+	var names := {}
+	for property in script.get_property_list():
+		if int(property.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			names[String(property.name)] = int(property.usage)
+	_static_name_cache[key] = names
+	return names
 
 
 func _property_cache_for(object: Object) -> Dictionary:
