@@ -72,6 +72,9 @@ const CONFIG := {
 	# Sounds start and end on the audio clock, not on game frames: the player nodes under
 	# the audio node are left alone (the audio node's own vars are still captured).
 	"skip_children_of": ["res://scripts/original_audio.gd"],
+	# HC5: reuse node storage properties nothing writes (the generated set in
+	# tools/history/skip_props.json), with a rotating re-read as the safety net.
+	"reuse_props": true,
 }
 
 ## frame -> {"image": StateImage, "pos": Dictionary (the runner's position) or {}}
@@ -119,6 +122,7 @@ func clear() -> void:
 			node.free()
 	kept.clear()
 	roots.clear()
+	StateImage.forget_reuse()
 
 
 func has_keyframe(frame: int) -> bool:
@@ -143,9 +147,13 @@ func begin_frame() -> void:
 
 ## Take frame `frame`'s keyframe when it is due (every INTERVAL frames) and not taken yet.
 ## Its image is a deferred capture: the frame-boundary snapshot is complete, the section
-## assembly is done by `advance()` in the following window frames (or `restore`).
+## assembly is done by `advance()` in the following window frames (or `restore`). On the
+## frames between keyframes, re-read a slice of the reused properties (HC5 safety net).
 func maybe_capture(frame: int, pos: Dictionary) -> void:
-	if roots.is_empty() or frame % INTERVAL != 0 or keyframes.has(frame):
+	if roots.is_empty() or keyframes.has(frame):
+		return
+	if frame % INTERVAL != 0:
+		_verify_reuse()
 		return
 	capture(frame, pos)
 
@@ -155,7 +163,7 @@ func capture(frame: int, pos: Dictionary) -> void:
 	var image = StateImage.begin_deferred(roots, _config())
 	if keyframes.has(frame):
 		_release(keyframes[frame].image)
-	keyframes[frame] = {"image": image, "pos": pos.duplicate()}
+	keyframes[frame] = {"image": image, "pos": pos.duplicate(), "reused": image.reused_keys()}
 	_hold(image)
 	_last_image = image
 	_last_frame = frame
@@ -164,6 +172,32 @@ func capture(frame: int, pos: Dictionary) -> void:
 	last_capture_msec = (Time.get_ticks_usec() - t0) / 1000.0
 	frame_msec += last_capture_msec
 	worst_capture_msec = maxf(worst_capture_msec, last_capture_msec)
+
+
+## Re-read a rotating slice of the reused node properties. A mismatch means the generated
+## skip set was wrong for this session: that property is read on every keyframe from now on
+## (StateImage does that), and every keyframe that reused it may hold a stale value, so drop
+## them from the earliest reuse on. The earlier keyframes read the value fresh and stay exact.
+func _verify_reuse() -> void:
+	var t0 := Time.get_ticks_usec()
+	var mismatches: Array = StateImage.verify_reused()
+	frame_msec += (Time.get_ticks_usec() - t0) / 1000.0
+	if mismatches.is_empty():
+		return
+	var first := -1
+	for mismatch in mismatches:
+		var node_class := String(mismatch.class)
+		var key := node_class + "|" + String(mismatch.property)
+		push_warning("playground history: reused property %s changed; it is read every keyframe from now on" % key)
+		if not StateImage.reuse_may_skip(node_class, String(mismatch.property)):
+			continue
+		for at in keyframes:
+			var reused_classes: Dictionary = keyframes[at].get("reused", {})
+			if reused_classes.has(node_class) and (first < 0 or int(at) < first):
+				first = int(at)
+	if first >= 0:
+		drop_from(first)
+		push_warning("playground history: dropped keyframes from %d because a reused property was stale" % first)
 
 
 ## Spend at most `budget_usec` of this window frame finishing pending keyframes.
