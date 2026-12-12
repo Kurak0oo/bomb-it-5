@@ -256,9 +256,14 @@ var _deferred_records: int = 0
 ## still cache lazily.
 static func prewarm(roots: Array[Node], config: Dictionary) -> void:
 	var image := new()
+	# The field schemas are static too; build them here so the first keyframe does not pay
+	# for them inside its timed frame.
+	image._config = config.duplicate(true)
+	image._skip_props_config = image._config.get("skip_props", {})
+	image._root_skip_props_config = image._config.get("root_skip_props", [])
 	for node in roots:
 		if is_instance_valid(node):
-			image._prewarm_node(node)
+			image._prewarm_node(node, true)
 	for path in config.get("static_vars", {}):
 		var script_path := str(path)
 		if script_path.is_empty() or _static_name_cache.has(script_path):
@@ -270,11 +275,15 @@ static func prewarm(roots: Array[Node], config: Dictionary) -> void:
 			image._static_names(script, script_path)
 
 
-func _prewarm_node(node: Node) -> void:
+func _prewarm_node(node: Node, is_root: bool) -> void:
 	_property_cache_for(node)
 	_signal_names_for(node)
+	var script: Script = node.get_script() as Script
+	var script_path := "" if script == null else script.resource_path
+	_snapshot_node_props(node, script_path, is_root)
+	_snapshot_vars(node, script_path)
 	for child in node.get_children(false):
-		_prewarm_node(child)
+		_prewarm_node(child, false)
 
 
 ## Capture the subtrees of `roots` and every object they reach. `previous` (optional) is

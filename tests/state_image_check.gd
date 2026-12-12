@@ -8,6 +8,7 @@ extends SceneTree
 ##   godot --headless --path . --script res://tests/state_image_check.gd
 
 const StateImageLib = preload("res://tools/history/state_image.gd")
+const HistoryLib = preload("res://tools/playground/history.gd")
 
 var _failures: int = 0
 var _checks: int = 0
@@ -115,6 +116,13 @@ class CyclicReference extends RefCounted:
 
 ## The deferred capture's graph: aliased containers, kept and by-reference entries, a cycle,
 ## a dropped RefCounted and a kept live reference.
+## One node per freeze batch: several records share one frozen container, so the split
+## worker must rebuild one copy for all of them.
+class SplitNode extends Node2D:
+	var shared_ref: Dictionary = {}
+	var list: Array = []
+
+
 class DeferredObject extends RefCounted:
 	var left: Array = []
 	var right: Array = []
@@ -280,6 +288,8 @@ func _run() -> void:
 	_test_detached_node_digests()
 	_test_freed_object_tokens()
 	_test_deferred_capture()
+	_test_split_freeze()
+	_test_history_incremental_prune()
 	_test_benchmark()
 	_test_record_benchmark()
 	for node in _roots:
@@ -1596,6 +1606,62 @@ func _test_deferred_capture() -> void:
 	_expect(peer.value == 7 and object.peer == peer,
 		"deferred: a dropped object's state is restored from the frame")
 	holder.free()
+
+
+## The split freeze worker: many records' batches share one container, so the registry must
+## rebuild one frozen copy across threads, not one per batch. Restoring proves the alias.
+func _test_split_freeze() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "SplitRoot"
+	root.add_child(root_node)
+	_roots.append(root_node)
+	var shared := {"n": 7}
+	var nodes: Array = []
+	for i in 48:
+		var node := SplitNode.new()
+		node.name = "Split%d" % i
+		node.shared_ref = shared
+		node.list = [shared]
+		root_node.add_child(node)
+		nodes.append(node)
+	var config := {}
+	var immediate = StateImageLib.capture([root_node], config)
+	var deferred = StateImageLib.begin_deferred([root_node], config)
+	deferred.finish()
+	_expect(immediate.digest() == deferred.digest(),
+		"split freeze: its digest equals an immediate capture")
+	deferred.restore(0)
+	var first = nodes[0].shared_ref
+	_expect(not is_same(first, shared), "split freeze: restore makes a fresh container")
+	for node in nodes:
+		if not is_same(node.shared_ref, first) or not is_same(node.list[0], first):
+			_expect(false, "split freeze: every record shares the one frozen container")
+			return
+	_expect(true, "split freeze: every record shares the one frozen container")
+	root_node.free()
+
+
+## Incremental prune (History): a kept node stays while any keyframe holds it and is freed
+## once the branch that held it is dropped.
+func _test_history_incremental_prune() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "PruneRoot"
+	root.add_child(root_node)
+	var held := Node2D.new()
+	held.name = "Held"
+	root_node.add_child(held)
+	var history = HistoryLib.new()
+	history.reset(root_node)
+	history.capture(0, {})
+	root_node.remove_child(held)
+	history.kept[held.get_instance_id()] = held
+	history.capture(35, {})
+	_expect(is_instance_valid(held), "prune: a kept node one keyframe holds is kept")
+	history.drop_from(0)
+	history.capture(70, {})
+	_expect(not is_instance_valid(held), "prune: a kept node no keyframe holds is freed")
+	history.clear()
+	root_node.free()
 
 
 func _fields_for(image, object: Object) -> Dictionary:
