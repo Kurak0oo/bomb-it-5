@@ -12,10 +12,18 @@ extends Node
 ## Every action is journalled with the playground (`record_action`), so going back and stepping
 ## forward redoes it at its frame.
 ##
+## The score row gives the session's running total (the score screen's `total`): type a value,
+## press Set score, or press Max for the highest `Looks.THRESHOLDS` entry. The next score
+## screen unlocks the looks the total reaches through the game's own `OnePScoreUI.unlockCloth`;
+## nothing here writes `store.unlocks`.
+##
 ## The controls follow the loaded app: disabled on the title screen and while the round has no
 ## actors (`state.actors` empty), re-checked on `case_loaded` and `stepped`.
 
 const BoardGeometry := preload("res://tools/playground/board_geometry.gd")
+const Looks = preload("res://scripts/looks.gd")
+## The typed score's upper bound (the display's total is an int; the unlock maximum is 48000).
+const SCORE_LIMIT := 999999
 const KINDS: Array[StringName] = [&"capacity", &"power", &"speed", &"life", &"shield",
 	&"invincible", &"landmine", &"flamer", &"laser", &"hammer", &"triple", &"shotgun",
 	&"boxing", &"car", &"moto", &"horse", &"dragon", &"kick", &"coin"]
@@ -30,6 +38,9 @@ const CLICK_PLACE := 3
 var _playground = null
 var _kind_option: OptionButton
 var _give_button: Button
+var _score_spin: SpinBox
+var _score_button: Button
+var _max_button: Button
 var _stop_buttons: Array[Button] = []
 var _spin_x: SpinBox
 var _spin_y: SpinBox
@@ -59,6 +70,22 @@ func setup(playground) -> void:
 		var index: int = maxi(0, _kind_option.selected)
 		give(KINDS[index]))
 	give_row.add_child(_give_button)
+
+	var score_row := HBoxContainer.new()
+	box.add_child(score_row)
+	_score_spin = _spin(SCORE_LIMIT, "score ")
+	_score_spin.custom_minimum_size = Vector2(112, 0)
+	score_row.add_child(_score_spin)
+	_score_button = Button.new()
+	_score_button.text = "Set score"
+	_score_button.tooltip_text = "Set the session's running total: the next score screen unlocks the looks it reaches"
+	_score_button.pressed.connect(func() -> void: set_score(int(_score_spin.value)))
+	score_row.add_child(_score_button)
+	_max_button = Button.new()
+	_max_button.text = "Max"
+	_max_button.tooltip_text = "Set the session score to the last unlock threshold (%d)" % Looks.THRESHOLDS.back()
+	_max_button.pressed.connect(func() -> void: max_score())
+	score_row.add_child(_max_button)
 
 	var stop_row := HBoxContainer.new()
 	box.add_child(stop_row)
@@ -105,7 +132,7 @@ func setup(playground) -> void:
 	_log.add_theme_color_override("font_color", Color(0.62, 0.65, 0.7))
 	box.add_child(_log)
 
-	_controls = [_kind_option, _give_button, _spin_x, _spin_y, _move_button]
+	_controls = [_kind_option, _give_button, _score_spin, _score_button, _max_button, _spin_x, _spin_y, _move_button]
 	_controls.append_array(_stop_buttons)
 	playground.case_loaded.connect(_on_case_loaded)
 	playground.stepped.connect(_on_stepped)
@@ -115,6 +142,7 @@ func setup(playground) -> void:
 		playground.register_action("stop_ai", func(seat: int) -> void: stop_ai(seat))
 		playground.register_action("resume_ai", func(seat: int) -> void: resume_ai(seat))
 		playground.register_action("move", func(cell: Vector2i) -> void: move_player(cell))
+		playground.register_action("score", func(value: int) -> void: set_score(value))
 	_refresh_enabled()
 
 
@@ -127,6 +155,31 @@ func give(kind: StringName) -> void:
 	running.give_pickup(kind)
 	_record("give", [kind])
 	_note("frame %d: gave %s" % [_frame(), kind])
+
+
+## Give the session its running total (the score screen's `total`): the next score screen
+## unlocks the looks whose `Looks.THRESHOLDS` it reaches, through `OnePScoreUI.unlockCloth` as
+## a played session does. The change is journalled like every other playground action.
+func set_score(value: int) -> void:
+	if _game() == null:
+		return
+	var app = _playground.app
+	if app == null or not is_instance_valid(app):
+		return
+	var session = app.get("session")
+	if session == null:
+		return
+	var score: int = maxi(0, value)
+	session.total_score = score
+	_score_spin.value = score
+	_record("score", [score])
+	_note("frame %d: session score %d" % [_frame(), score])
+
+
+## The one-click maximum: the highest `Looks.THRESHOLDS` entry, so the next score screen
+## unlocks every look.
+func max_score() -> void:
+	set_score(int(Looks.THRESHOLDS.back()))
 
 
 ## Put a pickup on any cell (the same pickups map `Game.give_pickup` writes).
