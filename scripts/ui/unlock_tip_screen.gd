@@ -50,6 +50,8 @@ var _is1P := true
 ## `this._player`: `game.personalPlayers`, each a Dictionary with `totalPoint`.
 var _player: Array = []
 var _unlockTip := ""
+## The picked robot's capture still (`_replace_preview`), hidden once the pane has popped.
+var _preview := ""
 
 
 ## `UnlockTipScreen(pmc, players, unlockData, isOnePlayer, is1P = true, soundManager = null)`.
@@ -147,7 +149,17 @@ func _addPickedButton(robotId: int) -> void:
 	if not FileAccess.file_exists(TIP_ART): return
 	var data = JSON.parse_string(FileAccess.get_file_as_string(TIP_ART))
 	if not data is Dictionary or not data.has(str(robotId)): return
-	var button: Dictionary = data[str(robotId)].get("button", {})
+	var entry: Dictionary = data[str(robotId)]
+	var head: Dictionary = entry.get("head", {})
+	if not head.is_empty():
+		# `initSetting` sets `robotHeadMc`, a library child of the button; keep the button's
+		# own recorded frames (its white glow and selected-state animation) and draw the
+		# picked robot's SWF head over the baked robot 0 head in that child. The local pack
+		# may predate `tips` writing `tip-head-<robot>.png`: then the whole picked button's
+		# render (DU1) still shows the right robot, statically.
+		if _screen.add_art_frames(_robotBtn1 + "/robotHeadMc", {str(robotId + 1): head}) > 0:
+			return
+	var button: Dictionary = entry.get("button", {})
 	if button.is_empty(): return
 	_screen.add_art_frames(__containerMc + "/robotBtn1", button)
 
@@ -156,6 +168,7 @@ func _addPickedButton(robotId: int) -> void:
 func delDis() -> void:
 	_okBt = ""
 	_robotMc = ""
+	_preview = ""
 	_robotBtn1 = ""
 	_robotBtn2 = ""
 	_screen.set_shown(__mc, false)  # this.__pmc.removeChild(this.__mc)
@@ -275,6 +288,11 @@ func _ensureRobot(robotId: int) -> void:
 		panelGolden)
 	_screen.import_subtree(other, sourceMc + "/robot" + str(robotId), tipRoot + robot, robotMap,
 		robotGolden)
+	# The library instances have no track of the tip's capture clock; the tip's recorded
+	# robot0 and panel0 do, so their pop-up (`changeRobot` at the pane's opening frame) is
+	# what the picked parts follow here.
+	_screen.adopt_track(panel, __containerMc + "/Art_clothPanel0")
+	_screen.adopt_track(robot, robotZero)
 	_replace_preview(robotId, robot)
 
 
@@ -286,15 +304,25 @@ func _replace_preview(robotId: int, robot: String) -> void:
 	if not data is Dictionary or not data.has(str(robotId)): return
 	var piece: Dictionary = data[str(robotId)].get("preview", {})
 	if piece.is_empty(): return
-	_screen.hide_children(robot)
 	var tipRoot: String = String(_screen.layout.get("screen_root", "")) + "/"
 	var path := tipRoot + robot + "/swfPreview"
-	if _screen.has_instance(robot + "/swfPreview"): return
+	if _screen.has_instance(robot + "/swfPreview"):
+		# A second tip (DRESS UP after the captured one) reuses the screen's instance; the
+		# previous tip's last frame hid the still, so show it again for this opening.
+		_preview = robot + "/swfPreview"
+		_screen.set_shown(_preview, true)
+		return
 	var entry := {"path": path, "parent": tipRoot + robot, "golden_path": piece.get("golden_path", path),
 		"kind": "movie_clip", "name": "swfPreview", "role": "piece", "frame": 1,
 		"total_frames": 1, "effective_visible": true,
 		"stage_matrix": piece["at"], "render_bounds": piece["render_bounds"], "no_dump": true}
 	_screen.add_piece(entry, {"1": piece})
+	_preview = robot + "/swfPreview"
+	# The still is the reference capture's pose: keep it behind the imported clip, whose
+	# body/hat sequences are the original idle loop (`onClickIcon` restarts them too), and
+	# drop it once the pane has popped so the live clip is the only robot drawn.
+	var node: Node2D = _screen.node_for(path)
+	if node != null: node.get_parent().move_child(node, 0)
 
 
 ## A layout entry's recorded stage matrix.
@@ -353,6 +381,9 @@ func delUnlockAnimaPanel() -> void:
 ## `onLastFrameHandler` (the tip clip's last-frame script)
 func onLastFrameHandler() -> void:
 	# `this.__mc.stop()`: the recorded timeline stops there already.
+	if _preview != "":
+		_screen.set_shown(_preview, false)
+		_preview = ""
 	if _unlockAnimaPanel:
 		_unlockAnimaPanel.startPlay()
 

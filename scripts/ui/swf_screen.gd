@@ -650,11 +650,72 @@ func add_robot_head(instance: String, robot_id: int) -> void:
 	_queue_apply()
 
 
+## Give an imported part the tip's recorded opening transform, keeping the part's own
+## clip frames: the picked robot's clip and panel are library instances, so their track
+## carries character select's constant full-size placement and no tip pop-up. The tip's
+## robot0 and `Art_clothPanel0` do have that pop-up (`changeRobot` -> `ClothesPanel` at
+## the pane's opening frame), so their transform is rebased from the source's final matrix
+## onto this node's and merged with this node's own frame/visibility states. After the
+## recorded pop-up (its last key) the transform holds at the tip's final matrix.
+func adopt_track(instance: String, from_instance: String) -> void:
+	var rec: Dictionary = _by_name.get(instance, {})
+	var source: Dictionary = _by_name.get(from_instance, {})
+	if rec.is_empty() or source.is_empty() or source.track.is_empty(): return
+	var source_at: Transform2D = source.get("static", Transform2D.IDENTITY)
+	var target_at: Transform2D = rec.get("static", Transform2D.IDENTITY)
+	var delta := target_at * source_at.affine_inverse()
+	var source_last: int = int(source.track_index[source.track.size() - 1])
+	var source_final: Array = source.track[source.track.size() - 1]
+	var keys := {}
+	for key in source.track_index: keys[int(key)] = true
+	for key in rec.track_index: keys[int(key)] = true
+	var sorted: Array = keys.keys()
+	sorted.sort()
+	var track := []
+	var track_index := PackedInt32Array()
+	for key: int in sorted:
+		var src := _track_state(source, mini(key, source_last))
+		if src.is_empty(): src = source_final
+		var own := _track_state(rec, key)
+		var base: Array = own if own.size() >= 6 else src
+		var m: Transform2D = delta * Transform2D(Vector2(src[0], src[1]),
+			Vector2(src[2], src[3]), Vector2(src[4], src[5]))
+		var copy: Array = base.duplicate()
+		copy[0] = m.x.x
+		copy[1] = m.x.y
+		copy[2] = m.y.x
+		copy[3] = m.y.y
+		copy[4] = m.origin.x
+		copy[5] = m.origin.y
+		track_index.append(key)
+		track.append(copy)
+	rec.track = track
+	rec.track_index = track_index
+	_queue_apply()
+
+
+## The recorded state at or before `key` (`_state` applies the latest change below the
+## current index; a track key at `key` changes the frames after it).
+static func _track_state(rec: Dictionary, key: int) -> Array:
+	var track: Array = rec.get("track", [])
+	var index: PackedInt32Array = rec.get("track_index", PackedInt32Array())
+	var last := -1
+	for j in index.size():
+		if int(index[j]) > key: break
+		last = j
+	if last < 0 or last >= track.size(): return []
+	var state = track[last]
+	return state if state is Array else []
+
+
 ## Replace an instance's recorded art with one image per widget frame (the tip's P1 button:
 ## `record_screen.py tips` renders the picked robot's selected button, its head included).
-func add_art_frames(instance: String, frames: Dictionary) -> void:
+## Returns how many images were actually added: the local pack may not hold a new render,
+## and the caller then keeps the recorded art (the tip's P1 button falls back to robot 0's
+## baked head only when the picked head's image is missing).
+func add_art_frames(instance: String, frames: Dictionary) -> int:
 	var rec: Dictionary = _by_name.get(instance, {})
-	if rec.is_empty(): return
+	if rec.is_empty(): return 0
 	rec.art.clear()
 	rec.erase("art_table")
 	rec.erase("placed")
@@ -665,11 +726,13 @@ func add_art_frames(instance: String, frames: Dictionary) -> void:
 	if rec.get("sprite") != null:
 		rec.sprite.visible = false
 		rec.sprite.texture = null
+	var added := 0
 	for frame in frames:
 		var piece: Dictionary = frames[frame].duplicate()
 		if not piece.has("at"): piece["at"] = entry_stage_matrix(rec)
-		_add_art(rec, piece, 0, int(frame))
+		if not _add_art(rec, piece, 0, int(frame)).is_empty(): added += 1
 	_queue_apply()
+	return added
 
 
 func entry_stage_matrix(rec: Dictionary) -> Array:
