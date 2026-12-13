@@ -1,0 +1,2971 @@
+{
+	"BackBufferCopy|_import_path": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"NodePath": 2
+		}
+	},
+	"BackBufferCopy|auto_translate_mode": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|copy_mode": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|editor_description": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"String": 2
+		}
+	},
+	"BackBufferCopy|light_mask": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|material": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Object": 2
+		}
+	},
+	"BackBufferCopy|metadata/swf_art": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|modulate": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Color": 2
+		}
+	},
+	"BackBufferCopy|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|position": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Vector2": 2
+		}
+	},
+	"BackBufferCopy|process_mode": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|process_physics_priority": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|process_priority": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|process_thread_group": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|rect": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Rect2": 2
+		}
+	},
+	"BackBufferCopy|rotation": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"float": 2
+		}
+	},
+	"BackBufferCopy|scale": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Vector2": 2
+		}
+	},
+	"BackBufferCopy|self_modulate": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"Color": 2
+		}
+	},
+	"BackBufferCopy|show_behind_parent": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|skew": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"float": 2
+		}
+	},
+	"BackBufferCopy|texture_filter": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|texture_repeat": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|top_level": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|unique_name_in_owner": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|use_parent_material": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|visibility_layer": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"BackBufferCopy|visible": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|y_sort_enabled": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|z_as_relative": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"bool": 2
+		}
+	},
+	"BackBufferCopy|z_index": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"int": 2
+		}
+	},
+	"Button|_import_path": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|accessibility_controls_nodes": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Array": 30
+		}
+	},
+	"Button|accessibility_described_by_nodes": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Array": 30
+		}
+	},
+	"Button|accessibility_description": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|accessibility_flow_to_nodes": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Array": 30
+		}
+	},
+	"Button|accessibility_labeled_by_nodes": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Array": 30
+		}
+	},
+	"Button|accessibility_live": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|accessibility_name": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|action_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|alignment": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|anchor_bottom": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|anchor_left": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|anchor_right": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|anchor_top": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|anchors_preset": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|auto_translate_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|autowrap_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|autowrap_trim_flags": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|button_group": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|button_mask": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|button_pressed": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|clip_children": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|clip_contents": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|clip_text": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|custom_minimum_size": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Vector2": 30
+		}
+	},
+	"Button|disabled": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|editor_description": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|expand_icon": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|flat": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|focus_behavior_recursive": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|focus_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|focus_neighbor_bottom": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|focus_neighbor_left": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|focus_neighbor_right": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|focus_neighbor_top": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|focus_next": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|focus_previous": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"NodePath": 30
+		}
+	},
+	"Button|grow_horizontal": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|grow_vertical": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|icon": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|icon_alignment": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|keep_pressed_outside": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|language": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|layout_direction": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|layout_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|light_mask": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|localize_numeral_system": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|material": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|metadata/swf_art": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|metadata/swf_hit": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|modulate": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Color": 30
+		}
+	},
+	"Button|mouse_behavior_recursive": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|mouse_default_cursor_shape": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|mouse_filter": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|mouse_force_pass_scroll_events": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|offset_bottom": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|offset_left": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|offset_right": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|offset_top": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|pivot_offset": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Vector2": 30
+		}
+	},
+	"Button|process_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|process_physics_priority": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|process_priority": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|process_thread_group": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|rotation": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|scale": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Vector2": 30
+		}
+	},
+	"Button|self_modulate": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Color": 30
+		}
+	},
+	"Button|shortcut": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|shortcut_context": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|shortcut_feedback": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|shortcut_in_tooltip": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|show_behind_parent": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|size_flags_horizontal": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|size_flags_stretch_ratio": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"float": 30
+		}
+	},
+	"Button|size_flags_vertical": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|text": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|text_direction": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|text_overrun_behavior": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|texture_filter": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|texture_repeat": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|theme": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_override_styles/disabled": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_override_styles/focus": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_override_styles/hover": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_override_styles/normal": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_override_styles/pressed": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Button|theme_type_variation": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"StringName": 30
+		}
+	},
+	"Button|toggle_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|tooltip_auto_translate_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|tooltip_text": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Button|top_level": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|unique_name_in_owner": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|use_parent_material": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|vertical_icon_alignment": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|visibility_layer": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Button|visible": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|y_sort_enabled": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|z_as_relative": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"bool": 30
+		}
+	},
+	"Button|z_index": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"CanvasGroup|_import_path": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"CanvasGroup|auto_translate_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|clear_margin": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"CanvasGroup|clip_children": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|editor_description": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"CanvasGroup|fit_margin": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"CanvasGroup|light_mask": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|material": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"CanvasGroup|metadata/swf_art": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|modulate": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Color": 294
+		}
+	},
+	"CanvasGroup|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|position": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Vector2": 294
+		}
+	},
+	"CanvasGroup|process_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|process_physics_priority": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|process_priority": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|process_thread_group": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|rotation": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"CanvasGroup|scale": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Vector2": 294
+		}
+	},
+	"CanvasGroup|self_modulate": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Color": 294
+		}
+	},
+	"CanvasGroup|show_behind_parent": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|skew": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"CanvasGroup|texture_filter": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|texture_repeat": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|top_level": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|unique_name_in_owner": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|use_mipmaps": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|use_parent_material": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|visibility_layer": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"CanvasGroup|visible": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|y_sort_enabled": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|z_as_relative": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"CanvasGroup|z_index": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Control|_import_path": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|accessibility_controls_nodes": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Array": 60
+		}
+	},
+	"Control|accessibility_described_by_nodes": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Array": 60
+		}
+	},
+	"Control|accessibility_description": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"String": 60
+		}
+	},
+	"Control|accessibility_flow_to_nodes": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Array": 60
+		}
+	},
+	"Control|accessibility_labeled_by_nodes": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Array": 60
+		}
+	},
+	"Control|accessibility_live": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|accessibility_name": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"String": 60
+		}
+	},
+	"Control|anchor_bottom": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|anchor_left": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|anchor_right": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|anchor_top": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|anchors_preset": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|auto_translate_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|clip_children": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|clip_contents": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|custom_minimum_size": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Vector2": 60
+		}
+	},
+	"Control|editor_description": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"String": 60
+		}
+	},
+	"Control|focus_behavior_recursive": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|focus_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|focus_neighbor_bottom": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|focus_neighbor_left": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|focus_neighbor_right": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|focus_neighbor_top": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|focus_next": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|focus_previous": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Control|grow_horizontal": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|grow_vertical": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|layout_direction": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|layout_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|light_mask": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|localize_numeral_system": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|material": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Object": 60
+		}
+	},
+	"Control|modulate": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Color": 60
+		}
+	},
+	"Control|mouse_behavior_recursive": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|mouse_default_cursor_shape": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|mouse_filter": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|mouse_force_pass_scroll_events": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|offset_bottom": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|offset_left": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|offset_right": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|offset_top": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|pivot_offset": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Vector2": 60
+		}
+	},
+	"Control|process_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Control|process_physics_priority": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|process_priority": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|process_thread_group": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|rotation": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|scale": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Vector2": 60
+		}
+	},
+	"Control|self_modulate": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Color": 60
+		}
+	},
+	"Control|shortcut_context": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Object": 60
+		}
+	},
+	"Control|show_behind_parent": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|size_flags_horizontal": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|size_flags_stretch_ratio": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"float": 60
+		}
+	},
+	"Control|size_flags_vertical": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|texture_filter": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|texture_repeat": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|theme": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"Object": 60
+		}
+	},
+	"Control|theme_type_variation": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"StringName": 60
+		}
+	},
+	"Control|tooltip_auto_translate_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|tooltip_text": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"String": 60
+		}
+	},
+	"Control|top_level": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|unique_name_in_owner": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|use_parent_material": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|visibility_layer": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Control|visible": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|y_sort_enabled": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|z_as_relative": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Control|z_index": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Label|_import_path": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|accessibility_controls_nodes": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Array": 294
+		}
+	},
+	"Label|accessibility_described_by_nodes": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Array": 294
+		}
+	},
+	"Label|accessibility_description": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|accessibility_flow_to_nodes": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Array": 294
+		}
+	},
+	"Label|accessibility_labeled_by_nodes": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Array": 294
+		}
+	},
+	"Label|accessibility_live": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|accessibility_name": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|anchor_bottom": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|anchor_left": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|anchor_right": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|anchor_top": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|anchors_preset": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|auto_translate_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|autowrap_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|autowrap_trim_flags": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|clip_children": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|clip_contents": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|clip_text": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|custom_minimum_size": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Vector2": 294
+		}
+	},
+	"Label|editor_description": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|ellipsis_char": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|focus_behavior_recursive": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|focus_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|focus_neighbor_bottom": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|focus_neighbor_left": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|focus_neighbor_right": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|focus_neighbor_top": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|focus_next": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|focus_previous": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"NodePath": 294
+		}
+	},
+	"Label|grow_horizontal": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|grow_vertical": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|horizontal_alignment": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|justification_flags": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|label_settings": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"Label|language": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|layout_direction": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|layout_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|light_mask": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|lines_skipped": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|localize_numeral_system": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|material": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"Label|max_lines_visible": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|metadata/swf_art": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|modulate": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Color": 294
+		}
+	},
+	"Label|mouse_behavior_recursive": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|mouse_default_cursor_shape": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|mouse_filter": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|mouse_force_pass_scroll_events": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|offset_bottom": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|offset_left": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|offset_right": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|offset_top": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|paragraph_separator": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|pivot_offset": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Vector2": 294
+		}
+	},
+	"Label|process_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|process_physics_priority": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|process_priority": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|process_thread_group": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|rotation": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|scale": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Vector2": 294
+		}
+	},
+	"Label|self_modulate": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Color": 294
+		}
+	},
+	"Label|shortcut_context": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"Label|show_behind_parent": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|size_flags_horizontal": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|size_flags_stretch_ratio": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|size_flags_vertical": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|structured_text_bidi_override": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|structured_text_bidi_override_options": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Array": 294
+		}
+	},
+	"Label|tab_stops": {
+		"changed": true,
+		"reads": 294,
+		"types": {
+			"PackedFloat32Array": 294
+		}
+	},
+	"Label|text": {
+		"changed": true,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|text_direction": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|text_overrun_behavior": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|texture_filter": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|texture_repeat": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|theme": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"Label|theme_override_colors/font_color": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Color": 294
+		}
+	},
+	"Label|theme_override_constants/line_spacing": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|theme_override_font_sizes/font_size": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|theme_override_fonts/font": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"Object": 294
+		}
+	},
+	"Label|theme_type_variation": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"StringName": 294
+		}
+	},
+	"Label|tooltip_auto_translate_mode": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|tooltip_text": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"String": 294
+		}
+	},
+	"Label|top_level": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|unique_name_in_owner": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|uppercase": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|use_parent_material": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|vertical_alignment": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|visibility_layer": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|visible": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|visible_characters": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|visible_characters_behavior": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Label|visible_ratio": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"float": 294
+		}
+	},
+	"Label|y_sort_enabled": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|z_as_relative": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"bool": 294
+		}
+	},
+	"Label|z_index": {
+		"changed": false,
+		"reads": 294,
+		"types": {
+			"int": 294
+		}
+	},
+	"Node2D|_import_path": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"NodePath": 12643
+		}
+	},
+	"Node2D|auto_translate_mode": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|clip_children": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|editor_description": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"String": 12643
+		}
+	},
+	"Node2D|light_mask": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|material": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"Object": 12643
+		}
+	},
+	"Node2D|metadata/actors": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Node2D|metadata/board": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Node2D|metadata/controller": {
+		"changed": false,
+		"reads": 32,
+		"types": {
+			"Object": 32
+		}
+	},
+	"Node2D|metadata/end_cartoon": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Object": 30
+		}
+	},
+	"Node2D|metadata/hud_path": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"String": 30
+		}
+	},
+	"Node2D|metadata/pack": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"Dictionary": 30
+		}
+	},
+	"Node2D|metadata/swf_alpha": {
+		"changed": true,
+		"reads": 12455,
+		"types": {
+			"float": 12455
+		}
+	},
+	"Node2D|metadata/swf_art": {
+		"changed": false,
+		"reads": 246,
+		"types": {
+			"bool": 246
+		}
+	},
+	"Node2D|metadata/swf_baked": {
+		"changed": false,
+		"reads": 12455,
+		"types": {
+			"bool": 12455
+		}
+	},
+	"Node2D|metadata/swf_clip_depth": {
+		"changed": false,
+		"reads": 2,
+		"types": {
+			"float": 2
+		}
+	},
+	"Node2D|metadata/swf_clip_mask": {
+		"changed": false,
+		"reads": 38,
+		"types": {
+			"String": 38
+		}
+	},
+	"Node2D|metadata/swf_covers": {
+		"changed": true,
+		"reads": 240,
+		"types": {
+			"Array": 240
+		}
+	},
+	"Node2D|metadata/swf_frame": {
+		"changed": true,
+		"reads": 11027,
+		"types": {
+			"float": 2920,
+			"int": 8107
+		}
+	},
+	"Node2D|metadata/swf_kind": {
+		"changed": false,
+		"reads": 12455,
+		"types": {
+			"String": 12455
+		}
+	},
+	"Node2D|metadata/swf_path": {
+		"changed": true,
+		"reads": 12291,
+		"types": {
+			"String": 12291
+		}
+	},
+	"Node2D|metadata/swf_text": {
+		"changed": true,
+		"reads": 1320,
+		"types": {
+			"String": 1320
+		}
+	},
+	"Node2D|metadata/swf_under": {
+		"changed": false,
+		"reads": 28,
+		"types": {
+			"bool": 28
+		}
+	},
+	"Node2D|metadata/ui_children": {
+		"changed": true,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Node2D|modulate": {
+		"changed": true,
+		"reads": 12643,
+		"types": {
+			"Color": 12643
+		}
+	},
+	"Node2D|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|position": {
+		"changed": true,
+		"reads": 12643,
+		"types": {
+			"Vector2": 12643
+		}
+	},
+	"Node2D|process_mode": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|process_physics_priority": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|process_priority": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|process_thread_group": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|rotation": {
+		"changed": true,
+		"reads": 12643,
+		"types": {
+			"float": 12643
+		}
+	},
+	"Node2D|scale": {
+		"changed": true,
+		"reads": 12643,
+		"types": {
+			"Vector2": 12643
+		}
+	},
+	"Node2D|self_modulate": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"Color": 12643
+		}
+	},
+	"Node2D|show_behind_parent": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|skew": {
+		"changed": true,
+		"reads": 12643,
+		"types": {
+			"float": 12643
+		}
+	},
+	"Node2D|texture_filter": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|texture_repeat": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|top_level": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|unique_name_in_owner": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|use_parent_material": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|visibility_layer": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node2D|visible": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|y_sort_enabled": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|z_as_relative": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"bool": 12643
+		}
+	},
+	"Node2D|z_index": {
+		"changed": false,
+		"reads": 12643,
+		"types": {
+			"int": 12643
+		}
+	},
+	"Node|_import_path": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"NodePath": 60
+		}
+	},
+	"Node|auto_translate_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Node|editor_description": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"String": 60
+		}
+	},
+	"Node|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Node|process_mode": {
+		"changed": false,
+		"reads": 30,
+		"types": {
+			"int": 30
+		}
+	},
+	"Node|process_physics_priority": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Node|process_priority": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Node|process_thread_group": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"int": 60
+		}
+	},
+	"Node|unique_name_in_owner": {
+		"changed": false,
+		"reads": 60,
+		"types": {
+			"bool": 60
+		}
+	},
+	"Sprite2D|_import_path": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"NodePath": 7991
+		}
+	},
+	"Sprite2D|auto_translate_mode": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|centered": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|clip_children": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|editor_description": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"String": 7991
+		}
+	},
+	"Sprite2D|flip_h": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|flip_v": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|frame": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|hframes": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|light_mask": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|material": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"Object": 7991
+		}
+	},
+	"Sprite2D|metadata/swf_art": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|modulate": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"Color": 7991
+		}
+	},
+	"Sprite2D|offset": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"Vector2": 7991
+		}
+	},
+	"Sprite2D|physics_interpolation_mode": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|position": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"Vector2": 7991
+		}
+	},
+	"Sprite2D|process_mode": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|process_physics_priority": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|process_priority": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|process_thread_group": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|region_enabled": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|region_filter_clip_enabled": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|region_rect": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"Rect2": 7991
+		}
+	},
+	"Sprite2D|rotation": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"float": 7991
+		}
+	},
+	"Sprite2D|scale": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"Vector2": 7991
+		}
+	},
+	"Sprite2D|self_modulate": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"Color": 7991
+		}
+	},
+	"Sprite2D|show_behind_parent": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|skew": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"float": 7991
+		}
+	},
+	"Sprite2D|texture": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"Object": 7991
+		}
+	},
+	"Sprite2D|texture_filter": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|texture_repeat": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|top_level": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|unique_name_in_owner": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|use_parent_material": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|vframes": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|visibility_layer": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	},
+	"Sprite2D|visible": {
+		"changed": true,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|y_sort_enabled": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|z_as_relative": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"bool": 7991
+		}
+	},
+	"Sprite2D|z_index": {
+		"changed": false,
+		"reads": 7991,
+		"types": {
+			"int": 7991
+		}
+	}
+}

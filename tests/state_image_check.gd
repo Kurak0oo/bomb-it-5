@@ -290,6 +290,7 @@ func _run() -> void:
 	_test_deferred_capture()
 	_test_split_freeze()
 	_test_history_incremental_prune()
+	_test_reused_property_safety_net()
 	_test_benchmark()
 	_test_record_benchmark()
 	for node in _roots:
@@ -1639,6 +1640,43 @@ func _test_split_freeze() -> void:
 			return
 	_expect(true, "split freeze: every record shares the one frozen container")
 	root_node.free()
+
+
+## HC5 property reuse: a skipped property read once and reused by the next keyframe is
+## caught by the rotating re-read when a test changes it, the property becomes always-read,
+## and both the reused image and the image captured after the finding still restore exactly.
+func _test_reused_property_safety_net() -> void:
+	var node := Node2D.new()
+	node.name = "ReuseSafetyNet"
+	root.add_child(node)
+	_roots.append(node)
+	var config := {"reuse_props": true}
+	StateImageLib.prewarm([node], config)
+	# The first keyframe reads every property; the second reuses the ones in the set.
+	var first = StateImageLib.begin_deferred([node], config)
+	first.finish()
+	var second = StateImageLib.begin_deferred([node], config)
+	second.finish()
+	_expect(second.reused_keys().has("Node2D"),
+		"reuse: a keyframe reuses cached Node2D properties")
+	# `editor_description` is in the generated set (never written, never changed on the round).
+	node.editor_description = "changed after the keyframe"
+	var found: Array = StateImageLib.verify_reused(1 << 20)
+	_expect(found.size() == 1, "reuse: the safety net catches a changed skipped property (%d)" % found.size())
+	var always: Dictionary = StateImageLib.reuse_always()
+	_expect((always.get("Node2D", {}) as Dictionary).has("editor_description"),
+		"reuse: the changed property is always-read for the rest of the session")
+	# The image captured after the finding reads the live value; both restores are exact.
+	var third = StateImageLib.begin_deferred([node], config)
+	third.finish()
+	second.restore(0)
+	_expect(node.editor_description == "", "reuse: the reused keyframe still restores its value")
+	third.restore(0)
+	_expect(node.editor_description == "changed after the keyframe",
+		"reuse: the keyframe after the finding restores the changed value")
+	_expect(StateImageLib.reuse_report().size() == 1, "reuse: the safety net reports the change")
+	# Leave the static cache off for the checks after this one.
+	StateImageLib.prewarm([root], {})
 
 
 ## Incremental prune (History): a kept node stays while any keyframe holds it and is freed
