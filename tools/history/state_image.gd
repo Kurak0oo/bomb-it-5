@@ -1473,7 +1473,10 @@ func _snapshot_node_props(node: Node, script_path: String, is_root: bool) -> Arr
 		entry["root"] = is_root
 		entry["schema"] = built[0]
 		entry["names"] = built[1]
-		entry["values"] = built[2]
+		# The cache keeps only the skipped (immutable) slots: every dynamic slot is empty
+		# here and is read again when the cache is reused. This also keeps the cache from
+		# retaining Resources past the session, which the launch gate reports as a leak.
+		entry["values"] = _blank_dynamic(built)
 		entry["dynamic"] = built[3]
 		entry["dynamic_names"] = built[4]
 		entry["meta_idx"] = built[5]
@@ -3235,6 +3238,17 @@ func _prop_skipped(node_class: String, name: String, is_root: bool) -> bool:
 	return false
 
 
+## A copy of a full field read with every dynamic slot emptied, for the reuse cache: only
+## skipped values are kept, so a cached array never holds a container or Resource.
+static func _blank_dynamic(built: Array) -> Array:
+	var values: Array = (built[2] as Array).duplicate()
+	for index in (built[3] as Array):
+		values[index] = null
+	for index in (built[5] as Array):
+		values[index] = null
+	return values
+
+
 ## Load the generated skip set (tools/history/skip_props.json) into `_reuse_set`. A missing
 ## file simply disables reuse for this run.
 static func _load_reuse_set() -> void:
@@ -3318,7 +3332,7 @@ static func _seed_reuse(node: Node) -> void:
 	entry["root"] = is_root
 	entry["schema"] = built[0]
 	entry["names"] = built[1]
-	entry["values"] = built[2]
+	entry["values"] = _blank_dynamic(built)
 	entry["dynamic"] = built[3]
 	entry["dynamic_names"] = built[4]
 	entry["meta_idx"] = built[5]

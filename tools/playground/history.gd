@@ -107,6 +107,11 @@ func reset(app: Node) -> void:
 	Retire.keep = keep
 	# Build the per-class property/signal/static caches once, off the first keyframes.
 	StateImage.prewarm(roots, _config())
+	# Clear the session when the app leaves the tree (a boot that quits, a screen replaced):
+	# otherwise the reuse cache can still hold a Resource when the engine checks leaks at
+	# exit, and the launch gate reports "resources still in use".
+	if not app.tree_exiting.is_connected(clear):
+		app.tree_exiting.connect(clear)
 
 
 ## Drop the whole history and free what it kept; stop keeping retired nodes.
