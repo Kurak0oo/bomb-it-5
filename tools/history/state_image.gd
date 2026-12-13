@@ -98,6 +98,9 @@ static var _warm_roots: Array = []
 static var _warm_stack: Array = []
 static var _warm_visits: int = 0
 static var _warm_seeds: int = 0
+## Live node count the last walk started from: the walk only runs when the tree grew.
+static var _warm_count: int = -1
+static var _warm_done: bool = true
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -3261,6 +3264,18 @@ static func _load_reuse_set() -> void:
 static func warm_reuse(roots: Array[Node], max_nodes: int = 300) -> void:
 	if not _reuse_enabled or roots.is_empty():
 		return
+	var tree := roots[0].get_tree()
+	if tree == null:
+		return
+	var count := tree.get_node_count()
+	# Only a scene change (a new screen, the round's map, a menu) is worth a walk; small
+	# churn is read at the keyframe as before, so the average frame stays cheap.
+	if absi(count - _warm_count) > 40:
+		_warm_done = false
+		_warm_stack = []
+	_warm_count = count
+	if _warm_done:
+		return
 	if _warm_image == null:
 		_warm_image = new()
 		_warm_image._config = {}
@@ -3282,6 +3297,8 @@ static func warm_reuse(roots: Array[Node], max_nodes: int = 300) -> void:
 			_seed_reuse(node)
 		for child in node.get_children(false):
 			_warm_stack.append(child)
+	if _warm_stack.is_empty():
+		_warm_done = true
 
 
 ## Seed one node's cache entry from a live read (the same values the first keyframe would
@@ -3325,6 +3342,8 @@ static func _reset_reuse() -> void:
 	_warm_image = null
 	_warm_visits = 0
 	_warm_seeds = 0
+	_warm_count = -1
+	_warm_done = true
 
 
 ## The reuse entry for `node`, creating it on first sight (or after an instance id is reused).
