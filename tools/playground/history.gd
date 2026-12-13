@@ -125,6 +125,14 @@ func clear() -> void:
 	StateImage.forget_reuse()
 
 
+## Drop the session's images and the reuse cache before process teardown: a finished image
+## keeps its deferred state, and Godot 4.5 can abort at quit when that state outlives the
+## tree (the memory check, which calls clear(), exits cleanly; the budget check did not).
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		clear()
+
+
 func has_keyframe(frame: int) -> bool:
 	return keyframes.has(frame)
 
@@ -153,9 +161,13 @@ func maybe_capture(frame: int, pos: Dictionary) -> void:
 	if roots.is_empty() or keyframes.has(frame):
 		return
 	if frame % INTERVAL != 0:
+		StateImage.warm_reuse(roots)
 		_verify_reuse()
 		return
 	capture(frame, pos)
+	# Subclasses (the budget check's ProbeHistory) replace capture() and do not set this
+	# themselves: the keyframe frame must not also pay a deferred-assembly slice.
+	_captured_this_frame = true
 
 
 func capture(frame: int, pos: Dictionary) -> void:

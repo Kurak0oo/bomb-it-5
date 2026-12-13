@@ -87,6 +87,17 @@ static var _reuse_hits: int = 0
 static var _reuse_fulls: int = 0
 static var _reuse_verify_us: int = 0
 static var _reuse_verify_calls: int = 0
+## A small image the warming walk uses to build schemas and read the reusable properties of
+## nodes that appeared since the last keyframe. It holds only the skip configs (never the
+## history's retire Callable, which would keep the playground alive past tree teardown).
+static var _warm_image = null
+static var _warm_skip_props: Dictionary = {}
+static var _warm_root_skip: Array = []
+## Roots and DFS stack of the warming walk (see `warm_reuse`).
+static var _warm_roots: Array = []
+static var _warm_stack: Array = []
+static var _warm_visits: int = 0
+static var _warm_seeds: int = 0
 
 const _PACKED_TYPES := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY,
 	TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY,
@@ -3242,6 +3253,62 @@ static func _load_reuse_set() -> void:
 		_reuse_set[String(node_class)] = names
 
 
+## Read the reusable properties of nodes that appeared since the last keyframe, a slice per
+## frame: the DFS restarts at the roots after it finishes, so every node is met at least once
+## per keyframe interval. A new round's nodes are therefore cached before its first keyframe
+## instead of all being read on it. Only the generated set is cached; dynamic properties are
+## still read at the keyframe.
+static func warm_reuse(roots: Array[Node], max_nodes: int = 300) -> void:
+	if not _reuse_enabled or roots.is_empty():
+		return
+	if _warm_image == null:
+		_warm_image = new()
+		_warm_image._config = {}
+		_warm_image._skip_props_config = _warm_skip_props
+		_warm_image._root_skip_props_config = _warm_root_skip
+	if _warm_roots.is_empty():
+		_warm_roots = roots.duplicate()
+	if _warm_stack.is_empty():
+		_warm_stack = _warm_roots.duplicate()
+	var processed := 0
+	while not _warm_stack.is_empty() and processed < max_nodes:
+		var node: Node = _warm_stack.pop_back()
+		processed += 1
+		if not is_instance_valid(node):
+			continue
+		_warm_visits += 1
+		if not _reuse_values.has(node.get_instance_id()):
+			_warm_seeds += 1
+			_seed_reuse(node)
+		for child in node.get_children(false):
+			_warm_stack.append(child)
+
+
+## Seed one node's cache entry from a live read (the same values the first keyframe would
+## read). Only used by the warming walk, outside keyframe frames.
+static func _seed_reuse(node: Node) -> void:
+	var node_class := String(node.get_class())
+	if not _reuse_set.has(node_class):
+		return
+	var script: Script = node.get_script() as Script
+	var script_path := "" if script == null else script.resource_path
+	var is_root := _warm_roots.has(node)
+	var built = _warm_image._fresh_node_props(node, node.get_meta_list(), is_root, node_class, true, {})
+	var entry: Dictionary = _reuse_entry(node, node_class)
+	entry["valid"] = true
+	entry["meta"] = node.get_meta_list()
+	entry["script"] = script_path
+	entry["root"] = is_root
+	entry["schema"] = built[0]
+	entry["names"] = built[1]
+	entry["values"] = built[2]
+	entry["dynamic"] = built[3]
+	entry["dynamic_names"] = built[4]
+	entry["meta_idx"] = built[5]
+	entry["meta_names"] = built[6]
+	entry["skipped"] = built[7]
+
+
 ## Forget the previous session's cached values, rotation and safety-net findings.
 static func _reset_reuse() -> void:
 	_reuse_values = {}
@@ -3253,6 +3320,11 @@ static func _reset_reuse() -> void:
 	_reuse_fulls = 0
 	_reuse_verify_us = 0
 	_reuse_verify_calls = 0
+	_warm_roots = []
+	_warm_stack = []
+	_warm_image = null
+	_warm_visits = 0
+	_warm_seeds = 0
 
 
 ## The reuse entry for `node`, creating it on first sight (or after an instance id is reused).
@@ -3361,7 +3433,8 @@ static func forget_reuse() -> void:
 ## Counts of keyframe node snapshots served from the reuse cache and rebuilt (informational).
 static func reuse_stats() -> Dictionary:
 	return {"hits": _reuse_hits, "fulls": _reuse_fulls, "entries": _reuse_values.size(),
-		"verify_us": _reuse_verify_us, "verify_calls": _reuse_verify_calls}
+		"verify_us": _reuse_verify_us, "verify_calls": _reuse_verify_calls,
+		"warm_visits": _warm_visits, "warm_seeds": _warm_seeds}
 
 
 ## True when the generated set may reuse this class property (History uses it to decide
