@@ -1569,6 +1569,10 @@ func _snapshot_object_props(object: Object, script_path: String) -> Array:
 ## A node's (or object's) script vars, with the config's skip/by-reference/frame-stamp rules.
 func _snapshot_vars(object: Object, script_path: String) -> Array:
 	var cache := _property_cache_for(object)
+	# Most scene nodes have no script (the SWF art): they have no var section at all, so the
+	# schema key and lookup are skipped on every keyframe.
+	if (cache.vars as Array).is_empty():
+		return [[], []]
 	var cache_key := "v|" + String(object.get_class()) + "|" + _script_cache_key(object)
 	var cached = _field_schemas.get(cache_key)
 	var stamp_names := {}
