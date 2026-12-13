@@ -21,13 +21,12 @@ const UtilsButton = preload("res://scripts/ui/button.gd")  # zlong.bombit5.utils
 const ClothesPanel = preload("res://scripts/ui/clothes_panel.gd")
 const UnlockAnimaPanel = preload("res://scripts/ui/unlock_anima_panel.gd")
 const UnlockClothData = preload("res://scripts/ui/unlock_cloth_data.gd")
-const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 
 ## The tip's instance on the generated score screen (`UI_UNLOCK_TIP`).
 const UI_UNLOCK_TIP := "UI_UNLOCK_TIP"
-## The tip's P1 head clip, baked into the generated button sequence: its per-robot frames.
-## The tip's per-robot robotMc / robotHeadMc clips, rendered from the SWF by
-## `record_screen.py tips` (the generated score screen holds robot 0 only).
+## The tip's P1 head clip (`robotBtn1/robotHeadMc`), rendered per robot from the SWF by
+## `record_screen.py tips`; the button's own art is rendered without that head (the score
+## layout's `art_hide`), so the head drawn is this clip at frame `robot + 1`.
 const TIP_ART := "res://scenes/swf/score_tip_art.json"
 
 var _screen: Node2D
@@ -50,8 +49,6 @@ var _is1P := true
 ## `this._player`: `game.personalPlayers`, each a Dictionary with `totalPoint`.
 var _player: Array = []
 var _unlockTip := ""
-## The picked robot's capture still (`_replace_preview`), hidden once the pane has popped.
-var _preview := ""
 
 
 ## `UnlockTipScreen(pmc, players, unlockData, isOnePlayer, is1P = true, soundManager = null)`.
@@ -140,12 +137,11 @@ func _addRobotHead() -> void:
 	_screen.add_piece(entry, {})
 
 
-## The recorded P1 button has robot 0's head baked in. Replace the whole button with the SWF
-## render of that robot's selected button: its `robotHeadMc` child is part of the render, so
-## the picked robot's face and white glow are the only ones drawn. The empty `robotHeadMc`
-## instance stays for `initSetting`'s `gotoAndStop` and the display-list path.
+## The picked robot's `robotHeadMc` art (`initSetting` sends the clip to frame `robot + 1`),
+## over the button's recorded frames. The button art is rendered without that head
+## (`record_screen.py art` hides it, the score layout's `art_hide`), so the picked robot's
+## face and white outline are the only ones drawn; the button keeps its own glow frames.
 func _addPickedButton(robotId: int) -> void:
-	if robotId <= 0: return  # robot 0's button is the recorded one
 	if not FileAccess.file_exists(TIP_ART): return
 	var data = JSON.parse_string(FileAccess.get_file_as_string(TIP_ART))
 	if not data is Dictionary or not data.has(str(robotId)): return
@@ -168,7 +164,6 @@ func _addPickedButton(robotId: int) -> void:
 func delDis() -> void:
 	_okBt = ""
 	_robotMc = ""
-	_preview = ""
 	_robotBtn1 = ""
 	_robotBtn2 = ""
 	_screen.set_shown(__mc, false)  # this.__pmc.removeChild(this.__mc)
@@ -239,8 +234,8 @@ func selectRobotBtn(is1P: bool) -> void:
 	_addPickedButton(robotId)
 	changeRobot(robotId, _robotMc)
 	_clothesPanel.changeCloth(s.body if is1P else 0, s.hat if is1P else 0)
-	# The recorded tip's robot 0 preview is baked into its robotMc frame; hide it when the
-	# picked robot's clip takes that frame (`robotMc.gotoAndStop(robotId + 1)`).
+	# The recorded tip's robot 0 preview is on robotMc frame 1; hide it when the picked
+	# robot's clip takes another frame (`robotMc.gotoAndStop(robotId + 1)`).
 	_screen.set_shown(_robotMc + "/robot0", robotId == 0)
 	if robotId > 0:
 		# `ClothesPanel.delDis` removes the previous panel; the tip's capture shows robot 0's,
@@ -258,80 +253,18 @@ func selectRobotBtn(is1P: bool) -> void:
 		initUnlockAnimaPanel(_unlockData.unlockedP2Index)
 
 
-## The tip's `robotMc` frames hold the eight robot clips (`BOMBIT5UI_fla.robot<N>_special`)
-## and `ClothesPanel.initDis` makes the panel from the library
-## (`Attach.getSprite("Art_clothPanel" + robotId)`); the unlock-tip capture recorded robot 0
-## only. The character-select capture records the same classes for every robot
-## (`CharacterSelectUI.setRobotClothPanel`), so bring the picked robot's clip and panel in
-## under the tip's own addresses; `selectRobotBtn` then shows them for `GameModel.P1Robot`.
+## `ClothesPanel` puts the tip's `robotMc` on frame `robotId + 1` and shows
+## `Art_clothPanel<robotId>`; both are the tip's own recorded clips. The clips and panel
+## come from that robot's own capture of the original (`results-robot<N>/unlock-tip`,
+## `record_screen.py timeline`/`art`), so the tip symbol is at the tip's own pose (the
+## character-select capture of the same class shows the robot turned around). The layout
+## already holds them (`from_capture`); this only shows the picked instances and hides the
+## recorded robot 0 preview, as `changeRobot` does in AS3.
 func _ensureRobot(robotId: int) -> void:
-	if robotId <= 0: return  # robot 0's clip and panel are the recorded ones
-	var panel := __containerMc + "/Art_clothPanel" + str(robotId)
-	var robot := _robotMc + "/robot" + str(robotId)
-	if _screen.has_instance(panel) and _screen.has_instance(robot): return
-	if not _screen.has_method("import_subtree"): return  # a screen without the layout copy
-	var other := &"character"
-	if not FileAccess.file_exists("res://scenes/swf/%s.json" % other): return
-	var layout: Dictionary = SwfScreen.layout_of(other)
-	var root: String = String(layout.get("screen_root", ""))
-	var sourceMc := root + "/robotStage1/robotMc"
-	var robotMap: Transform2D = _screen.stage_matrix_of(_robotMc) \
-		* _matrix_at(layout, sourceMc).affine_inverse()
-	var panelMap: Transform2D = _screen.stage_matrix_of(__containerMc + "/Art_clothPanel0") \
-		* _matrix_at(layout, root + "/Art_clothPanel0").affine_inverse()
-	var tipRoot: String = String(_screen.layout.get("screen_root", "")) + "/"
-	var robotZero := _robotMc + "/robot0"
-	var robotGolden: String = _screen.golden_path_of(robotZero).trim_suffix("/robot0") \
-		+ "/robot" + str(robotId)
-	var panelGolden: String = _screen.golden_path_of(__containerMc + "/Art_clothPanel0")
-	_screen.import_subtree(other, root + "/Art_clothPanel" + str(robotId), tipRoot + panel, panelMap,
-		panelGolden)
-	_screen.import_subtree(other, sourceMc + "/robot" + str(robotId), tipRoot + robot, robotMap,
-		robotGolden)
-	# The library instances have no track of the tip's capture clock; the tip's recorded
-	# robot0 and panel0 do, so their pop-up (`changeRobot` at the pane's opening frame) is
-	# what the picked parts follow here.
-	_screen.adopt_track(panel, __containerMc + "/Art_clothPanel0")
-	_screen.adopt_track(robot, robotZero)
-	_replace_preview(robotId, robot)
-
-
-## The tip's own recorded robot clip, not character select's (different children/pose):
-## show the reference capture's picture at the imported root, whose track still runs.
-func _replace_preview(robotId: int, robot: String) -> void:
-	if not FileAccess.file_exists(TIP_ART): return
-	var data = JSON.parse_string(FileAccess.get_file_as_string(TIP_ART))
-	if not data is Dictionary or not data.has(str(robotId)): return
-	var piece: Dictionary = data[str(robotId)].get("preview", {})
-	if piece.is_empty(): return
-	var tipRoot: String = String(_screen.layout.get("screen_root", "")) + "/"
-	var path := tipRoot + robot + "/swfPreview"
-	if _screen.has_instance(robot + "/swfPreview"):
-		# A second tip (DRESS UP after the captured one) reuses the screen's instance; the
-		# previous tip's last frame hid the still, so show it again for this opening.
-		_preview = robot + "/swfPreview"
-		_screen.set_shown(_preview, true)
-		return
-	var entry := {"path": path, "parent": tipRoot + robot, "golden_path": piece.get("golden_path", path),
-		"kind": "movie_clip", "name": "swfPreview", "role": "piece", "frame": 1,
-		"total_frames": 1, "effective_visible": true,
-		"stage_matrix": piece["at"], "render_bounds": piece["render_bounds"], "no_dump": true}
-	_screen.add_piece(entry, {"1": piece})
-	_preview = robot + "/swfPreview"
-	# The still is the reference capture's pose: keep it behind the imported clip, whose
-	# body/hat sequences are the original idle loop (`onClickIcon` restarts them too), and
-	# drop it once the pane has popped so the live clip is the only robot drawn.
-	var node: Node2D = _screen.node_for(path)
-	if node != null: node.get_parent().move_child(node, 0)
-
-
-## A layout entry's recorded stage matrix.
-static func _matrix_at(layout: Dictionary, path: String) -> Transform2D:
-	for entry: Dictionary in layout.get("nodes", []):
-		if String(entry.path) == path and entry.get("stage_matrix") is Array:
-			var m: Array = entry.stage_matrix
-			return Transform2D(Vector2(m[0], m[1]), Vector2(m[2], m[3]), Vector2(m[4], m[5]))
-	return Transform2D.IDENTITY
+	if robotId <= 0: return
+	_screen.set_shown(_robotMc + "/robot" + str(robotId), true)
+	_screen.set_shown(__containerMc + "/Art_clothPanel" + str(robotId), true)
+	_screen.set_shown(_robotMc + "/robot0", false)
 
 
 ## `initClothPanel`: the panel is added to `__containerMc`. `_clothesPanel.x = 142; y = 214`
@@ -381,9 +314,6 @@ func delUnlockAnimaPanel() -> void:
 ## `onLastFrameHandler` (the tip clip's last-frame script)
 func onLastFrameHandler() -> void:
 	# `this.__mc.stop()`: the recorded timeline stops there already.
-	if _preview != "":
-		_screen.set_shown(_preview, false)
-		_preview = ""
 	if _unlockAnimaPanel:
 		_unlockAnimaPanel.startPlay()
 

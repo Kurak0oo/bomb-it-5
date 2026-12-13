@@ -121,7 +121,20 @@ SCREENS = {
                                + [f'icon{i}' for i in range(1, 7)] + [f'hat{i}' for i in range(1, 7)]),
               'live_text': ('kill', 'time', 'difficulity', 'levelScore', 'total', 'LevelOver_1', 'LevelOver_2',
                             'scoreText'),
-              'extra': {'unlock-tip': ['class:UI_UNLOCK_TIP'], 'loss-score': ['title/title4']},
+              'extra': {'unlock-tip': ['class:UI_UNLOCK_TIP'], 'loss-score': ['title/title4'],
+                        # Every robot's own tip robot clip and clothes panel, from that
+                        # robot's own recording of the original: `results-robot<N>/unlock-tip`
+                        # is another case's capture (layout.py `split_extra`). The tip's
+                        # robot is the tip symbol at the tip's capture (front, stopped); the
+                        # character-select capture of the same clip is the robot turned
+                        # around, so it cannot stand in.
+                        **{f'results-robot{n}/unlock-tip': [f'robot{n}', f'class:Art_clothPanel{n}']
+                           for n in range(1, 8)}},
+              # The tip's P1 button is drawn as a frame sequence (its glow animates) with the
+              # recorded robot 0 head baked into the render; the live `robotHeadMc` child
+              # (UnlockTipScreen.initSetting) draws the picked robot's head over it, so the
+              # baked robot 0 head must not be in the button art.
+              'art_hide': {'robotBtn1': ['/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc']},
               'art_from': {'loss-score': ['restartBtn']},
               # Godot opens this screen itself (a dev launch with the recorded points), at
               # the timeline index each capture was taken at.
@@ -309,6 +322,19 @@ def _matches(node, relative, selector):
     return relative.rsplit('/', 1)[-1].split('@')[0] == selector
 
 
+def split_extra(key, case):
+    """A capture of `case` (the usual), or `case/capture`, a part recorded in another
+    case's capture (the tip's per-robot clips from results-robot<N>)."""
+    source, sep, capture = key.partition('/')
+    return (source, capture) if sep else (case, key)
+
+
+def extra_timeline_path(case, key):
+    """The timeline record_screen.py timeline writes for an extra part: the screen's own
+    golden directory, one file per part (`capture` or `case.capture`)."""
+    return GOLDENS / case / f'{key.replace("/", ".") if "/" in key else key}.timeline.json'
+
+
 def _class_segments(nodes, prefixes):
     if not prefixes:
         return nodes
@@ -451,7 +477,8 @@ def build(name, spec):
     # other robots' panels) come from other captures of the same case; they start hidden.
     extra_paths = set()
     for extra_capture, selectors in spec.get('extra', {}).items():
-        extra = _unique_paths([n for n in golden_io.load(GOLDENS / case / f'{extra_capture}.json')['nodes']
+        source_case, source_capture = split_extra(extra_capture, case)
+        extra = _unique_paths([n for n in golden_io.load(GOLDENS / source_case / f'{source_capture}.json')['nodes']
                                if n.get('kind') != 'stage'])
         extra = _class_segments(extra, prefixes)
         extra_by_path = {n['path']: n for n in extra}
@@ -521,7 +548,7 @@ def build(name, spec):
     states = json.loads(states_path.read_text(encoding='utf-8'))['states'] if states_path.is_file() else {}
     sequences = {}
     # Parts from other captures loop on their own timeline (record_screen.py timeline).
-    extra_timelines = {c: Timeline.load(GOLDENS / case / f'{c}.timeline.json') for c in spec.get('extra', {})}
+    extra_timelines = {c: Timeline.load(extra_timeline_path(case, c)) for c in spec.get('extra', {})}
 
     def tl(path):
         node = by_path.get(path, {})
@@ -667,6 +694,10 @@ def build(name, spec):
             # Every frame of a widget clip is rendered (selected, disabled, …): its screen
             # controller shows them with set_frame, as the AS3 does with gotoAndStop.
             entry['widget_frames'] = list(range(1, int(node['total_frames']) + 1))
+        if segment_name(path) in spec.get('art_hide', {}):
+            # Rendered without these children: the live child draws them instead (the
+            # unlock tip's P1 head; record_screen.py art's `hide`).
+            entry['art_hide'] = spec['art_hide'][segment_name(path)]
         if path in frame_sequences:
             entry['frame_sequences'] = frame_sequences[path]
         if path in art_from:

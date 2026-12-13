@@ -2,9 +2,10 @@ extends SceneTree
 ## The dress-up panel after a game shows the robot the player picked, not robot 0, for every
 ## pick and on every result path (level win, loss, game win, game over). `UnlockTipScreen`
 ## and `ClothesPanel` read `GameModel.P1Robot` (`session.robot`); the tip's recorded screen
-## held robot 0's `robotMc` frame and `Art_clothPanel0` only, so `UnlockTipScreen.selectRobotBtn`
-## now brings the picked robot's library clip and panel in from the character-select capture
-## (`CharacterSelectUI.setRobotClothPanel` records the same classes for every robot).
+## held robot 0's `robotMc` frame and `Art_clothPanel0` only; each robot's own tip robot clip
+## and panel are recorded from that robot's capture (`results-robot<N>/unlock-tip`, laid out
+## as `robotMc/robot<N>` and `Art_clothPanel<N>`), so `selectRobotBtn` shows the tip's own
+## symbol at the tip's own pose, not character select's turned-around capture of it.
 ##
 ## Also checks that wearing a look in the tip is the picked robot's look in the next round,
 ## and that the AI seats' looks are untouched.
@@ -64,6 +65,12 @@ func _check_tip_art() -> void:
 	var data = JSON.parse_string(FileAccess.get_file_as_string(TIP_ART))
 	_expect(data is Dictionary, "the tip art file holds the per-robot entries")
 	if not data is Dictionary: return
+	# The tip button's art is rendered without its head (`art_hide`), so the head drawn is
+	# this clip for every robot, robot 0 included.
+	for robot in 8:
+		var entry: Dictionary = data.get(str(robot), {})
+		_expect(entry.get("head") is Dictionary and not entry.head.is_empty(),
+			"score_tip_art.json has robot %d's P1 head" % robot)
 	for robot in range(1, 8):
 		var entry: Dictionary = data.get(str(robot), {})
 		_expect(entry.get("button") is Dictionary and not entry.button.is_empty(),
@@ -146,14 +153,23 @@ func _check_tip(score: Node2D, robot: int, where: String) -> void:
 		"%s's P1 head shows robot %d (frame %d)" % [where, robot, robot + 1])
 	if robot > 0:
 		_expect(not score.is_shown(robot_mc + "/robot0"), "%s hides the recorded robot 0 preview" % where)
-		# The recorded preview is baked robot 0; the SWF art pass supplies the picked robot's
-		# clip, whose reference face layer (eyes and mouth) draws under the imported look.
-		var preview := robot_path + "/swfPreview"
-		_expect(score.has_instance(preview) and score.is_shown(preview),
-			"%s draws the SWF-rendered preview of robot %d" % [where, robot])
+		# The tip's own robot clip from that robot's recording, not character select's capture
+		# of the same class (which shows the robot turned around).
+		var preview_rec: Dictionary = score._by_path_rec.get(
+			String(score.layout.get("screen_root", "")) + "/" + robot_path, {})
+		var preview_from := String(preview_rec.get("entry", {}).get("from_capture", ""))
+		_expect(preview_from.begins_with("results-robot%d/" % robot),
+			"%s's robot %d preview is the tip's own capture (from %s)" % [where, robot, preview_from])
+		var full := String(score.layout.get("screen_root", "")) + "/" + robot_path + "/"
+		var drawn := false
+		for rec: Dictionary in score._records:
+			if String(rec.path).begins_with(full) and int(rec.get("shown_art", -1)) >= 0:
+				drawn = true
+				break
+		_expect(drawn, "%s draws robot %d's own clip art" % [where, robot])
 		# The face layer differs per robot in the SWF (`head` on 1 and 3, the eye `hatMc` on 2):
-		# whichever one the reference capture has must be the imported clip's own layer, at
-		# the recorded frame.
+		# whichever one the reference capture has must be the tip clip's own layer, at the
+		# recorded frame.
 		var face := ""
 		var want_head := -1
 		for child: String in ["head", "hatMc"]:
@@ -331,7 +347,7 @@ func _click_hit(score: Node2D, instance: String) -> void:
 ## A generated node's stage matrix against the recorded reference capture's (0.5 position,
 ## 0.001 scale, like compare.py's tolerance).
 func _expect_matrix(score: Node2D, robot: int, instance: String, label: String) -> void:
-	if robot == 0: return  # robot 0 is the screen's own recording, not an imported node
+	if robot == 0: return  # robot 0 is the screen's own recording, not a per-robot part
 	var golden_path := "res://tests/goldens/results-robot%d/unlock-tip.json" % robot
 	if not GoldenFile.exists(golden_path): return
 	var golden: Dictionary = GoldenFile.load_json(golden_path)
@@ -350,7 +366,7 @@ func _expect_matrix(score: Node2D, robot: int, instance: String, label: String) 
 
 
 ## The first recorded `currentFrame` of a node's track (the frame `gotoAndPlay(1)` starts
-## at; the character capture's robot clips start on frame 2, robot 0 on 1).
+## at; the tip's robot clips start where their own capture first showed them).
 func _first_track_frame(score: Node2D, instance: String) -> int:
 	var full: String = String(score.layout.get("screen_root", "")) + "/" + instance
 	var rec: Dictionary = score._by_path_rec.get(full, {})
