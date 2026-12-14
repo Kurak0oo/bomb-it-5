@@ -404,7 +404,7 @@ def _record_extra_timeline(target_case, source_case, case, screen, spec, root, k
                  if spec.get('root_class') and n.get('class') == spec['root_class']), root)
     tops = [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/') and any(
         layouts._matches(n, n['path'][len(root) + 1:], s) for s in selectors)]
-    widgets = [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/')
+    widgets = [] if '/' in key else [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/')
                and n['path'].rsplit('/', 1)[-1].split('@')[0] in spec.get('widgets', ())
                and (n.get('total_frames') or 1) > 1
                and not any(n['path'] == top or n['path'].startswith(top + '/') for top in tops)]
@@ -568,6 +568,31 @@ TIP_BUTTON = '/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1'
 SCORE_HEAD = '/root1/__mainMc/GameMc/@0/@0/p1head'
 
 
+def _strip_filter_fringe(file):
+    """Remove the low-alpha tint the piece render leaves around a clip whose parent has a
+    filter (the tip button's blue drop shadow bleeds into `robotHeadMc`'s antialiased edge;
+    the original draws the head inside the button, so its edge is the head's own white
+    glow). Only shadow-tinted edge pixels are recoloured; hair and opaque pixels stay."""
+    image = Image.open(file).convert('RGBA')
+    pixels = image.load()
+    for y in range(image.height):
+        for x in range(image.width):
+            r, g, b, a = pixels[x, y]
+            if a == 0 or a == 255:
+                continue
+            # The button's drop shadow is the blue-green (0, 98, 152); the head's own glow
+            # is white, its hair green (blue < green) and the purple heads' hair red-heavy.
+            if r < 48 and 60 <= g <= 170 and b >= 120:
+                pass
+            elif r < 20 and g < 30 and b > 200:
+                pass
+            else:
+                continue
+            # Give the shadow-tinted edge the head glow's colour; keep the soft alpha.
+            pixels[x, y] = (255, 255, 255, int(a * 0.8))
+    image.save(file)
+
+
 def _tip_piece(meta, matrix, frame=None):
     """One SWF-rendered tip clip: the player's piece metadata plus the node's stage matrix."""
     out = dict(meta)
@@ -636,10 +661,18 @@ def record_tip_art(_case_name, player_path, swf):
         try:
             # The head clip alone (`initSetting` addresses it), rendered at the capture with
             # its children at the frames they show then: `piece` does not restart them. The
-            # button's own art is rendered without this head (`score` layout `art_hide`), so
-            # the head drawn for every robot is this one, the picked robot's.
-            file = target / f'tip-head-{robot}.png'
-            entry['head'] = _tip_render(p, TIP_HEAD, file)
+            # tip draws it at ~0.92x, so render it at 1x like the score head: a 3x render
+            # downsampled to 1x leaves a pale fringe on its white outline that the
+            # original's 1x capture does not have. The button's own art is rendered without
+            # this head (`score` layout `art_hide`), so the head drawn for every robot is
+            # this one, the picked robot's.
+            head_player, _head_dump = _tip_replay(case, player_path, swf, 'unlock-tip', scale=1)
+            try:
+                file = target / f'tip-head-{robot}.png'
+                entry['head'] = _tip_render(head_player, TIP_HEAD, file)
+                _strip_filter_fringe(file)
+            finally:
+                head_player.close()
             entry['head']['pack'] = 'score'
             total += 1
             if robot == 0:
@@ -808,7 +841,16 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
             for node in sequences:
                 if index in node.get('art_frames', []):
                     entry = pieces.setdefault(node['path'], {'frames': {}})
-                    stored = _store(p, node['path'], target, tmp, seen, hide=node.get('art_hide'))
+                    # A hidden unlock burst follows its visible sibling's clip frame at this
+                    # index (layout.py `burst_follow`): same symbol, own transform.
+                    frame = None
+                    if node.get('burst_follow'):
+                        # Same symbol and lockstep as the visible sibling; its frame-start
+                        # index was recorded by layout.py `burst_frame_start`.
+                        total = max(1, int(node.get('total_frames', 1)))
+                        start = int(node.get('burst_frame_start', 0))
+                        frame = 1 + max(0, min(index - start, total - 1))
+                    stored = _store(p, node['path'], target, tmp, seen, frame, node.get('art_hide'))
                     if stored:
                         entry['frames'][str(index)] = stored
             # A widget at the frame it shows there, as it plays (no gotoAndStop).

@@ -33,6 +33,9 @@ import golden_io  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 GOLDENS = ROOT / 'tests' / 'goldens'
 OUT = ROOT / 'scenes' / 'swf'
+## Longest symbol loop of the tip robots (the `@8` effect clip is 123 frames): each robot's
+## own part recording is capped to it (`Timeline.limit`), instead of the screen's 600.
+ROBOT_PART_PERIOD = 123
 
 # Screen -> golden capture, the class of its root clip, and its interactive instances.
 SCREENS = {
@@ -549,6 +552,12 @@ def build(name, spec):
     sequences = {}
     # Parts from other captures loop on their own timeline (record_screen.py timeline).
     extra_timelines = {c: Timeline.load(extra_timeline_path(case, c)) for c in spec.get('extra', {})}
+    # Each robot's tip clip is a separate part recording; its own loop (the original's lcm is
+    # 2829, the screen's cap 600) mostly repeats an idle. Keep one longest-symbol period so
+    # the committed layout stays small; the capture and the tip's first seconds are inside it.
+    for c, x in extra_timelines.items():
+        if x is not None and c.startswith('results-robot'):
+            x.limit(ROBOT_PART_PERIOD)
 
     def tl(path):
         node = by_path.get(path, {})
@@ -735,6 +744,33 @@ def build(name, spec):
                 e.pop('initially_hidden', None)
             else:
                 del e['parent_frame']
+    # Unlock bursts: the recorded case unlocked one look, so only `unlockAnima1` was on the
+    # display list and has art; the other bursts are hidden there. They are the same
+    # `Part__` symbol and the panel plays them together, so give each hidden burst the
+    # visible sibling's art frames; the art pass renders it at the sibling's frame
+    # (record_screen.py `burst_follow`), at the hidden node's own transform.
+    by_parent_seq = {}
+    for n in layout_nodes:
+        if n.get('role') == 'sequence' and n.get('from_capture'):
+            by_parent_seq.setdefault(n['parent'], []).append(n)
+    for n in layout_nodes:
+        if n.get('role') != 'sequence' or n.get('art_frames') or not n.get('from_capture'):
+            continue
+        for other in by_parent_seq.get(n['parent'], []):
+            if other is n or not other.get('art_frames'): continue
+            if other.get('class') == n.get('class') and str(n.get('class', '')).startswith('BOMBIT5UI_fla::Part__'):
+                n['art_frames'] = list(other['art_frames'])
+                n['burst_follow'] = other.get('golden_path', other['path'])
+                # The visible sibling's clip frame changes from 1 to 2 at the first play
+                # index; the hidden bursts play in lockstep (`UnlockAnimaPanel.startPlay`).
+                follow_tl, follow_key = tl(other['path']), key(other['path'])
+                n['burst_frame_start'] = 0
+                for index in other['art_frames']:
+                    state = follow_tl.state(follow_key, index) if follow_tl else None
+                    if state is not None and len(state) > 7 and int(state[7]) == 2:
+                        n['burst_frame_start'] = max(0, index - 1)
+                        break
+                break
     layout_nodes, edits = _apply_owner_edits(name, screen_root, layout_nodes, by_path)
     # A visible node with no bounds draws nothing (an empty sprite: char 295 in the title
     # screen is one frame with zero placements). Asking the reference player for such a
