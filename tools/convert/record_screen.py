@@ -382,20 +382,29 @@ def record_timeline(case_name, player_path, swf):
               f'period {period}{" (capped)" if capped else ""}; {moving}/{len(tracks)} nodes change '
               f'-> {target.relative_to(ROOT)}')
         for extra_capture, selectors in spec.get('extra', {}).items():
-            _record_extra_timeline(case_name, case, screen, spec, root, extra_capture, selectors, player_path, swf)
+            # `capture` is this case's capture; `case/capture` is a part recorded in another
+            # case (the tip's per-robot clips from results-robot<N>/unlock-tip).
+            source_case, source_capture = layouts.split_extra(extra_capture, case_name)
+            source = case if source_case == case_name else load_case(source_case)
+            _record_extra_timeline(case_name, source_case, source, screen, spec, root,
+                                   extra_capture, source_capture, selectors, player_path, swf)
 
 
-def _record_extra_timeline(case_name, case, screen, spec, root, capture, selectors, player_path, swf):
+def _record_extra_timeline(target_case, source_case, case, screen, spec, root, key, capture, selectors,
+                           player_path, swf):
     """A part from another capture (a robot shown after its icon was clicked, the unlock tip)
     plays on its own timeline: recorded from the frame it shows (index 0), through its
     capture (`capture_index`), and one period after it with no further input, which loops.
     The screen's widget clips are recorded on that timeline too (`widgets`): a widget may
     show another frame there that animates (the selected robot's icon), which plays on this
     capture's clock (layout.py `frame_sequences`)."""
-    golden = golden_io.load(GOLDENS / case_name / f'{capture}.json')
+    golden = golden_io.load(GOLDENS / source_case / f'{capture}.json')
+    # The source capture's screen root (same class; another case may sit at another path).
+    root = next((n['path'] for n in golden['nodes']
+                 if spec.get('root_class') and n.get('class') == spec['root_class']), root)
     tops = [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/') and any(
         layouts._matches(n, n['path'][len(root) + 1:], s) for s in selectors)]
-    widgets = [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/')
+    widgets = [] if '/' in key else [n['path'] for n in golden['nodes'] if n['path'].startswith(root + '/')
                and n['path'].rsplit('/', 1)[-1].split('@')[0] in spec.get('widgets', ())
                and (n.get('total_frames') or 1) > 1
                and not any(n['path'] == top or n['path'].startswith(top + '/') for top in tops)]
@@ -444,16 +453,16 @@ def _record_extra_timeline(case_name, case, screen, spec, root, capture, selecto
             sample(p.display()['nodes'], p.frame - first_present)
     finally:
         p.close()
-    out = {'schema': 'bombit5-screen-timeline-v2', 'screen': screen, 'case': case_name, 'capture': capture,
-           'root': root, 'extra': True, 'tops': tops, 'widgets': widgets, 'from_shown': True, 'capture_index': capture_index,
-           'period': period, 'shown_before_capture': capture_index,
+    out = {'schema': 'bombit5-screen-timeline-v2', 'screen': screen, 'case': source_case, 'capture': capture,
+           'part': key, 'root': root, 'extra': True, 'tops': tops, 'widgets': widgets, 'from_shown': True,
+           'capture_index': capture_index, 'period': period, 'shown_before_capture': capture_index,
            'state': ['a', 'b', 'c', 'd', 'tx', 'ty', 'visible', 'frame', 'character', 'alpha', 'colour', 'filters'],
            'note': 'An extra part, from the frame it shows (index 0) through its capture and one period '
                    'after it with no input.',
            'tracks': tracks}
-    target = GOLDENS / case_name / f'{capture}.timeline.json'
+    target = layouts.extra_timeline_path(target_case, key)
     golden_io.write_text(target, json.dumps(out, separators=(',', ':'), sort_keys=True) + '\n')
-    print(f'{screen}/{capture}: extra parts shown {capture_index} frames before the capture, then loop over {period}')
+    print(f'{screen}/{key}: extra parts shown {capture_index} frames before the capture, then loop over {period}')
 
 
 # ------------------------------------------------------------------ states
@@ -575,6 +584,61 @@ def _tip_replay(case, player_path, swf, capture, scale=SCALE):
     return p, p.display()
 
 
+def _tip_head(p, dump, file):
+    """The P1 head `robotHeadMc` as the original composites it inside `robotBtn1`.
+
+    `piece` of the head alone still draws it through the button's DropShadowFilter, whose
+    blue then rims the head's edge; in the original that shadow lies under the opaque box.
+    Building the head's class on its own loses its instance GlowFilter (the white outline).
+    So the whole button is rendered twice at the capture, with and without the head
+    (`piece ... - <head>`): every pixel the head does not change is identical, and the head
+    piece is the with-head render's pixels where the two differ (head, glow, and any shadow
+    the head casts past the box), cropped. Pixels are only selected, never recoloured."""
+    import numpy as np
+    head = {n['path']: n for n in dump['nodes']}.get(TIP_HEAD)
+    if head is None:
+        raise SystemExit(f'{TIP_HEAD} is not on the unlock-tip display list')
+    with_file = file.with_name(file.stem + '-with.png')
+    without_file = file.with_name(file.stem + '-without.png')
+    try:
+        # Headless first: `piece` hides the head without dropping the button's cached filter
+        # bitmap, so a headless render after a with-head one is the stale with-head image
+        # (probe 2026-12-14: 1986 pixels differ in this order, 0 in the other).
+        without_meta = p.piece(TIP_BUTTON, without_file, None, [TIP_HEAD])
+        with_meta = p.piece(TIP_BUTTON, with_file)
+        if float(with_meta['scale']) != 1.0 or float(without_meta['scale']) != 1.0:
+            raise SystemExit('the P1 head is rendered at player scale 1')
+        a = np.asarray(Image.open(with_file).convert('RGBA'))
+        b_img = np.asarray(Image.open(without_file).convert('RGBA'))
+        ox, oy = with_meta['pixel_origin']
+        bx, by = without_meta['pixel_origin']
+        b = np.zeros_like(a)
+        # The headless render on the with-head render's pixel grid (its bounds may be smaller).
+        dx, dy = int(bx - ox), int(by - oy)
+        h, w = b_img.shape[:2]
+        y0, x0 = max(0, dy), max(0, dx)
+        y1, x1 = min(a.shape[0], dy + h), min(a.shape[1], dx + w)
+        if y1 > y0 and x1 > x0:
+            b[y0:y1, x0:x1] = b_img[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+        changed = np.any(a != b, axis=2)
+        if not changed.any():
+            raise SystemExit('the P1 head changes no pixel of its button')
+        ys, xs = np.nonzero(changed)
+        top, bottom, left, right = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        out = np.where(changed[..., None], a, 0).astype(np.uint8)[top:bottom, left:right]
+        Image.fromarray(out, 'RGBA').save(file)
+    finally:
+        with_file.unlink(missing_ok=True)
+        without_file.unlink(missing_ok=True)
+        Path(f'{with_file}.json').unlink(missing_ok=True)
+        Path(f'{without_file}.json').unlink(missing_ok=True)
+    origin = [int(ox + left), int(oy + top)]
+    size = [int(right - left), int(bottom - top)]
+    return {'file': file.name, 'pixel_origin': origin, 'pixel_size': size, 'scale': 1.0,
+            'render_bounds': [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]],
+            'at': list(head['stage_matrix']), 'golden_path': TIP_HEAD}
+
+
 def _tip_render(p, golden, file, frame=None, hide=None):
     """One clip of the replayed capture, rendered by `piece` at its stage matrix."""
     node = {n['path']: n for n in p.display()['nodes']}.get(golden)
@@ -590,19 +654,22 @@ def _tip_render(p, golden, file, frame=None, hide=None):
 def record_tip_art(_case_name, player_path, swf):
     """The unlock tip's and score screens' per-robot clips, rendered from the SWF (`piece`).
 
-    The generated score screen holds robot 0's baked button/robot/P1 head only; the tip's
-    robotMc frames 1..8 and its whole robotBtn1, and the score screens' p1head frames
-    (`PlayerScoreUI.initData` / `OnePGameOverUI.initData`), are other library children.
-    Replay each recorded results-robot<N> case to its unlock-tip capture for the picked
-    robot's preview and selected P1 button, then to win-score and loss-score for the score
-    screen's two p1head eye states. The first capture also writes `robotHeadMc`'s stage
-    matrix, class and total frames under `robot_head`.
+    The generated score screen holds robot 0's baked button/robot/P1 head only; each robot's
+    tip robot clip and panel come from its own recording (`score` layout `extra`,
+    `results-robot<N>/unlock-tip`). This pass renders the P1 head `robotBtn1/robotHeadMc`
+    for every robot 0-7 (the button's own art is rendered without it, `art_hide`), the
+    picked robot's whole selected button (fallback) and preview for 1-7, and the score
+    screens' p1head frames (`PlayerScoreUI.initData` / `OnePGameOverUI.initData`). The first
+    capture also writes `robotHeadMc`'s stage matrix, class and total frames under
+    `robot_head`.
     """
     target = PACK / 'score'
     target.mkdir(parents=True, exist_ok=True)
     out, total = {}, 0
-    for robot in range(1, 9):
-        case_name = f'results-robot{robot}'
+    for robot in range(0, 9):
+        # Robot 0's pick is the `results` case (it plays robot 0); only its P1 head is needed
+        # (the tip's own robot0 and score head are in the generated screen already).
+        case_name = 'results' if robot == 0 else f'results-robot{robot}'
         if not (ROOT / 'tools' / 'compare' / 'cases' / f'{case_name}.json').is_file():
             continue
         case = load_case(case_name)
@@ -622,19 +689,32 @@ def record_tip_art(_case_name, player_path, swf):
             }
         tmp = Path(tempfile.mkdtemp(prefix='bombit5-tip-'))
         try:
+            # The head clip alone (`initSetting` addresses it), rendered at the capture with
+            # its children at the frames they show then: `piece` does not restart them. The
+            # tip draws it at ~0.92x, so render it at 1x like the score head: a 3x render
+            # downsampled to 1x leaves a pale fringe on its white outline that the
+            # original's 1x capture does not have. The button's own art is rendered without
+            # this head (`score` layout `art_hide`), so the head drawn for every robot is
+            # this one, the picked robot's.
+            head_player, head_dump = _tip_replay(case, player_path, swf, 'unlock-tip', scale=1)
+            try:
+                file = target / f'tip-head-{robot}.png'
+                entry['head'] = _tip_head(head_player, head_dump, file)
+            finally:
+                head_player.close()
+            entry['head']['pack'] = 'score'
+            total += 1
+            if robot == 0:
+                out[str(robot)] = entry
+                continue
             file = target / f'tip-preview-{robot}.png'
             entry['preview'] = _tip_render(p, TIP_PREVIEW % robot, file)
-            total += 1
-            # The head clip alone (`initSetting` addresses it): the picked robot's face over
-            # the recorded button, whose own frames keep the box's glow and eye animation.
-            file = target / f'tip-head-{robot}.png'
-            entry['head'] = _tip_render(p, TIP_HEAD, file)
-            entry['head']['pack'] = 'score'
             total += 1
             # The whole selected P1 button, rendered from this robot's capture: its head clip is
             # part of the button, so the picked robot's face and glow come with it. The capture
             # is on frame 3 (`selectRobotBtn`); rendering the clip at that frame would restart
-            # its children, so the current frame is rendered as it stands.
+            # its children, so the current frame is rendered as it stands. Fallback only: the
+            # button's own sequence art is headless (`art_hide`).
             file = target / f'tip-button-{robot}.png'
             entry['button'] = {'3': _tip_render(p, TIP_BUTTON, file)}
             total += 1
@@ -764,6 +844,9 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
     frames = {}
     main_index = (layout.get('timeline') or {}).get('capture_index', 0)
     for where, nodes in by_capture.items():
+        # `where` is a capture of this case, or `case/capture` of another case's recording.
+        source_case, source_capture = layouts.split_extra(where, case['name'])
+        source = case if source_case == case['name'] else load_case(source_case)
         p = Player(player_path, swf)
         tmp = Path(tempfile.mkdtemp(prefix='bombit5-frames-'))
         own = (layout.get('extra_timelines') or {}).get(where)
@@ -787,7 +870,16 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
             for node in sequences:
                 if index in node.get('art_frames', []):
                     entry = pieces.setdefault(node['path'], {'frames': {}})
-                    stored = _store(p, node['path'], target, tmp, seen)
+                    # A hidden unlock burst follows its visible sibling's clip frame at this
+                    # index (layout.py `burst_follow`): same symbol, own transform.
+                    frame = None
+                    if node.get('burst_follow'):
+                        # Same symbol and lockstep as the visible sibling; its frame-start
+                        # index was recorded by layout.py `burst_frame_start`.
+                        total = max(1, int(node.get('total_frames', 1)))
+                        start = int(node.get('burst_frame_start', 0))
+                        frame = 1 + max(0, min(index - start, total - 1))
+                    stored = _store(p, node['path'], target, tmp, seen, frame, node.get('art_hide'))
                     if stored:
                         entry['frames'][str(index)] = stored
             # A widget at the frame it shows there, as it plays (no gotoAndStop).
@@ -800,7 +892,7 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
                         entry['frames'][str(index)] = stored
 
         try:
-            for line in single_steps(case, where):
+            for line in single_steps(source, source_capture):
                 p.command(line)
                 if from_shown and (sequences or widget_seqs or late) and line.startswith('step'):
                     if tops <= {(n['path'], n.get('class')) for n in p.display()['nodes']}:
@@ -811,14 +903,14 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
             index = p.frame - shown_at if from_shown and shown_at else 0
             base = index if where != capture else main_index
             # The player's own 3× frame at this capture: the comparison's resampling ceiling.
-            p.shot(target / f'reference-3x-{case["name"]}-{where}.png')
-            record_reference_3x(target, case['name'], where, player_path)
+            p.shot(target / f'reference-3x-{source["name"]}-{source_capture}.png')
+            record_reference_3x(target, source['name'], source_capture, player_path)
             present = {n['path'] for n in p.display()['nodes']}
             for node in nodes:
                 path = node['path']
                 if (node.get('from_capture') and node['role'] == 'piece' and 'art_index' not in node
                         and PLAYER_PATHS.get(path, path) in present):
-                    stored = _store(p, path, target, tmp, seen)
+                    stored = _store(p, path, target, tmp, seen, hide=node.get('art_hide'))
                     if stored:
                         pieces[path] = dict(stored, index=base)
             if (sequences or widget_seqs or late) and own and from_shown:
@@ -846,8 +938,9 @@ def _record_frames_and_extras(case, capture, layout, player_path, swf, pieces, s
                     # A hidden clip renders nothing (the HUD panel of a robot not in this round).
                     print(f'  note: {path} is hidden at the {where} capture; no frame art')
                     continue
+                hide = list(node.get('frames_hide') or []) + list(node.get('art_hide') or [])
                 for frame in node['widget_frames']:
-                    stored = _store(p, path, target, tmp, seen, frame, node.get('frames_hide'))
+                    stored = _store(p, path, target, tmp, seen, frame, hide or None)
                     if stored:
                         frames.setdefault(path, {})[str(frame)] = dict(stored, index=(index if from_shown else base + index) if where != capture else main_index)
         finally:

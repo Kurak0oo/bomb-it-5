@@ -1,4 +1,34 @@
 {
+ "0": {
+  "head": {
+   "at": [
+    0.91998291015625,
+    0.0,
+    0.0,
+    0.91998291015625,
+    372.5,
+    168.45
+   ],
+   "file": "tip-head-0.png",
+   "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
+   "pack": "score",
+   "pixel_origin": [
+    371,
+    165
+   ],
+   "pixel_size": [
+    54,
+    45
+   ],
+   "render_bounds": [
+    371,
+    165,
+    425,
+    210
+   ],
+   "scale": 1.0
+  }
+ },
  "1": {
   "button": {
    "3": {
@@ -14,16 +44,16 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     739,
-     408
+     729,
+     397
     ],
     "pixel_size": [
-     610,
-     263
+     620,
+     274
     ],
     "render_bounds": [
-     245.95,
-     135.55,
+     242.5,
+     131.85,
      450.3,
      224.3
     ],
@@ -43,20 +73,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1104,
-    480
+    371,
+    163
    ],
    "pixel_size": [
-    175,
-    165
+    54,
+    51
    ],
    "render_bounds": [
-    367.55,
-    159.35,
-    427.0,
-    215.65
+    371,
+    163,
+    425,
+    214
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -70,18 +100,18 @@
    "file": "tip-preview-1.png",
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotStage/robotMc/robot1",
    "pixel_origin": [
-    328,
+    345,
     725
    ],
    "pixel_size": [
-    433,
-    535
+    463,
+    528
    ],
    "render_bounds": [
-    108.0,
+    113.9,
     242.0,
-    254.8,
-    421.3
+    270.55,
+    418.75
    ],
    "scale": 3.0
   },
@@ -161,16 +191,16 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     739,
-     408
+     730,
+     399
     ],
     "pixel_size": [
-     610,
-     263
+     619,
+     272
     ],
     "render_bounds": [
-     245.95,
-     135.55,
+     242.9,
+     132.35,
      450.3,
      224.3
     ],
@@ -190,20 +220,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1096,
-    473
+    368,
+    160
    ],
    "pixel_size": [
-    192,
-    167
+    59,
+    51
    ],
    "render_bounds": [
-    364.7,
-    157.3,
-    429.8,
-    213.9
+    368,
+    160,
+    427,
+    211
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -217,18 +247,18 @@
    "file": "tip-preview-2.png",
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotStage/robotMc/robot2",
    "pixel_origin": [
-    327,
+    344,
     675
    ],
    "pixel_size": [
-    447,
-    586
+    463,
+    574
    ],
    "render_bounds": [
-    107.7,
+    113.6,
     225.25,
-    258.0,
-    421.35
+    270.25,
+    417.55
    ],
    "scale": 3.0
   },
@@ -308,16 +338,16 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     733,
-     402
+     730,
+     399
     ],
     "pixel_size": [
-     616,
-     269
+     619,
+     272
     ],
     "render_bounds": [
-     243.75,
-     133.4,
+     242.9,
+     132.35,
      450.3,
      224.3
     ],
@@ -337,20 +367,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1107,
-    485
+    372,
+    165
    ],
    "pixel_size": [
-    169,
-    150
+    52,
+    44
    ],
    "render_bounds": [
-    368.55,
-    161.0,
-    425.9,
-    212.1
+    372,
+    165,
+    424,
+    209
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -364,18 +394,18 @@
    "file": "tip-preview-3.png",
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotStage/robotMc/robot3",
    "pixel_origin": [
-    349,
+    338,
     698
    ],
    "pixel_size": [
-    417,
-    562
+    473,
+    549
    ],
    "render_bounds": [
-    115.25,
+    111.5,
     232.95,
-    256.45,
-    421.3
+    271.4,
+    416.7
    ],
    "scale": 3.0
   },
@@ -455,16 +485,16 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     736,
-     404
+     729,
+     397
     ],
     "pixel_size": [
-     613,
-     267
+     620,
+     274
     ],
     "render_bounds": [
-     244.75,
-     134.3,
+     242.5,
+     131.85,
      450.3,
      224.3
     ],
@@ -484,20 +514,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1096,
-    486
+    369,
+    165
    ],
    "pixel_size": [
-    192,
-    156
+    55,
+    47
    ],
    "render_bounds": [
-    364.85,
-    161.65,
-    429.7,
-    214.45
+    369,
+    165,
+    424,
+    212
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -511,18 +541,18 @@
    "file": "tip-preview-4.png",
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotStage/robotMc/robot4",
    "pixel_origin": [
-    356,
+    345,
     714
    ],
    "pixel_size": [
-    423,
-    542
+    463,
+    533
    ],
    "render_bounds": [
-    117.45,
+    113.8,
     238.05,
-    259.35,
-    419.95
+    270.45,
+    416.95
    ],
    "scale": 3.0
   },
@@ -602,18 +632,18 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     733,
-     402
+     729,
+     397
     ],
     "pixel_size": [
-     616,
-     1128
+     620,
+     1133
     ],
     "render_bounds": [
-     243.75,
-     133.4,
+     242.5,
+     131.85,
      450.3,
-     7758.9
+     7759.1
     ],
     "scale": 3.0
    }
@@ -631,20 +661,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1102,
-    491
+    372,
+    166
    ],
    "pixel_size": [
-    173,
-    1039
+    51,
+    44
    ],
    "render_bounds": [
-    366.95,
-    163.15,
-    425.45,
-    7751.15
+    372,
+    166,
+    423,
+    210
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -658,18 +688,18 @@
    "file": "tip-preview-5.png",
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotStage/robotMc/robot5",
    "pixel_origin": [
-    354,
+    343,
     714
    ],
    "pixel_size": [
-    408,
-    551
+    463,
+    542
    ],
    "render_bounds": [
-    116.8,
+    113.15,
     238.2,
-    255.2,
-    422.9
+    269.8,
+    419.7
    ],
    "scale": 3.0
   },
@@ -699,7 +729,7 @@
      483.05,
      92.45,
      545.85,
-     7734.35
+     7734.5
     ],
     "scale": 1.0
    },
@@ -728,7 +758,7 @@
      483.05,
      92.45,
      545.85,
-     7734.5
+     7733.85
     ],
     "scale": 1.0
    }
@@ -749,18 +779,18 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     736,
-     404
+     729,
+     397
     ],
     "pixel_size": [
-     613,
-     1126
+     620,
+     1133
     ],
     "render_bounds": [
-     244.75,
-     134.3,
+     242.5,
+     131.85,
      450.3,
-     7759.0
+     7759.1
     ],
     "scale": 3.0
    }
@@ -778,20 +808,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1102,
-    489
+    371,
+    166
    ],
    "pixel_size": [
-    180,
-    1041
+    54,
+    59
    ],
    "render_bounds": [
-    366.95,
-    162.5,
-    427.8,
-    7751.15
+    371,
+    166,
+    425,
+    225
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -846,7 +876,7 @@
      483.05,
      91.75,
      548.3,
-     7734.25
+     7734.5
     ],
     "scale": 1.0
    },
@@ -875,7 +905,7 @@
      483.05,
      91.75,
      548.3,
-     7734.5
+     7733.85
     ],
     "scale": 1.0
    }
@@ -896,18 +926,18 @@
     "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1",
     "pack": "score",
     "pixel_origin": [
-     733,
-     402
+     729,
+     397
     ],
     "pixel_size": [
-     616,
-     1128
+     620,
+     1133
     ],
     "render_bounds": [
-     243.75,
-     133.4,
+     242.5,
+     131.85,
      450.3,
-     7758.9
+     7759.1
     ],
     "scale": 3.0
    }
@@ -925,20 +955,20 @@
    "golden_path": "/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc",
    "pack": "score",
    "pixel_origin": [
-    1102,
-    499
+    372,
+    169
    ],
    "pixel_size": [
-    171,
-    1031
+    50,
+    40
    ],
    "render_bounds": [
-    366.95,
-    165.85,
-    424.8,
-    7751.15
+    372,
+    169,
+    422,
+    209
    ],
-   "scale": 3.0
+   "scale": 1.0
   },
   "preview": {
    "at": [
@@ -993,7 +1023,7 @@
      483.05,
      95.15,
      545.2,
-     7734.15
+     7734.5
     ],
     "scale": 1.0
    },
@@ -1022,7 +1052,7 @@
      483.05,
      95.15,
      545.2,
-     7734.5
+     7733.85
     ],
     "scale": 1.0
    }

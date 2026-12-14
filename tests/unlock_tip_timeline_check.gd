@@ -8,7 +8,9 @@ extends SceneTree
 ## (`scenes/swf/score.json`, capture `unlock-tip`): `Art_clothPanel0` / `robotMc/robot0`
 ## scale from ~0 to their capture size from frame 0 to frame 6, then bounce. The check
 ## steps the tip frame by frame and compares each sample with that recorded track, so it
-## fails if an imported library clip (robots 1-7) is drawn at full size on frame 1.
+## fails if a robot's own clip (robots 1-7, from `results-robot<N>/unlock-tip`) is drawn at
+## full size on frame 1. It also checks the recorded data itself: every robot's tip robot
+## clip comes from its own capture with every body/hat frame, not the character-select copy.
 ##
 ## Art leaves are only compared where the tip's own recorded clip has them; the test does
 ## not read pixels (the owner confirms UI, `docs/agents/worker.md`).
@@ -29,6 +31,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_check_tip_data()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	root.size = Vector2i(1280, 720)
 	app = load("res://scenes/main.tscn").instantiate()
@@ -43,6 +46,91 @@ func _run() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	print("%s: %d unlock tip timeline checks" % ["PASS" if failures == 0 else "FAIL", checks])
 	quit(0 if failures == 0 else 1)
+
+
+## The committed score layout holds every robot's tip robot clip and panel from that robot's
+## own capture, with the tip symbol and every outfit/hat frame: the character-select copy of
+## the same class is the robot turned around and cannot stand in.
+func _check_tip_data() -> void:
+	var path := "res://scenes/swf/score.json"
+	_expect(FileAccess.file_exists(path), "the score layout exists")
+	if not FileAccess.file_exists(path): return
+	var layout = JSON.parse_string(FileAccess.get_file_as_string(path))
+	_expect(layout is Dictionary, "the score layout parses")
+	if not layout is Dictionary: return
+	var tip := "UI_UNLOCK_TIP/containerMc"
+	var expected := {1: "robot2_special", 2: "robot3_special", 3: "robot4_special", 4: "robot5_special",
+		5: "robot6_special", 6: "robot7__special", 7: "robot8__special"}
+	var nodes: Array = layout.get("nodes", [])
+
+	var find := func(suffix: String) -> Dictionary:
+		for node: Dictionary in nodes:
+			if String(node.path).ends_with("/" + suffix): return node
+		return {}
+
+	for robot in range(1, 8):
+		var root: String = tip + "/robotStage/robotMc/robot%d" % robot
+		var entry: Dictionary = find.call(root)
+		_expect(not entry.is_empty(), "the tip has robot %d's robot clip" % robot)
+		if entry.is_empty(): continue
+		_expect(String(entry.get("from_capture", "")) == "results-robot%d/unlock-tip" % robot,
+			"robot %d's tip clip comes from its own capture (from %s)"
+			% [robot, entry.get("from_capture", "")])
+		_expect(String(entry.get("class", "")).find(expected[robot]) >= 0,
+			"robot %d's tip clip is the tip symbol %s (got %s)" % [robot, expected[robot], entry.get("class", "")])
+		var hat_key := root + ("/head/hatMc" if not find.call(root + "/head/hatMc").is_empty() else "/hatMc")
+		for piece: String in [root + "/bodyMc", hat_key]:
+			var rec: Dictionary = find.call(piece)
+			var total := int(rec.get("total_frames", 0))
+			var frames: Array = rec.get("widget_frames", [])
+			var every := total > 0 and frames.size() == total
+			for i in total:
+				if not every: break
+				every = int(frames[i]) == i + 1
+			_expect(every, "robot %d's %s has every frame (%d, got %s)"
+				% [robot, piece.get_file(), total, str(frames)])
+		var panel: Dictionary = find.call(tip + "/Art_clothPanel%d" % robot)
+		_expect(String(panel.get("from_capture", "")) == "results-robot%d/unlock-tip" % robot,
+			"robot %d's tip panel comes from its own capture (from %s)"
+			% [robot, panel.get("from_capture", "")])
+	# No part takes its first art from a degenerate render (TIP1: robot 5's tip body was
+	# rendered at the pane's first pop-in frame, scale 0.0004, and stretched over the screen).
+	var degenerate := []
+	for node: Dictionary in nodes:
+		if not String(node.path).contains("/UI_UNLOCK_TIP/"): continue
+		var frames: Array = node.get("art_frames", [])
+		var track: Array = node.get("track", [])
+		if frames.is_empty() or track.is_empty(): continue
+		var cap := String(node.get("timeline_of", ""))
+		var timeline: Dictionary = layout.get("extra_timelines", {}).get(cap, {}) if cap != "" \
+			else layout.get("timeline", {})
+		var full := _track_area(track, int(timeline.get("capture_index", 0)))
+		if full > 0.0 and _track_area(track, int(frames[0])) < 0.0025 * full:
+			degenerate.append(String(node.path).get_slice("/UI_UNLOCK_TIP/", 1))
+	_expect(degenerate.is_empty(), "no tip part's first art is a degenerate render (%d: %s)"
+		% [degenerate.size(), str(degenerate.slice(0, 4))])
+	var button: Dictionary = find.call(tip + "/robotBtn1")
+	var hidden: Array = button.get("art_hide", [])
+	var head_hidden := false
+	for p: String in hidden:
+		if p.ends_with("/robotHeadMc"): head_hidden = true
+	_expect(head_hidden, "the tip button art is rendered without its head (art_hide %s)" % str(hidden))
+	var tip_art = JSON.parse_string(FileAccess.get_file_as_string("res://scenes/swf/score_tip_art.json")) \
+		if FileAccess.file_exists("res://scenes/swf/score_tip_art.json") else null
+	for robot in 8:
+		_expect(tip_art is Dictionary and tip_art.get(str(robot), {}).get("head") is Dictionary,
+			"the tip art file has robot %d's P1 head" % robot)
+
+
+## A recorded track's drawn area (|det| of its stage matrix) at index `i`: the latest state
+## at or before it.
+static func _track_area(track: Array, i: int) -> float:
+	var state = null
+	for change: Array in track:
+		if int(change[0]) > i: break
+		state = change[1]
+	if not state is Array or state.size() < 4: return 0.0
+	return absf(float(state[0]) * float(state[3]) - float(state[1]) * float(state[2]))
 
 
 ## One robot: open the score screen with no unlocks (DRESS UP only, no automatic tip) and
@@ -88,8 +176,7 @@ func _check_robot(robot: int) -> void:
 		var sample := {"local": local,
 			"panel": _scale(score, panel), "preview": _scale(score, preview),
 			"button": _scale(score, button), "button_art": _art(score, button),
-			"robot_frame": score.get_frame(preview), "body_shown": score.is_shown(body),
-			"preview_shown": score.is_shown(preview + "/swfPreview")}
+			"robot_frame": score.get_frame(preview), "body_shown": score.is_shown(body)}
 		samples.append(sample)
 		if local >= final_i + 1: break
 		await process_frame
@@ -140,8 +227,22 @@ func _check_robot(robot: int) -> void:
 	_expect(float(first.button) < 0.75,
 		"robot %d's P1 button pops up with the pane (starts at %.3f)" % [robot, float(first.button)])
 	if robot > 0:
-		_expect(bool(first.preview_shown),
-			"robot %d keeps the reference preview still at the pane's opening" % robot)
+		var preview_rec: Dictionary = _rec(score, preview)
+		var from := String(preview_rec.get("entry", {}).get("from_capture", ""))
+		_expect(from.begins_with("results-robot%d/" % robot),
+			"robot %d's preview is the tip's own clip from its own capture (from %s)" % [robot, from])
+		_expect(_subtree_drawn(score, preview),
+			"robot %d's preview draws its own clip art at the pane's opening" % robot)
+
+
+## Whether any laid-out part inside `instance` has art chosen for the current frame (the
+## preview itself is a group: its sequence/piece children draw, not the group).
+static func _subtree_drawn(score, instance: String) -> bool:
+	var full: String = String(score.layout.get("screen_root", "")) + "/" + instance + "/"
+	for rec: Dictionary in score._records:
+		if String(rec.path).begins_with(full) and int(rec.get("shown_art", -1)) >= 0:
+			return true
+	return false
 
 
 ## The first recorded key of `rec`'s track where its scale reaches the node's capture size:

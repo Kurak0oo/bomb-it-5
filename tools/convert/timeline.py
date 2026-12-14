@@ -42,6 +42,18 @@ class Timeline:
         path = Path(path)
         return cls(golden_io.load(path)) if golden_io.exists(path) else None
 
+    def limit(self, period):
+        """Keep `period` frames after the capture (the part's idle loop) and drop the rest."""
+        end = self.data['capture_index'] + period
+        tracks = {}
+        for path, track in self.tracks.items():
+            clipped = [e for e in track if e[0] <= end]
+            tracks[path] = clipped or track[:1]
+        self.tracks = tracks
+        self.data['period'] = period
+        self.frames = self.data['capture_index'] + period + 1
+        self._index = {p: [e[0] for e in t] for p, t in self.tracks.items()}
+
     def state(self, path, i):
         track = self.tracks.get(path)
         if not track:

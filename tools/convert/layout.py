@@ -33,6 +33,9 @@ import golden_io  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 GOLDENS = ROOT / 'tests' / 'goldens'
 OUT = ROOT / 'scenes' / 'swf'
+## Longest symbol loop of the tip robots (the `@8` effect clip is 123 frames): each robot's
+## own part recording is capped to it (`Timeline.limit`), instead of the screen's 600.
+ROBOT_PART_PERIOD = 123
 
 # Screen -> golden capture, the class of its root clip, and its interactive instances.
 SCREENS = {
@@ -121,7 +124,20 @@ SCREENS = {
                                + [f'icon{i}' for i in range(1, 7)] + [f'hat{i}' for i in range(1, 7)]),
               'live_text': ('kill', 'time', 'difficulity', 'levelScore', 'total', 'LevelOver_1', 'LevelOver_2',
                             'scoreText'),
-              'extra': {'unlock-tip': ['class:UI_UNLOCK_TIP'], 'loss-score': ['title/title4']},
+              'extra': {'unlock-tip': ['class:UI_UNLOCK_TIP'], 'loss-score': ['title/title4'],
+                        # Every robot's own tip robot clip and clothes panel, from that
+                        # robot's own recording of the original: `results-robot<N>/unlock-tip`
+                        # is another case's capture (layout.py `split_extra`). The tip's
+                        # robot is the tip symbol at the tip's capture (front, stopped); the
+                        # character-select capture of the same clip is the robot turned
+                        # around, so it cannot stand in.
+                        **{f'results-robot{n}/unlock-tip': [f'robot{n}', f'class:Art_clothPanel{n}']
+                           for n in range(1, 8)}},
+              # The tip's P1 button is drawn as a frame sequence (its glow animates) with the
+              # recorded robot 0 head baked into the render; the live `robotHeadMc` child
+              # (UnlockTipScreen.initSetting) draws the picked robot's head over it, so the
+              # baked robot 0 head must not be in the button art.
+              'art_hide': {'robotBtn1': ['/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1/robotHeadMc']},
               'art_from': {'loss-score': ['restartBtn']},
               # Godot opens this screen itself (a dev launch with the recorded points), at
               # the timeline index each capture was taken at.
@@ -309,6 +325,19 @@ def _matches(node, relative, selector):
     return relative.rsplit('/', 1)[-1].split('@')[0] == selector
 
 
+def split_extra(key, case):
+    """A capture of `case` (the usual), or `case/capture`, a part recorded in another
+    case's capture (the tip's per-robot clips from results-robot<N>)."""
+    source, sep, capture = key.partition('/')
+    return (source, capture) if sep else (case, key)
+
+
+def extra_timeline_path(case, key):
+    """The timeline record_screen.py timeline writes for an extra part: the screen's own
+    golden directory, one file per part (`capture` or `case.capture`)."""
+    return GOLDENS / case / f'{key.replace("/", ".") if "/" in key else key}.timeline.json'
+
+
 def _class_segments(nodes, prefixes):
     if not prefixes:
         return nodes
@@ -412,6 +441,33 @@ def _apply_owner_edits(name, screen_root, layout_nodes, by_path):
     return kept, edits
 
 
+# A part's art is rendered at its stage matrix at that index. While a pane pops in (the unlock
+# tip starts at scale 0.0004) a render there is a pixel or two, and Godot stretches it to the
+# part's size until the next art index (robot 5's tip body covered the screen; TIP1). Art
+# points in the leading run where the part is drawn under 5% of its capture-time scale are
+# dropped, and the first index where it reaches 90% gets art instead: the frames before it
+# show that art scaled down (`_latest`), never a degenerate render scaled up. Points where
+# the part is larger (a burst's own frames as it grows) keep their art.
+DEGENERATE_ART_AREA = 0.0025
+FULL_ART_AREA = 0.81
+
+
+def _drawn_size_points(points, present, own, node_key):
+    def area(i):
+        state = own.state(node_key, i)
+        return abs(state[0] * state[3] - state[1] * state[2]) if state and len(state) >= 4 else 0.0
+    full = area(own.data['capture_index'])
+    if full <= 0.0:
+        return points
+    first_full = next((i for i in present if area(i) >= FULL_ART_AREA * full), None)
+    if first_full is None:
+        return points
+    degenerate = {i for i in points if i < first_full and area(i) < DEGENERATE_ART_AREA * full}
+    if not degenerate:
+        return points
+    return (points - degenerate) | {first_full}
+
+
 def build(name, spec):
     case, capture = spec['golden']
     golden_path = GOLDENS / case / f'{capture}.json'
@@ -451,7 +507,8 @@ def build(name, spec):
     # other robots' panels) come from other captures of the same case; they start hidden.
     extra_paths = set()
     for extra_capture, selectors in spec.get('extra', {}).items():
-        extra = _unique_paths([n for n in golden_io.load(GOLDENS / case / f'{extra_capture}.json')['nodes']
+        source_case, source_capture = split_extra(extra_capture, case)
+        extra = _unique_paths([n for n in golden_io.load(GOLDENS / source_case / f'{source_capture}.json')['nodes']
                                if n.get('kind') != 'stage'])
         extra = _class_segments(extra, prefixes)
         extra_by_path = {n['path']: n for n in extra}
@@ -521,7 +578,13 @@ def build(name, spec):
     states = json.loads(states_path.read_text(encoding='utf-8'))['states'] if states_path.is_file() else {}
     sequences = {}
     # Parts from other captures loop on their own timeline (record_screen.py timeline).
-    extra_timelines = {c: Timeline.load(GOLDENS / case / f'{c}.timeline.json') for c in spec.get('extra', {})}
+    extra_timelines = {c: Timeline.load(extra_timeline_path(case, c)) for c in spec.get('extra', {})}
+    # Each robot's tip clip is a separate part recording; its own loop (the original's lcm is
+    # 2829, the screen's cap 600) mostly repeats an idle. Keep one longest-symbol period so
+    # the committed layout stays small; the capture and the tip's first seconds are inside it.
+    for c, x in extra_timelines.items():
+        if x is not None and c.startswith('results-robot'):
+            x.limit(ROBOT_PART_PERIOD)
 
     def tl(path):
         node = by_path.get(path, {})
@@ -643,6 +706,7 @@ def build(name, spec):
             present = [i for i in range(own.frames) if (own.state(key(path), i) or [0] * 9)[6]]
             # Art where the look changes, plus where it first shows and at the capture.
             points = set(sequences[path]) | {own.data['capture_index']} | ({present[0]} if present else set())
+            points = _drawn_size_points(points, present, own, key(path))
             entry['art_frames'] = sorted(i for i in points if i in set(present))
         else:
             entry['role'] = 'piece'
@@ -667,6 +731,10 @@ def build(name, spec):
             # Every frame of a widget clip is rendered (selected, disabled, …): its screen
             # controller shows them with set_frame, as the AS3 does with gotoAndStop.
             entry['widget_frames'] = list(range(1, int(node['total_frames']) + 1))
+        if segment_name(path) in spec.get('art_hide', {}):
+            # Rendered without these children: the live child draws them instead (the
+            # unlock tip's P1 head; record_screen.py art's `hide`).
+            entry['art_hide'] = spec['art_hide'][segment_name(path)]
         if path in frame_sequences:
             entry['frame_sequences'] = frame_sequences[path]
         if path in art_from:
@@ -704,6 +772,33 @@ def build(name, spec):
                 e.pop('initially_hidden', None)
             else:
                 del e['parent_frame']
+    # Unlock bursts: the recorded case unlocked one look, so only `unlockAnima1` was on the
+    # display list and has art; the other bursts are hidden there. They are the same
+    # `Part__` symbol and the panel plays them together, so give each hidden burst the
+    # visible sibling's art frames; the art pass renders it at the sibling's frame
+    # (record_screen.py `burst_follow`), at the hidden node's own transform.
+    by_parent_seq = {}
+    for n in layout_nodes:
+        if n.get('role') == 'sequence' and n.get('from_capture'):
+            by_parent_seq.setdefault(n['parent'], []).append(n)
+    for n in layout_nodes:
+        if n.get('role') != 'sequence' or n.get('art_frames') or not n.get('from_capture'):
+            continue
+        for other in by_parent_seq.get(n['parent'], []):
+            if other is n or not other.get('art_frames'): continue
+            if other.get('class') == n.get('class') and str(n.get('class', '')).startswith('BOMBIT5UI_fla::Part__'):
+                n['art_frames'] = list(other['art_frames'])
+                n['burst_follow'] = other.get('golden_path', other['path'])
+                # The visible sibling's clip frame changes from 1 to 2 at the first play
+                # index; the hidden bursts play in lockstep (`UnlockAnimaPanel.startPlay`).
+                follow_tl, follow_key = tl(other['path']), key(other['path'])
+                n['burst_frame_start'] = 0
+                for index in other['art_frames']:
+                    state = follow_tl.state(follow_key, index) if follow_tl else None
+                    if state is not None and len(state) > 7 and int(state[7]) == 2:
+                        n['burst_frame_start'] = max(0, index - 1)
+                        break
+                break
     layout_nodes, edits = _apply_owner_edits(name, screen_root, layout_nodes, by_path)
     # A visible node with no bounds draws nothing (an empty sprite: char 295 in the title
     # screen is one frame with zero placements). Asking the reference player for such a

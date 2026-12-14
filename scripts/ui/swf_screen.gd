@@ -576,14 +576,26 @@ static func _mapped_track(track: Array, map: Transform2D) -> Array:
 
 
 ## `_singleRobotMc.gotoAndPlay(1)` (`ClothesPanel.onClickIcon`): the clip restarts from its
-## first recorded frame. A part on its own capture clock (the tip's imported robot) restarts
-## when its clock does; a part on the screen clock (character select) gets a play offset.
+## first recorded frame. A part on the screen clock (character select) gets a play offset.
+## A part on a capture's clock (the unlock tip's robot) replays only its own subtree: from the
+## capture index where the clip shows its frame 1, for the clip's `total_frames`, each node at
+## its recorded place relative to the clip, with the clip where it stands now (`_restart`).
+## Restarting the capture's clock instead replayed the whole recorded tip, pane pop-in
+## included (TIP1, 2026-12-14).
 func play_from_start(instance: String) -> void:
 	var rec: Dictionary = _by_name.get(instance, {})
 	if rec.is_empty(): return
 	var cap := String(rec.entry.get("timeline_of", ""))
 	if not cap.is_empty():
-		_extra_shown_at[cap] = _t + (1 if _t > 0 else 0)
+		var from := _first_frame_index(rec)
+		# As a part shown by input: its first frame is the next one (see `_apply`).
+		var restart := {"root": rec.path, "at": _t + (1 if _t > 0 else 0), "from": from,
+			"length": maxi(1, int(rec.entry.get("total_frames", 1))),
+			"pose_from": _full_size_index(rec, from)}
+		for r: Dictionary in _records:
+			if r.path != rec.path and not String(r.path).begins_with(rec.path + "/"): continue
+			r.restart = restart
+			if not _is_look_clip(String(r.path)): r.override = -1  # the clip plays again
 		_queue_apply()
 		return
 	for r: Dictionary in _records:
@@ -1593,9 +1605,49 @@ func _state(rec: Dictionary, i: int):
 ## The track index for a record at screen index `i_screen`, after a `play_from_start`
 ## offset (a clip restarted on the screen clock).
 func _state_index(rec: Dictionary, i_screen: int) -> int:
+	var k := _restart_index(rec)
+	if k >= 0: return k
 	var i := _local_index(rec, i_screen)
 	if rec.has("play_from"): i = maxi(0, i - int(rec.play_from))
 	return i
+
+
+## The replayed track index of a record restarted by `play_from_start` on a capture clock,
+## or -1 when it is not restarted or its clip has played through (it then rejoins its clock).
+func _restart_index(rec: Dictionary) -> int:
+	var restart: Dictionary = rec.get("restart", {})
+	if restart.is_empty(): return -1
+	var since := maxi(0, _t - int(restart.at))
+	if since >= int(restart.length): return -1
+	return int(restart.from) + since
+
+
+## The first capture index at or after `from` where the clip is drawn at least half its size
+## now. The tip's robot shows its frame 1 while the pane is still popping in (scale 0.0004,
+## matrices kept to 4 decimals): a pose taken relative to it there magnifies the rounding,
+## so the first replayed frames take their pose from here (art and frames still replay).
+func _full_size_index(rec: Dictionary, from: int) -> int:
+	var now := absf(_global_at(rec, _local_index(rec, index)).determinant())
+	var keys: PackedInt32Array = rec.track_index
+	for k in keys.size():
+		if keys[k] < from: continue
+		var s = rec.track[k]
+		if not (s is Array and s.size() >= 6): continue
+		var area := absf(float(s[0]) * float(s[3]) - float(s[1]) * float(s[2]))
+		if area >= 0.25 * now: return keys[k]
+	return from
+
+
+## The capture index where a clip first shows its frame 1 (its first present index if none).
+func _first_frame_index(rec: Dictionary) -> int:
+	var first := -1
+	var keys: PackedInt32Array = rec.track_index
+	for k in keys.size():
+		var s = rec.track[k]
+		if not (s is Array and s.size() > 7): continue
+		if first < 0: first = keys[k]
+		if int(s[7]) == 1: return keys[k]
+	return maxi(first, 0)
 
 
 func _shown_frame(rec: Dictionary, i: int) -> int:
@@ -1633,6 +1685,14 @@ func _apply(i_screen: int) -> void:
 		var s = _state(rec, i)
 		var present: bool = s == null or (s is Array and s.size() > 0)
 		var g: Transform2D = _global_at(rec, i) if present else rec.static
+		if present and _restart_index(rec) >= 0:
+			# A replayed clip stays where its clock has it now; its subtree moves as recorded
+			# relative to it (the pane around it is not replayed).
+			var root_rec: Dictionary = _by_path_rec.get(rec.restart.root, {})
+			if not root_rec.is_empty():
+				var pose := maxi(i, int(rec.restart.pose_from))
+				g = _global_at(root_rec, _local_index(root_rec, i_screen)) \
+					* _global_at(root_rec, pose).affine_inverse() * _global_at(rec, pose)
 		var vis: bool = present and rec.shown and ((rec.visible if s == null else bool(s[6])) or rec.get("made_visible", false))
 		# A clip's timeline shows different children per frame (robotMc shows robot<N> on
 		# frame N+1): once the parent is sent to a frame, only that frame's children show.
