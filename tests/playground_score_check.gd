@@ -2,8 +2,9 @@ extends SceneTree
 ## The playground's Spawn panel gives the session score (tools/playground/spawn_panel.gd): a
 ## typed value or the one-click Max (the last `Looks.THRESHOLDS` entry). Finishing the round
 ## opens the score screen, whose own `OnePScoreUI.unlockCloth` unlocks every look the total
-## reaches, so the dress-up tip offers the whole panel without playing for it; the playground
-## never writes `store.unlocks` itself. The change is journalled like every other playground
+## reaches, so the dress-up tip offers the whole panel without playing for it; the Spawn
+## panel never writes `store.unlocks` itself. Free play starts with every look unlocked (its
+## save file, owner 2026-12-14); this check clears that first to test the score path. The change is journalled like every other playground
 ## action: seeking back before it restores the round's own total, seeking forward redoes it.
 ##
 ## Run:
@@ -33,6 +34,19 @@ func _run() -> void:
 	await process_frame
 	await pg.start_free(SEED)
 	pg.set_playing(false)
+	# Free play starts with every look of every robot unlocked (owner, 2026-12-14).
+	var every: Array = range(1, Looks.THRESHOLDS.size() + 1)
+	var locked_robots := []
+	for robot in 8:
+		if pg.app.store.unlocks.get(str(robot), []) != every:
+			locked_robots.append(robot)
+	_expect(locked_robots.is_empty(),
+		"free play starts with every look unlocked (not robots %s)" % [locked_robots])
+	# The score path below unlocks from nothing, as a fresh save would; the
+	# history starts again from here so seeking back keeps it.
+	pg.app.store.unlocks = {}
+	pg.history.reset(pg.app)
+
 	var map := String(StageSets.available_sets()[0])
 	pg.start_round(ROBOT, map, "arcade")
 	await pg.step(40)
@@ -49,8 +63,6 @@ func _run() -> void:
 		return
 
 	# The typed value: the session total the score screen reads.
-	_expect(pg.app.store.unlocks.get(str(ROBOT), []).is_empty(),
-		"the played session starts with no look unlocked")
 	spawn.set_score(TYPED_SCORE)
 	var scored_at := int(pg.runner.frame)
 	_expect(pg.app.session.total_score == TYPED_SCORE,

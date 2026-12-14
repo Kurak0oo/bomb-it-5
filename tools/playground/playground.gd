@@ -67,6 +67,7 @@ const SwfScreen := preload("res://scripts/ui/swf_screen.gd")
 const MAIN_SCENE := preload("res://scenes/main.tscn")
 const AppScript := preload("res://scripts/app.gd")
 const SessionScript := preload("res://scripts/session.gd")
+const LooksScript := preload("res://scripts/looks.gd")
 const SessionFile := preload("res://tools/playground/session_file.gd")
 const StageSets := preload("res://scripts/simulation/stage_sets.gd")
 ## Free play's "Go to" shortcuts: label, App method (called with no arguments).
@@ -759,7 +760,7 @@ func _fast_replay(on: bool, restore: Dictionary = {}) -> Dictionary:
 	return {}
 
 
-func _replace_app() -> void:
+func _replace_app(unlock_all := false) -> void:
 	history.clear()
 	_new_session_dir()
 	if is_instance_valid(app):
@@ -769,6 +770,8 @@ func _replace_app() -> void:
 		await get_tree().process_frame
 	# The comparison starts with no SharedObject; the playground likewise starts with no save.
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+	if unlock_all:
+		_save_all_unlocked()
 	app = MAIN_SCENE.instantiate()
 	if "save_path" in app:
 		app.save_path = SAVE_PATH
@@ -777,6 +780,19 @@ func _replace_app() -> void:
 	app.process_mode = Node.PROCESS_MODE_DISABLED
 	viewport.add_child(app)
 	await get_tree().process_frame
+
+
+## Free play starts with every look of every robot unlocked (owner, 2026-12-14: the score
+## control was only used to unlock the clothes). It is the save file the app loads, written
+## in `SaveStore`'s format before the app is made, so DRESS UP and the unlock tip offer every
+## hat and outfit; compare sessions still start with no save, as the recordings did.
+func _save_all_unlocked() -> void:
+	var unlocks := {}
+	for robot in SessionScript.ROBOTS.size():
+		unlocks[str(robot)] = range(1, LooksScript.THRESHOLDS.size() + 1)
+	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify({"unlocks": unlocks}, "\t"))
 
 
 ## Start a free session: the real game from its title, no case. The seed makes it repeatable
@@ -796,7 +812,7 @@ func start_free(seed := -1) -> void:
 	session_seed = seed if seed > 0 else 1 + (int(Time.get_unix_time_from_system() * 1000.0) & 0x3FFFFFFF)
 	# The engine's global RNG (the music order) is drawn while the app is made.
 	seed(session_seed)
-	await _replace_app()
+	await _replace_app(true)
 	mode = "free"
 	_show_tab("free")
 	head_frame = 0
