@@ -133,7 +133,7 @@ func _addRobotHead() -> void:
 		"kind": "movie_clip", "name": "robotHeadMc", "role": "piece",
 		"frame": int(_app.session.robot) + 1,
 		"total_frames": int(head.get("total_frames", 1)), "effective_visible": true,
-		"stage_matrix": matrix}
+		"stage_matrix": matrix, "follow_parent": true}
 	_screen.add_piece(entry, {})
 
 

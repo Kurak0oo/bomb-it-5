@@ -121,6 +121,7 @@ func _check_round(plan: Dictionary) -> void:
 	_expect(not score.is_shown("UI_UNLOCK_TIP"), "OK closes robot %d's unlock tip" % robot)
 	await _click(_find("dressUpBtn"))
 	_expect(score.is_shown("UI_UNLOCK_TIP"), "DRESS UP opens the tip for robot %d" % robot)
+	await _check_head_follows(score, robot)
 	await _check_tip(score, robot, "DRESS UP")
 	await _wear_look(score, robot)
 	_expect(_ai_unchanged(ai_before), "wearing robot %d's look leaves the AI seats' looks alone" % robot)
@@ -390,6 +391,38 @@ func _first_track_frame(score: Node2D, instance: String) -> int:
 	if not track.is_empty() and track[0] is Array and track[0].size() > 7:
 		return int(track[0][7])
 	return int(rec.get("frame", 1))
+
+
+## The P1 head is a child of its button: while the pane pops in (the button scaled down),
+## the head is scaled with it, never drawn at its settled size (owner report 2026-12-14).
+func _check_head_follows(score: Node2D, robot: int) -> void:
+	var root := String(score.layout.get("screen_root", "")) + "/UI_UNLOCK_TIP/containerMc/robotBtn1"
+	var button: Node2D = score.node_for(root)
+	var head: Node2D = score.node_for(root + "/robotHeadMc")
+	if button == null or head == null:
+		_expect(false, "robot %d's tip has the P1 button and its head" % robot)
+		return
+	var samples := []
+	for wait in 60:
+		samples.append([button.global_transform, head.global_transform])
+		await process_frame
+	var settled_button: Transform2D = button.global_transform
+	var settled := settled_button.affine_inverse() * head.global_transform
+	var popped := 0
+	var off := 0
+	for sample in samples:
+		var b: Transform2D = sample[0]
+		if absf(b.determinant()) < 1e-6: continue
+		if absf(b.determinant()) < 0.9 * absf(settled_button.determinant()): popped += 1
+		var rel: Transform2D = b.affine_inverse() * (sample[1] as Transform2D)
+		# 0.5 px in the button's space (compare.py's position tolerance): at the first pop
+		# frame the button is scaled by 0.001, so inverting it magnifies float error.
+		if rel.origin.distance_to(settled.origin) > 0.5 \
+				or absf(rel.determinant() - settled.determinant()) > 0.001 * absf(settled.determinant()):
+			off += 1
+	_expect(popped > 0, "robot %d's DRESS UP tip pops in (its P1 button starts scaled down)" % robot)
+	_expect(off == 0, "robot %d's P1 head scales with its button through the pop-in (%d frames off)"
+		% [robot, off])
 
 
 ## Each instance's drawn place: its node's global transform and whether it is drawn.

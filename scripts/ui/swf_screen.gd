@@ -1701,6 +1701,12 @@ func _apply(i_screen: int) -> void:
 			vis = _shown_frame(parent_rec, _state_index(parent_rec, i_screen)) == int(rec.entry.parent_frame)
 		var frame: int = int(rec.frame) if s == null or not present else int(s[7])
 		var parent_g: Transform2D = globals.get(rec.parent, Transform2D.IDENTITY)
+		# A run-time child with no track of its own (the unlock tip's P1 head) was placed
+		# where it sits with its parent settled; it moves with the parent (the pane's pop-in),
+		# as a display-list child does.
+		if rec.entry.get("follow_parent", false) and s == null and not parent_rec.is_empty() \
+				and globals.has(rec.parent):
+			g = parent_g * (parent_rec.static as Transform2D).affine_inverse() * rec.static
 		var parent_shown: bool = shown.get(rec.parent, true)
 		var node: Node2D = rec.node
 		node.transform = parent_g.affine_inverse() * g
