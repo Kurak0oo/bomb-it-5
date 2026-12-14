@@ -221,6 +221,18 @@ func _wear_look(score: Node2D, robot: int) -> void:
 	var robot_path := "UI_UNLOCK_TIP/containerMc/robotStage/robotMc/robot%d" % robot
 	var hat := robot_path + ("/head/hatMc" if score.has_instance(robot_path + "/head") else "/hatMc")
 	var first_frame := _first_track_frame(score, robot_path)
+	# Only the robot's clip replays (TIP1): the pane, its panel and the robot's own place
+	# stay where they are; replaying the tip's capture clock flew the whole pane in again.
+	var still := ["UI_UNLOCK_TIP/containerMc", panel, robot_path]
+	# Once the pane has popped in (two frames in a row at the same place).
+	var before := _placed(score, still)
+	for wait in 120:
+		await process_frame
+		var now := _placed(score, still)
+		var settled := _moved(before, now).is_empty()
+		before = now
+		if settled: break
+	first_frame = _first_track_frame(score, robot_path)
 	await _click_look(score, panel + "/hat1")
 	await _click_look(score, panel + "/icon1")
 	_expect(app.session.hat == 1 and app.session.body == 1,
@@ -234,7 +246,11 @@ func _wear_look(score: Node2D, robot: int) -> void:
 	_expect(score.get_frame(robot_path) == first_frame,
 		"a look click restarts robot %d's preview at its first frame (%d), got %d"
 		% [robot, first_frame, score.get_frame(robot_path)])
-	for step in 3: await process_frame
+	for step in 3:
+		var moved := _moved(before, _placed(score, still))
+		_expect(moved.is_empty(), "a look click leaves robot %d's pane, panel and place still (moved %s, %d frames after)"
+			% [robot, moved, step])
+		await process_frame
 	_expect(score.get_frame(robot_path) != first_frame,
 		"robot %d's restarted preview plays on (frame %d)" % [robot, score.get_frame(robot_path)])
 	var tip = _tip(score)
@@ -374,6 +390,33 @@ func _first_track_frame(score: Node2D, instance: String) -> int:
 	if not track.is_empty() and track[0] is Array and track[0].size() > 7:
 		return int(track[0][7])
 	return int(rec.get("frame", 1))
+
+
+## Each instance's drawn place: its node's global transform and whether it is drawn.
+func _placed(score: Node2D, instances: Array) -> Dictionary:
+	var root := String(score.layout.get("screen_root", "")) + "/"
+	var out := {}
+	for instance: String in instances:
+		var node: Node2D = score.node_for(root + instance)
+		out[instance] = [node.global_transform, node.is_visible_in_tree()] if node != null else null
+	return out
+
+
+## The instances whose place or drawn state differs between two `_placed` results.
+func _moved(before: Dictionary, after: Dictionary) -> Array:
+	var moved := []
+	for instance in before:
+		var a = before[instance]
+		var b = after.get(instance)
+		if a == null or b == null:
+			moved.append(instance)
+			continue
+		var ta: Transform2D = a[0]
+		var tb: Transform2D = b[0]
+		if a[1] != b[1] or not ta.origin.is_equal_approx(tb.origin) \
+				or absf(ta.determinant() - tb.determinant()) > 0.001 * absf(ta.determinant()) + 1e-6:
+			moved.append(instance)
+	return moved
 
 
 ## A look click, then the one frame its restart is applied on.
