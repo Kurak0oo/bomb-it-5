@@ -568,31 +568,6 @@ TIP_BUTTON = '/root1/__mainMc/GameMc/@0/@0/@0/containerMc/robotBtn1'
 SCORE_HEAD = '/root1/__mainMc/GameMc/@0/@0/p1head'
 
 
-def _strip_filter_fringe(file):
-    """Remove the low-alpha tint the piece render leaves around a clip whose parent has a
-    filter (the tip button's blue drop shadow bleeds into `robotHeadMc`'s antialiased edge;
-    the original draws the head inside the button, so its edge is the head's own white
-    glow). Only shadow-tinted edge pixels are recoloured; hair and opaque pixels stay."""
-    image = Image.open(file).convert('RGBA')
-    pixels = image.load()
-    for y in range(image.height):
-        for x in range(image.width):
-            r, g, b, a = pixels[x, y]
-            if a == 0 or a == 255:
-                continue
-            # The button's drop shadow is the blue-green (0, 98, 152); the head's own glow
-            # is white, its hair green (blue < green) and the purple heads' hair red-heavy.
-            if r < 48 and 60 <= g <= 170 and b >= 120:
-                pass
-            elif r < 20 and g < 30 and b > 200:
-                pass
-            else:
-                continue
-            # Give the shadow-tinted edge the head glow's colour; keep the soft alpha.
-            pixels[x, y] = (255, 255, 255, int(a * 0.8))
-    image.save(file)
-
-
 def _tip_piece(meta, matrix, frame=None):
     """One SWF-rendered tip clip: the player's piece metadata plus the node's stage matrix."""
     out = dict(meta)
@@ -607,6 +582,61 @@ def _tip_replay(case, player_path, swf, capture, scale=SCALE):
     for line in single_steps(case, capture):
         p.command(line)
     return p, p.display()
+
+
+def _tip_head(p, dump, file):
+    """The P1 head `robotHeadMc` as the original composites it inside `robotBtn1`.
+
+    `piece` of the head alone still draws it through the button's DropShadowFilter, whose
+    blue then rims the head's edge; in the original that shadow lies under the opaque box.
+    Building the head's class on its own loses its instance GlowFilter (the white outline).
+    So the whole button is rendered twice at the capture, with and without the head
+    (`piece ... - <head>`): every pixel the head does not change is identical, and the head
+    piece is the with-head render's pixels where the two differ (head, glow, and any shadow
+    the head casts past the box), cropped. Pixels are only selected, never recoloured."""
+    import numpy as np
+    head = {n['path']: n for n in dump['nodes']}.get(TIP_HEAD)
+    if head is None:
+        raise SystemExit(f'{TIP_HEAD} is not on the unlock-tip display list')
+    with_file = file.with_name(file.stem + '-with.png')
+    without_file = file.with_name(file.stem + '-without.png')
+    try:
+        # Headless first: `piece` hides the head without dropping the button's cached filter
+        # bitmap, so a headless render after a with-head one is the stale with-head image
+        # (probe 2026-12-14: 1986 pixels differ in this order, 0 in the other).
+        without_meta = p.piece(TIP_BUTTON, without_file, None, [TIP_HEAD])
+        with_meta = p.piece(TIP_BUTTON, with_file)
+        if float(with_meta['scale']) != 1.0 or float(without_meta['scale']) != 1.0:
+            raise SystemExit('the P1 head is rendered at player scale 1')
+        a = np.asarray(Image.open(with_file).convert('RGBA'))
+        b_img = np.asarray(Image.open(without_file).convert('RGBA'))
+        ox, oy = with_meta['pixel_origin']
+        bx, by = without_meta['pixel_origin']
+        b = np.zeros_like(a)
+        # The headless render on the with-head render's pixel grid (its bounds may be smaller).
+        dx, dy = int(bx - ox), int(by - oy)
+        h, w = b_img.shape[:2]
+        y0, x0 = max(0, dy), max(0, dx)
+        y1, x1 = min(a.shape[0], dy + h), min(a.shape[1], dx + w)
+        if y1 > y0 and x1 > x0:
+            b[y0:y1, x0:x1] = b_img[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+        changed = np.any(a != b, axis=2)
+        if not changed.any():
+            raise SystemExit('the P1 head changes no pixel of its button')
+        ys, xs = np.nonzero(changed)
+        top, bottom, left, right = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        out = np.where(changed[..., None], a, 0).astype(np.uint8)[top:bottom, left:right]
+        Image.fromarray(out, 'RGBA').save(file)
+    finally:
+        with_file.unlink(missing_ok=True)
+        without_file.unlink(missing_ok=True)
+        Path(f'{with_file}.json').unlink(missing_ok=True)
+        Path(f'{without_file}.json').unlink(missing_ok=True)
+    origin = [int(ox + left), int(oy + top)]
+    size = [int(right - left), int(bottom - top)]
+    return {'file': file.name, 'pixel_origin': origin, 'pixel_size': size, 'scale': 1.0,
+            'render_bounds': [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]],
+            'at': list(head['stage_matrix']), 'golden_path': TIP_HEAD}
 
 
 def _tip_render(p, golden, file, frame=None, hide=None):
@@ -666,11 +696,10 @@ def record_tip_art(_case_name, player_path, swf):
             # original's 1x capture does not have. The button's own art is rendered without
             # this head (`score` layout `art_hide`), so the head drawn for every robot is
             # this one, the picked robot's.
-            head_player, _head_dump = _tip_replay(case, player_path, swf, 'unlock-tip', scale=1)
+            head_player, head_dump = _tip_replay(case, player_path, swf, 'unlock-tip', scale=1)
             try:
                 file = target / f'tip-head-{robot}.png'
-                entry['head'] = _tip_render(head_player, TIP_HEAD, file)
-                _strip_filter_fringe(file)
+                entry['head'] = _tip_head(head_player, head_dump, file)
             finally:
                 head_player.close()
             entry['head']['pack'] = 'score'
