@@ -441,6 +441,33 @@ def _apply_owner_edits(name, screen_root, layout_nodes, by_path):
     return kept, edits
 
 
+# A part's art is rendered at its stage matrix at that index. While a pane pops in (the unlock
+# tip starts at scale 0.0004) a render there is a pixel or two, and Godot stretches it to the
+# part's size until the next art index (robot 5's tip body covered the screen; TIP1). Art
+# points in the leading run where the part is drawn under 5% of its capture-time scale are
+# dropped, and the first index where it reaches 90% gets art instead: the frames before it
+# show that art scaled down (`_latest`), never a degenerate render scaled up. Points where
+# the part is larger (a burst's own frames as it grows) keep their art.
+DEGENERATE_ART_AREA = 0.0025
+FULL_ART_AREA = 0.81
+
+
+def _drawn_size_points(points, present, own, node_key):
+    def area(i):
+        state = own.state(node_key, i)
+        return abs(state[0] * state[3] - state[1] * state[2]) if state and len(state) >= 4 else 0.0
+    full = area(own.data['capture_index'])
+    if full <= 0.0:
+        return points
+    first_full = next((i for i in present if area(i) >= FULL_ART_AREA * full), None)
+    if first_full is None:
+        return points
+    degenerate = {i for i in points if i < first_full and area(i) < DEGENERATE_ART_AREA * full}
+    if not degenerate:
+        return points
+    return (points - degenerate) | {first_full}
+
+
 def build(name, spec):
     case, capture = spec['golden']
     golden_path = GOLDENS / case / f'{capture}.json'
@@ -679,6 +706,7 @@ def build(name, spec):
             present = [i for i in range(own.frames) if (own.state(key(path), i) or [0] * 9)[6]]
             # Art where the look changes, plus where it first shows and at the capture.
             points = set(sequences[path]) | {own.data['capture_index']} | ({present[0]} if present else set())
+            points = _drawn_size_points(points, present, own, key(path))
             entry['art_frames'] = sorted(i for i in points if i in set(present))
         else:
             entry['role'] = 'piece'

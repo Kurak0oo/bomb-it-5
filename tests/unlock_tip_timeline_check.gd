@@ -93,6 +93,22 @@ func _check_tip_data() -> void:
 		_expect(String(panel.get("from_capture", "")) == "results-robot%d/unlock-tip" % robot,
 			"robot %d's tip panel comes from its own capture (from %s)"
 			% [robot, panel.get("from_capture", "")])
+	# No part takes its first art from a degenerate render (TIP1: robot 5's tip body was
+	# rendered at the pane's first pop-in frame, scale 0.0004, and stretched over the screen).
+	var degenerate := []
+	for node: Dictionary in nodes:
+		if not String(node.path).contains("/UI_UNLOCK_TIP/"): continue
+		var frames: Array = node.get("art_frames", [])
+		var track: Array = node.get("track", [])
+		if frames.is_empty() or track.is_empty(): continue
+		var cap := String(node.get("timeline_of", ""))
+		var timeline: Dictionary = layout.get("extra_timelines", {}).get(cap, {}) if cap != "" \
+			else layout.get("timeline", {})
+		var full := _track_area(track, int(timeline.get("capture_index", 0)))
+		if full > 0.0 and _track_area(track, int(frames[0])) < 0.0025 * full:
+			degenerate.append(String(node.path).get_slice("/UI_UNLOCK_TIP/", 1))
+	_expect(degenerate.is_empty(), "no tip part's first art is a degenerate render (%d: %s)"
+		% [degenerate.size(), str(degenerate.slice(0, 4))])
 	var button: Dictionary = find.call(tip + "/robotBtn1")
 	var hidden: Array = button.get("art_hide", [])
 	var head_hidden := false
@@ -104,6 +120,17 @@ func _check_tip_data() -> void:
 	for robot in 8:
 		_expect(tip_art is Dictionary and tip_art.get(str(robot), {}).get("head") is Dictionary,
 			"the tip art file has robot %d's P1 head" % robot)
+
+
+## A recorded track's drawn area (|det| of its stage matrix) at index `i`: the latest state
+## at or before it.
+static func _track_area(track: Array, i: int) -> float:
+	var state = null
+	for change: Array in track:
+		if int(change[0]) > i: break
+		state = change[1]
+	if not state is Array or state.size() < 4: return 0.0
+	return absf(float(state[0]) * float(state[3]) - float(state[1]) * float(state[2]))
 
 
 ## One robot: open the score screen with no unlocks (DRESS UP only, no automatic tip) and
