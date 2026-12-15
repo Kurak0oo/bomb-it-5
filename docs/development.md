@@ -162,6 +162,7 @@ Separate art, logic and UI by folder and interface, on one trunk.
 ## Status
 
 Checkpoints 0–4 are done, accepted by the owner on 2026-11-02, 11-04, 11-04, 11-05 and
-11-18. **Checkpoint 5 is current: [#94](https://github.com/Kurak0oo/bomb-it-5/issues/94)**
+11-18. **Checkpoint 6 is current: [#95](https://github.com/Kurak0oo/bomb-it-5/issues/95)**
 holds its handoff (owner reports awaiting confirmation, owner decisions, what changed,
-known gaps).
+known gaps). Checkpoint 5 ([#94](https://github.com/Kurak0oo/bomb-it-5/issues/94)) stays
+open until the owner accepts it.
