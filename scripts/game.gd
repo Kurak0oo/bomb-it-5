@@ -18,6 +18,7 @@ const SaveStore = preload("res://scripts/save_store.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
 const Audio = preload("res://scripts/original_audio.gd")
 const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
+const TouchInput = preload("res://scripts/touch_input.gd")
 const ACTORS: Array[StringName] = [&"human", &"ruby", &"mint", &"gold"]
 ## Seat robots for the standalone match (Blue, Ruby, Mint, Gold); a session chooses its own.
 const DEFAULT_ROBOTS: Array[int] = [0, 1, 6, 3]
@@ -38,6 +39,10 @@ var state: Dictionary
 var practice := true
 var paused := false
 var held: Array[int] = []
+## The fixed stick and bomb button (scripts/touch_input.gd); the UI configures its areas.
+var touch := TouchInput.new()
+## The stick direction last given to the scheduler (`_sync_touch`).
+var _touch_sent := Vector2.ZERO
 var ai: RefCounted
 var session_lives := 3
 var total_score := 0
@@ -100,6 +105,11 @@ var math_random: RefCounted
 ## art and buttons stay hidden.
 var swf_pause := false
 const AvmRandom = preload("res://scripts/simulation/avm_random.gd")
+
+
+func _init() -> void:
+	touch.direction_sink = _touch_direction
+	touch.bomb_sink = _touch_bomb
 
 
 func _ready() -> void:
@@ -532,6 +542,7 @@ func capture_step(delta: float) -> void:
 
 
 func _host_step(delta: float) -> void:
+	_sync_touch()
 	# The round's clock waits while the actors pack parses (`SwfScreen.actor_art`): the
 	# loading screen's hold and the round stop together, and resume where they were. The
 	# snapshot is still presented on a held frame, so the display can build its robots as
@@ -601,6 +612,10 @@ func attach_swf(parent: Node2D, transform_in_parent: Transform2D, present: Calla
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		if touch.handle(event):
+			get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey:
 		if event.keycode == KEY_P and event.pressed and not event.echo:
 			toggle_pause()
@@ -627,7 +642,33 @@ func _input(event: InputEvent) -> void:
 ## death, jump, ending: `RobotController.clearMovStage` drops `movArr`).
 func _clear_held() -> void:
 	held.clear()
+	touch.reset()
 	if simulation != null: simulation.clear_releases()
+
+
+## The stick and bomb button reach the scheduler through the same calls as the keyboard,
+## dropped while input cannot control the human. The stick sends no `stage_release`: that is
+## the original keyboard's `moveStop` quirk, not applicable to the stick.
+func _touch_direction(_direction: Vector2) -> void:
+	_sync_touch()
+
+
+## Give the scheduler the stick's direction when it differs from the one last given and the
+## human can be controlled: at once from the stick, and again at every host step, so a stick
+## pressed while the robot is dead (or a jump or the pause holds it) drives it as soon as
+## control returns, instead of waiting for the finger to cross into another direction. A
+## direction the keyboard set meanwhile stands until the stick changes.
+func _sync_touch() -> void:
+	if not _can_control() or not is_instance_valid(scheduler):
+		return
+	var direction := touch.direction()
+	if direction != _touch_sent and scheduler.set_direction(&"human", direction):
+		_touch_sent = direction
+
+
+func _touch_bomb(event: StringName) -> void:
+	if _can_control() and is_instance_valid(scheduler):
+		scheduler.enqueue_bomb_event(&"human", event)
 
 
 ## Whether a key release may reach the robot now: `PersonInteractiveController.
