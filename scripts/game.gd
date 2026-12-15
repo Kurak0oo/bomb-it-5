@@ -41,6 +41,8 @@ var paused := false
 var held: Array[int] = []
 ## The fixed stick and bomb button (scripts/touch_input.gd); the UI configures its areas.
 var touch := TouchInput.new()
+## The stick direction last given to the scheduler (`_sync_touch`).
+var _touch_sent := Vector2.ZERO
 var ai: RefCounted
 var session_lives := 3
 var total_score := 0
@@ -540,6 +542,7 @@ func capture_step(delta: float) -> void:
 
 
 func _host_step(delta: float) -> void:
+	_sync_touch()
 	# The round's clock waits while the actors pack parses (`SwfScreen.actor_art`): the
 	# loading screen's hold and the round stop together, and resume where they were. The
 	# snapshot is still presented on a held frame, so the display can build its robots as
@@ -646,9 +649,21 @@ func _clear_held() -> void:
 ## The stick and bomb button reach the scheduler through the same calls as the keyboard,
 ## dropped while input cannot control the human. The stick sends no `stage_release`: that is
 ## the original keyboard's `moveStop` quirk, not applicable to the stick.
-func _touch_direction(direction: Vector2) -> void:
-	if _can_control() and is_instance_valid(scheduler):
-		scheduler.set_direction(&"human", direction)
+func _touch_direction(_direction: Vector2) -> void:
+	_sync_touch()
+
+
+## Give the scheduler the stick's direction when it differs from the one last given and the
+## human can be controlled: at once from the stick, and again at every host step, so a stick
+## pressed while the robot is dead (or a jump or the pause holds it) drives it as soon as
+## control returns, instead of waiting for the finger to cross into another direction. A
+## direction the keyboard set meanwhile stands until the stick changes.
+func _sync_touch() -> void:
+	if not _can_control() or not is_instance_valid(scheduler):
+		return
+	var direction := touch.direction()
+	if direction != _touch_sent and scheduler.set_direction(&"human", direction):
+		_touch_sent = direction
 
 
 func _touch_bomb(event: StringName) -> void:

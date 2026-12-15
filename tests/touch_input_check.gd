@@ -277,6 +277,21 @@ func _scene_checks() -> void:
 	game.paused = false
 	await process_frame
 
+	# A stick pressed while the human cannot be controlled (here the pause; likewise while dead
+	# before respawn) drives the robot at the next host step once control returns, without the
+	# finger having to cross into another direction (orchestrator review of C6-T1).
+	game.paused = true
+	_touch_event(0, center + Vector2(0, -radius * 0.8), true)
+	await process_frame
+	_expect(game.scheduler._directions[&"human"] != Vector2.UP, "a stick pressed in the pause is held back")
+	game.paused = false
+	game.capture_step(0.0)
+	_expect(game.scheduler._directions[&"human"] == Vector2.UP,
+		"the held stick drives the human as soon as control returns (%s)" % game.scheduler._directions[&"human"])
+	_touch_event(0, center + Vector2(0, -radius * 0.8), false)
+	await process_frame
+	_expect(game.scheduler._directions[&"human"] == Vector2.ZERO, "releasing the stick then stops the human")
+
 	_touch_event(0, center + Vector2(radius * 0.8, 0), true)
 	await process_frame
 	_expect(game.scheduler._directions[&"human"] == Vector2.RIGHT,
