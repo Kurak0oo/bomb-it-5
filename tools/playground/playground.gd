@@ -70,6 +70,7 @@ const SessionScript := preload("res://scripts/session.gd")
 const LooksScript := preload("res://scripts/looks.gd")
 const SessionFile := preload("res://tools/playground/session_file.gd")
 const StageSets := preload("res://scripts/simulation/stage_sets.gd")
+const SafeArea := preload("res://scripts/ui/safe_area.gd")
 ## Free play's "Go to" shortcuts: label, App method (called with no arguments).
 const GO_TO := [["Title", "show_title"], ["Menu", "show_main_menu"], ["Settings", "show_settings"],
 	["Characters", "show_character_select"], ["How to play", "show_how_to_play"]]
@@ -82,6 +83,17 @@ const PLUGINS := ["res://tools/playground/diff_panel.gd", "res://tools/playgroun
 	"res://tools/playground/reference_peek.gd", "res://tools/playground/capture_panel.gd"]
 const SPEEDS := [["Speed 0.25×", 0.25], ["Speed 0.5×", 0.5], ["Speed 1×", 1.0], ["Speed 2×", 2.0], ["Speed 4×", 4.0]]
 const ZOOMS := [["Zoom: fit", 0.0], ["Zoom 1×", 1.0], ["Zoom 2×", 2.0]]
+## Screen shapes (checkpoint 6, #95): the original stage, which comparisons use, then landscape
+## phones and a tablet at 720 px high, with emulated safe areas [left, top, right, bottom] in
+## those pixels (approximate: iPhone 15 notch 59/59/21 pt of 393, an Android 20:9 punch hole,
+## an iPad home bar). In a phone shape the mouse is also finger 0 (touch events).
+const SCREENS := [
+	["Original", Vector2i(700, 510), [0.0, 0.0, 0.0, 0.0]],
+	["16:9", Vector2i(1280, 720), [0.0, 0.0, 0.0, 0.0]],
+	["19.5:9 notch", Vector2i(1560, 720), [108.0, 0.0, 108.0, 38.0]],
+	["20:9 hole", Vector2i(1600, 720), [67.0, 0.0, 0.0, 0.0]],
+	["4:3 tablet", Vector2i(960, 720), [0.0, 0.0, 0.0, 19.0]],
+]
 
 enum { CLICK_GAME, CLICK_INSPECT, CLICK_MOVE, CLICK_PLACE }
 
@@ -138,6 +150,12 @@ var capture_name := ""
 var speed := 1.0
 ## Stage scale: 0 fits the stage to its area, otherwise a fixed factor.
 var zoom := 0.0
+## The game view's size: the original stage, or a phone screen shape (`SCREENS`).
+var stage_size := STAGE_SIZE
+var screen_index := 0
+var screen_option: OptionButton
+var _safe_frame: Control
+var _touch_down := false
 var click_tool := CLICK_GAME
 ## The loaded case's capture frames by name (the runner frame each capture is taken at).
 var capture_frames: Dictionary = {}
@@ -261,6 +279,7 @@ func _ready() -> void:
 	zoom_option.item_selected.connect(func(index: int) -> void:
 		zoom = float(zoom_option.get_item_metadata(index))
 		_layout_stage())
+	_build_screen_option()
 	click_option.item_selected.connect(func(index: int) -> void: set_click_tool(index))
 	timeline.seek_requested.connect(func(frame: int) -> void: seek(frame))
 	if not _cases.is_empty():
@@ -469,6 +488,9 @@ func load_case(p_case = null, p_capture = null, hooks: Dictionary = {}) -> void:
 	# (A load asked for while another session starts waits for it, then replaces it.)
 	while _loading:
 		await get_tree().process_frame
+	# Cases are recorded on the original 700×510 stage and compared there.
+	if screen_index != 0:
+		_apply_screen(0)
 	journal.clear()
 	await _load(p_case, p_capture, hooks)
 
@@ -546,9 +568,93 @@ func _load_problem(active, case: Dictionary) -> String:
 	return ""
 
 
+## The screen shape picker, beside the zoom (`SCREENS`).
+func _build_screen_option() -> void:
+	screen_option = OptionButton.new()
+	screen_option.name = "screen_option"
+	for entry in SCREENS:
+		screen_option.add_item(String(entry[0]))
+	screen_option.select(0)
+	for index in SCREENS.size():
+		var shape: Vector2i = SCREENS[index][1]
+		screen_option.set_item_tooltip(index, "%d×%d" % [shape.x, shape.y])
+	screen_option.tooltip_text = "The game view's screen shape. Phone shapes emulate a safe area (outlined) and make the mouse finger 0. Cases always run on the original stage."
+	zoom_option.get_parent().add_child(screen_option)
+	zoom_option.get_parent().move_child(screen_option, zoom_option.get_index() + 1)
+	screen_option.item_selected.connect(func(index: int) -> void: set_screen(index, true))
+	_safe_frame = Control.new()
+	_safe_frame.name = "safe_frame"
+	_safe_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage_frame.add_child(_safe_frame)
+	_safe_frame.draw.connect(_draw_safe_frame)
+
+
+## Pick screen shape `index` (`SCREENS`). The shape belongs to the whole session (a session
+## file keeps it), so with `restart` a running session starts again from its seed in the new
+## shape: free play from the title; a case (recorded on the original stage) gives way to free
+## play in a phone shape. Without `restart` only the view is resized (before a session starts).
+func set_screen(index: int, restart := false) -> void:
+	_apply_screen(index)
+	if not restart or runner == null:
+		return
+	if mode == "compare" and screen_index == 0:
+		return
+	await start_free(session_seed if mode == "free" else -1)
+	note("Screen: %s. Free play started again in this shape." % String(SCREENS[screen_index][0]))
+
+
+## Resize the game view to screen shape `index`: the app's root fills it, the safe area is
+## emulated for `SafeArea`, and the mouse also sends touch in phone shapes.
+func _apply_screen(index: int) -> void:
+	index = clampi(index, 0, SCREENS.size() - 1)
+	screen_index = index
+	if screen_option != null and screen_option.selected != index:
+		screen_option.select(index)
+	var shape := Vector2(SCREENS[index][1])
+	stage_size = shape
+	viewport.size = Vector2i(shape)
+	stage_view.custom_minimum_size = shape
+	for control: Control in [stage_frame, stage_view, stage_texture, overlay, _safe_frame]:
+		if control != null: control.size = shape
+	SafeArea.override = null if index == 0 else (SCREENS[index][2] as Array).duplicate()
+	_touch_down = false
+	if _safe_frame != null: _safe_frame.queue_redraw()
+	_layout_stage()
+
+
+func _draw_safe_frame() -> void:
+	if screen_index == 0: return
+	var m: Array = SCREENS[screen_index][2]
+	var safe := Rect2(Vector2(m[0], m[1]), stage_size - Vector2(m[0] + m[2], m[1] + m[3]))
+	_safe_frame.draw_rect(safe, Color(1.0, 0.85, 0.2, 0.8), false, 2.0)
+
+
+## The touch event the mouse makes as finger 0 in a phone shape (left button press, drag,
+## release), at `point` in the game view's pixels; null otherwise.
+func _touch_for(event: InputEventMouse, point: Vector2) -> InputEvent:
+	if screen_index == 0:
+		return null
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		var touch := InputEventScreenTouch.new()
+		touch.index = 0
+		touch.position = point
+		touch.pressed = (event as InputEventMouseButton).pressed
+		if touch.pressed == _touch_down:
+			return null
+		_touch_down = touch.pressed
+		return touch
+	if event is InputEventMouseMotion and _touch_down:
+		var drag := InputEventScreenDrag.new()
+		drag.index = 0
+		drag.position = point
+		drag.relative = (event as InputEventMouseMotion).relative / stage_frame.scale.x
+		return drag
+	return null
+
+
 ## The stage's rect in this window's coordinates.
 func stage_rect_global() -> Rect2:
-	return stage_frame.get_global_transform() * Rect2(Vector2.ZERO, STAGE_SIZE)
+	return stage_frame.get_global_transform() * Rect2(Vector2.ZERO, stage_size)
 
 
 ## A window point in stage units.
@@ -1041,7 +1147,8 @@ func _build_session_controls() -> void:
 func session_data() -> Dictionary:
 	return {"mode": mode, "seed": session_seed if mode == "free" else 0,
 		"case": case_name if mode == "compare" else "", "capture": capture_name if mode == "compare" else "",
-		"head_frame": maxi(head_frame, _game_frame()), "journal": journal.duplicate()}
+		"head_frame": maxi(head_frame, _game_frame()), "journal": journal.duplicate(),
+		"screen": screen_index if mode == "free" else 0}
 
 
 ## Write the session to `path` (a place the person picked). Returns OK or the error.
@@ -1086,6 +1193,7 @@ func rebuild_session(data: Dictionary) -> void:
 		var stop := first if not changes.is_empty() else int(_capture_frame_of(String(data.case), capture))
 		await _load(String(data.case), capture, {}, stop)
 	else:
+		_apply_screen(int(data.get("screen", 0)))
 		await start_free(int(data.seed))
 		set_playing(false)
 	if runner == null:
@@ -1219,9 +1327,9 @@ func _layout_stage() -> void:
 	var area := stage_area.size
 	var scale_factor := zoom
 	if scale_factor <= 0.0:
-		scale_factor = maxf(minf((area.x - 24.0) / STAGE_SIZE.x, (area.y - 24.0) / STAGE_SIZE.y), 0.25)
+		scale_factor = maxf(minf((area.x - 24.0) / stage_size.x, (area.y - 24.0) / stage_size.y), 0.1)
 	stage_frame.scale = Vector2(scale_factor, scale_factor)
-	var drawn := STAGE_SIZE * scale_factor
+	var drawn := stage_size * scale_factor
 	stage_frame.position = Vector2(maxf((area.x - drawn.x) * 0.5, 0.0), maxf((area.y - drawn.y) * 0.5, 0.0))
 	var whole := is_equal_approx(scale_factor, roundf(scale_factor))
 	stage_texture.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if whole else CanvasItem.TEXTURE_FILTER_LINEAR
@@ -1443,7 +1551,9 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and _shortcut(event as InputEventKey):
 		get_viewport().set_input_as_handled()
 		return
-	var over_stage := stage_rect_global().has_point(get_global_mouse_position())
+	# A mouse event carries its own window position (a pushed event as well as a real one).
+	var pointer := (event as InputEventMouse).position if event is InputEventMouse else get_global_mouse_position()
+	var over_stage := stage_rect_global().has_point(pointer)
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
 		if mouse.pressed:
@@ -1457,7 +1567,16 @@ func _input(event: InputEvent) -> void:
 		# Hover changes the menus (button states), so it is journalled like a click
 		# (`_send_to_game`: at the session's furthest frame only).
 		_send_to_game(forwarded)
+		var touch := _touch_for(event as InputEventMouse, point)
+		if touch != null:
+			_send_to_game(touch)
 		return
+	if event is InputEventMouseButton and _touch_down and not (event as InputEventMouseButton).pressed \
+			and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT and viewport != null:
+		# A finger lifted off the stage still ends its touch.
+		var lifted := _touch_for(event as InputEventMouse, to_stage((event as InputEventMouse).position))
+		if lifted != null:
+			_send_to_game(lifted)
 	if event is InputEventKey and viewport != null:
 		if _stage_clicked or over_stage:
 			_send_to_game(event.duplicate())

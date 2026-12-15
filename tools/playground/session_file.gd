@@ -4,9 +4,11 @@ extends RefCounted
 ## data: only the fields below.
 ##
 ## A session Dictionary holds "mode" ("free" or "compare"), "seed", "case", "capture",
-## "head_frame" and "journal". A journal entry is {"frame": int, "kind": String, "args": Array},
-## with arguments as the playground journals them. The three window input events are encoded
-## field by field; every other built-in Variant is kept exactly through `var_to_str`.
+## "head_frame", "screen" (the playground's screen shape index; 0, the original stage, when a
+## file has none) and "journal". A journal entry is {"frame": int, "kind": String, "args": Array},
+## with arguments as the playground journals them. Key, mouse button, mouse motion, screen touch
+## and screen drag events are encoded field by field; every other built-in Variant is kept
+## exactly through `var_to_str`.
 ##
 ## Load this script by path (`preload("res://tools/playground/session_file.gd")`): it has no
 ## class_name.
@@ -74,6 +76,7 @@ static func decode(data: Dictionary) -> Dictionary:
 		"case": case_name,
 		"capture": String(data.get("capture", "")),
 		"head_frame": int(data.get("head_frame", 0)),
+		"screen": int(data.get("screen", 0)),
 		"journal": journal,
 	}}
 
@@ -149,6 +152,7 @@ static func _encode_session(session: Dictionary) -> Dictionary:
 		"case": String(session.get("case", "")),
 		"capture": String(session.get("capture", "")),
 		"head_frame": int(session.get("head_frame", 0)),
+		"screen": int(session.get("screen", 0)),
 		"journal": journal,
 	}}
 
@@ -190,6 +194,22 @@ static func _encode_arg(value, kind: String) -> Dictionary:
 			"relative": [motion.relative.x, motion.relative.y],
 			"button_mask": int(motion.button_mask),
 		}}
+	if value is InputEventScreenTouch:
+		var touch := value as InputEventScreenTouch
+		return {"ok": true, "data": {
+			"t": "screen_touch",
+			"index": touch.index,
+			"pressed": touch.pressed,
+			"position": [touch.position.x, touch.position.y],
+		}}
+	if value is InputEventScreenDrag:
+		var drag := value as InputEventScreenDrag
+		return {"ok": true, "data": {
+			"t": "screen_drag",
+			"index": drag.index,
+			"position": [drag.position.x, drag.position.y],
+			"relative": [drag.relative.x, drag.relative.y],
+		}}
 	if value is Object:
 		return {"ok": false, "error": "Cannot save an argument of type %s in a %s change."
 			% [value.get_class(), kind]}
@@ -230,6 +250,18 @@ static func _decode_arg(raw) -> Dictionary:
 			motion.relative = _vector2(raw.get("relative", []))
 			motion.button_mask = int(raw.get("button_mask", 0))
 			return {"ok": true, "value": motion}
+		"screen_touch":
+			var touch := InputEventScreenTouch.new()
+			touch.index = int(raw.get("index", 0))
+			touch.pressed = bool(raw.get("pressed", false))
+			touch.position = _vector2(raw.get("position", []))
+			return {"ok": true, "value": touch}
+		"screen_drag":
+			var drag := InputEventScreenDrag.new()
+			drag.index = int(raw.get("index", 0))
+			drag.position = _vector2(raw.get("position", []))
+			drag.relative = _vector2(raw.get("relative", []))
+			return {"ok": true, "value": drag}
 		"var":
 			return {"ok": true, "value": str_to_var(String(raw.get("v", "")))}
 	return {"ok": false, "type": arg_type}

@@ -8,7 +8,7 @@ extends SceneTree
 
 const SessionFile := preload("res://tools/playground/session_file.gd")
 
-const TOP_LEVEL_KEYS := ["format", "version", "mode", "seed", "case", "capture", "head_frame", "journal"]
+const TOP_LEVEL_KEYS := ["format", "version", "mode", "seed", "case", "capture", "head_frame", "screen", "journal"]
 
 var failures := 0
 var checks := 0
@@ -79,6 +79,36 @@ func _run() -> void:
 	_expect(int(compare_decoded.get("head_frame", 0)) == 1234, "the compare head frame round-trips")
 	_expect((compare_decoded.get("journal", []) as Array).size() == journal.size(),
 		"the compare journal keeps its count")
+
+	# A phone-shape session keeps its screen shape and its touch input (checkpoint 6); a file
+	# without "screen" opens on the original stage.
+	var touch := InputEventScreenTouch.new()
+	touch.index = 0
+	touch.pressed = true
+	touch.position = Vector2(120.5, 600.25)
+	var drag := InputEventScreenDrag.new()
+	drag.index = 0
+	drag.position = Vector2(150.0, 580.0)
+	drag.relative = Vector2(29.5, -20.25)
+	var phone := {"mode": "free", "seed": 77, "case": "", "capture": "", "head_frame": 12, "screen": 2,
+		"journal": [{"frame": 10, "kind": "input", "args": [touch]},
+			{"frame": 11, "kind": "input", "args": [drag]}]}
+	var phone_back := SessionFile.from_text(SessionFile.to_text(phone))
+	_expect(phone_back.get("ok") == true, "a phone-shape session with touch input decodes")
+	var phone_session: Dictionary = phone_back.get("session", {})
+	_expect(int(phone_session.get("screen", -1)) == 2, "the screen shape round-trips")
+	var phone_journal: Array = phone_session.get("journal", [])
+	var touch_back = phone_journal[0].args[0] if phone_journal.size() == 2 else null
+	var drag_back = phone_journal[1].args[0] if phone_journal.size() == 2 else null
+	_expect(touch_back is InputEventScreenTouch and touch_back.index == 0 and touch_back.pressed
+		and touch_back.position == touch.position, "a screen touch round-trips")
+	_expect(drag_back is InputEventScreenDrag and drag_back.index == 0
+		and drag_back.position == drag.position and drag_back.relative == drag.relative,
+		"a screen drag round-trips")
+	var old_text := SessionFile.to_text(phone).replace("\"screen\": 2,", "")
+	var old_back := SessionFile.from_text(old_text)
+	_expect(old_back.get("ok") == true and int(old_back.get("session", {}).get("screen", -1)) == 0,
+		"a file without a screen shape opens on the original stage")
 
 	# save() and open() on a real file under the cache (or temp) directory.
 	var directory := OS.get_cache_dir()
