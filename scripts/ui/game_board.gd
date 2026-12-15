@@ -148,6 +148,11 @@ func has_art() -> bool:
 	return not _art.is_empty()
 
 
+## The set's art (`art_of`): floor `pieces`, `tiles`, `features`.
+func art() -> Dictionary:
+	return _art
+
+
 ## Take the actors pack when its background parse has landed, and rebuild the features'
 ## loops that come from it (the portals' glow: another set's `played` comes from `_art` and
 ## was already added). Called from every place that shows a row or steps the round.

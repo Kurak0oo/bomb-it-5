@@ -34,6 +34,7 @@ const LoadingMapUI = preload("res://scripts/ui/loading_map_ui.gd")
 const PauseUI = preload("res://scripts/ui/pause_ui.gd")
 const GameEndCartoon = preload("res://scripts/ui/game_end_cartoon.gd")
 const SafeArea = preload("res://scripts/ui/safe_area.gd")
+const GameSurround = preload("res://scripts/ui/game_surround.gd")
 ## Power-up guide (`PowerUpsUI`): original names; only pickups this build implements.
 ## The glove slots (BOXING GLOVE, PUSH THE BOMB) appear only where rounds drop them (#85).
 const GUIDE := [
@@ -480,6 +481,7 @@ func _game_screen(recorded: bool) -> void:
 	# the screen's own, others' under sets/) draws it; the others' boxes and features are
 	# drawn by the placeholder layer over the screen's floor, without outlines.
 	var own_art: bool = board.has_art()
+	if swf.focus.has_area(): _phone_surround(swf, board)
 	board.outline_missing = own_art
 	var loading := _loading_map(swf)
 	board.build(game.get_snapshot(), recorded, loading == null)
@@ -595,6 +597,15 @@ func _phone_fit(swf: Node2D) -> void:
 		if entry.get("parent", "") == hud and entry.get("kind", "") == "bitmap":
 			swf.set_path_shown(entry.path, false)
 	swf.fit(screen.size)
+
+
+## The phone layout's scenery around the board (C6-V2): the set's own floor and fixed props,
+## dimmed, covering whatever the window shows beside the board (scripts/ui/game_surround.gd).
+func _phone_surround(swf: Node2D, board: RefCounted) -> void:
+	var surround := GameSurround.new(swf, swf.layout.board, board.art(), board.set_id)
+	swf.set_meta("surround", surround)
+	surround.update(swf.view_rect)
+	screen.resized.connect(func(): if is_instance_valid(swf): surround.update(swf.view_rect))
 
 
 ## The gameplay that must show whole, in stage units: the board's cells (the container's

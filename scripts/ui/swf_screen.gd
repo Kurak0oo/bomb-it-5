@@ -830,6 +830,7 @@ func add_node(entry: Dictionary, art: Dictionary = {}) -> Dictionary:
 		"static": _matrix(entry.stage_matrix), "visible": bool(entry.get("effective_visible", true)),
 		"frame": entry.get("frame", 0), "offset": Vector2.ZERO, "track_index": PackedInt32Array(),
 		"track": [], "art": [], "override": -1, "shown": true, "hit": null, "alpha_at_capture": 1.0}
+	if entry.get("still", false): rec.still = true
 	node.set_meta("swf_path", path)
 	node.set_meta("swf_kind", entry.get("kind", "movie_clip"))
 	node.set_meta("swf_alpha", 1.0)
@@ -1716,6 +1717,11 @@ func _apply(i_screen: int) -> void:
 	var globals := {}
 	var shown := {}
 	for rec: Dictionary in _records:
+		# A run-time node that never moves, changes or hides (`still`, the phone surround's
+		# scenery) is placed once: it has no track, no frame and no input.
+		if rec.get("still", false):
+			if rec.has("still_placed"): continue
+			rec.still_placed = true
 		var i := _state_index(rec, i_screen)
 		var s = _state(rec, i)
 		var present: bool = s == null or (s is Array and s.size() > 0)

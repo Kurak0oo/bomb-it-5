@@ -5,6 +5,9 @@ extends SceneTree
 ## fills the safe height (or width), centred on the window where the safe area allows; the
 ## window around them shows the screen's background, not the letterbox, and the HUD's frame
 ## bitmap is hidden. The original shape keeps the original fit, letterbox and frame.
+## The surround (C6-V2, scripts/ui/game_surround.gd): the set's floor covers the whole window,
+## and only the set's fixed props stand beyond the one-cell lane round the board, dimmed, the
+## same cells every time, none reported as original nodes.
 ##
 ## Run:
 ##   godot --headless --path . --fixed-fps 35 --script res://tests/phone_fit_check.gd
@@ -13,8 +16,11 @@ const PLAYGROUND := preload("res://tools/playground/playground.tscn")
 const SafeArea := preload("res://scripts/ui/safe_area.gd")
 const AppScript := preload("res://scripts/app.gd")
 const StageSets := preload("res://scripts/simulation/stage_sets.gd")
+const GameSurround := preload("res://scripts/ui/game_surround.gd")
 const SEED := 4242
 const EPS := 1.01
+## The owner's option A (2026-12-15): one cell of bare floor round the board's wall ring.
+const OWNER_LANE := 1
 
 var pg = null
 var failures := 0
@@ -63,6 +69,7 @@ func _check_shape(index: int) -> void:
 			"Original: the stage at 1:1 from the origin (%s, %s)" % [swf.scale, swf.position])
 		_expect(letterbox.visible, "Original: the letterbox stays")
 		_expect(bool(frame.get("shown", false)), "Original: the HUD frame bitmap shows")
+		_expect(not swf.has_meta("surround") and not swf.by_path.has(GameSurround.ROOT), "Original: no surround")
 		return
 	var k: float = swf.scale.x
 	# The cells where the live board container draws them, in window pixels.
@@ -97,6 +104,94 @@ func _check_shape(index: int) -> void:
 	_expect(Rect2(swf.position + view.position * k, view.size * k).is_equal_approx(Rect2(Vector2.ZERO, size)),
 		"%s: the background covers the whole window" % label)
 	_expect(not bool(frame.get("shown", true)), "%s: the HUD frame bitmap is hidden" % label)
+	_check_surround(label, swf)
+
+
+func _check_surround(label: String, swf: Node2D) -> void:
+	if not _expect(swf.has_meta("surround"), "%s: the board has a surround" % label): return
+	var surround = swf.get_meta("surround")
+	if not surround.has_art():
+		print("SKIP: %s surround art (local pack missing)" % label)
+		return
+	var board: Dictionary = swf.layout.board
+	var size := Vector2i(int(board.size[0]), int(board.size[1]))
+	var floor_art: Dictionary = surround._floor_art
+	var extent := Vector2(floor_art.pixel_size[0], floor_art.pixel_size[1]) / float(floor_art.scale)
+	var offset := Vector2(floor_art.pixel_origin[0], floor_art.pixel_origin[1]) / float(floor_art.scale) \
+		- Vector2(floor_art.at[4], floor_art.at[5])
+	var floors: Array[Rect2] = [Rect2(Vector2(board.container_matrix[4], board.container_matrix[5]) + offset, extent)]
+	var props := 0
+	var lane_ok := true
+	var fixed_ok := true
+	var dim_ok := true
+	var reported := 0
+	var placed: Array = []
+	var root: Node2D = swf.by_path.get(GameSurround.ROOT)
+	_expect(root != null and root.get_index() == 1, "%s: the surround lies just above the background" % label)
+	for rec: Dictionary in swf._records:
+		var path := String(rec.path)
+		if not path.begins_with(GameSurround.ROOT + "/"): continue
+		if rec.node.has_meta("swf_path"): reported += 1
+		for art: Dictionary in rec.art:
+			if art.get("modulate", Color.WHITE) != Color(GameSurround.DIM, GameSurround.DIM, GameSurround.DIM): dim_ok = false
+		if path.begins_with(GameSurround.FLOOR + "/"):
+			floors.append(Rect2((rec.static as Transform2D).origin + offset, extent))
+		elif path.begins_with(GameSurround.PROPS + "/"):
+			props += 1
+			var cell: PackedStringArray = path.get_file().trim_prefix("@0#").split("_")
+			var col := int(cell[0])
+			var row := int(cell[1])
+			placed.append([rec.node.get_index(), row, col])
+			var dist := maxi(maxi(-col, col - (size.x - 1)), maxi(-row, row - (size.y - 1)))
+			if dist <= OWNER_LANE: lane_ok = false
+			var at: Transform2D = rec.static
+			var expected: Array = surround.cell_matrix(Vector2(col, row))
+			if not at.origin.is_equal_approx(Vector2(expected[4], expected[5])): lane_ok = false
+			var file := String(rec.art[0].file) if not rec.art.is_empty() else ""
+			if not surround._props.any(func(t): return file.ends_with(String(t.file).get_file())): fixed_ok = false
+	_expect(props > 0, "%s: props stand round the board (%d)" % [label, props])
+	placed.sort()
+	var ordered := true
+	for i in range(1, placed.size()):
+		if placed[i][1] < placed[i - 1][1] or (placed[i][1] == placed[i - 1][1] and placed[i][2] < placed[i - 1][2]): ordered = false
+	_expect(ordered, "%s: props draw row by row, top first, so lower rows overlap upper ones" % label)
+	_expect(lane_ok, "%s: every prop is on its own cell beyond the lane" % label)
+	_expect(fixed_ok, "%s: every prop is one of the set's fixed props" % label)
+	_expect(dim_ok, "%s: the surround's art is dimmed" % label)
+	_expect(reported == 0, "%s: no surround node is reported as an original node (%d)" % [label, reported])
+	var view: Rect2 = swf.view_rect
+	var uncovered := 0
+	for y in range(0, 41):
+		for x in range(0, 41):
+			var point := view.position + view.size * Vector2(x, y) / 40.0
+			point = point.clamp(view.position + Vector2.ONE * 0.5, view.end - Vector2.ONE * 0.5)
+			if not floors.any(func(r: Rect2): return r.has_point(point)): uncovered += 1
+	_expect(uncovered == 0, "%s: the floor covers the whole window (%d of 1681 points bare)" % [label, uncovered])
+	# The same cells every time: a fresh surround over the same view places the same props.
+	var stand_in := Node2D.new()
+	var again = GameSurround.new(stand_in, board, {"pieces": {}, "tiles": {}}, &"birthday_party")
+	again._props = surround._props
+	again._salt = surround._salt
+	var same := true
+	for row in range(-4, size.y + 4):
+		for col in range(-8, size.x + 8):
+			if again.prop_at(col, row) != surround.prop_at(col, row): same = false
+	stand_in.free()
+	_expect(same, "%s: the props' cells do not change between builds" % label)
+	# A wider window (a resize) adds cells beside the ones built, in drawing order, and takes
+	# none away.
+	var before: int = swf.by_path.get(GameSurround.PROPS).get_child_count()
+	var cell_w := float(board.grid) * float(board.container_matrix[0])
+	surround.update(view.grow_individual(6.0 * cell_w, cell_w, 6.0 * cell_w, cell_w))
+	var group: Node = swf.by_path.get(GameSurround.PROPS)
+	var rows_cols: Array = []
+	for child: Node in group.get_children():
+		var parts: PackedStringArray = String(child.get_meta("surround_cell", "")).split(",")
+		if parts.size() == 2: rows_cols.append([int(parts[1]), int(parts[0])])
+	var sorted := rows_cols.duplicate()
+	sorted.sort()
+	_expect(group.get_child_count() > before and rows_cols.size() == group.get_child_count() and rows_cols == sorted,
+		"%s: a wider window adds props in drawing order (%d -> %d)" % [label, before, group.get_child_count()])
 
 
 ## The HUD's frame bitmap, found by its instance name: the loading screen renames the HUD's
