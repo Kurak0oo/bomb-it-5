@@ -27,6 +27,7 @@ suites=(
 	"res://tests/round_start_hitch_check.gd|^PASS: [0-9]+ round start hitch checks \(worst frame [0-9.]+ ms\)$||^SKIP: round start hitch checks"
 	"res://tests/difficulty_check.gd|^PASS: [0-9]+ difficulty checks$"
 	"res://tests/controls_check.gd|^PASS: [0-9]+ controls checks$"
+	"res://tests/touch_input_check.gd|^PASS: [0-9]+ touch input checks$"
 	"res://tests/looks_check.gd|^PASS: [0-9]+ looks checks$"
 	"res://tests/dress_up_check.gd|^PASS: [0-9]+ dress-up checks$"
 	"res://tests/dress_up_after_game_check.gd|^PASS: [0-9]+ dress-up after game checks$"
