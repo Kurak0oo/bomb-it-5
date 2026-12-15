@@ -8,6 +8,12 @@ extends RefCounted
 static var override: Variant = null
 
 
+## Whether the gameplay screen takes the phone layout: on a phone, or in the playground's
+## phone screen shapes. Desktop and the comparison cases keep the original 700×510 fit.
+static func phone() -> bool:
+	return override != null or OS.has_feature("mobile")
+
+
 static func margins(viewport: Viewport) -> Array:
 	if override is Array and (override as Array).size() == 4:
 		return (override as Array).duplicate()

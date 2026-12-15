@@ -33,6 +33,7 @@ const GameActors = preload("res://scripts/ui/game_actors.gd")
 const LoadingMapUI = preload("res://scripts/ui/loading_map_ui.gd")
 const PauseUI = preload("res://scripts/ui/pause_ui.gd")
 const GameEndCartoon = preload("res://scripts/ui/game_end_cartoon.gd")
+const SafeArea = preload("res://scripts/ui/safe_area.gd")
 ## Power-up guide (`PowerUpsUI`): original names; only pickups this build implements.
 ## The glove slots (BOXING GLOVE, PUSH THE BOMB) appear only where rounds drop them (#85).
 const GUIDE := [
@@ -473,6 +474,7 @@ func _start_level() -> void:
 func _game_screen(recorded: bool) -> void:
 	var swf := _swf_page(&"game")
 	var board_layout: Dictionary = swf.layout.board
+	if SafeArea.phone(): _phone_fit(swf)
 	var board := GameBoard.new(swf, board_layout, game.stage_set, _recorded_mode if recorded else &"")
 	# A stage set whose board art is in the pack (its floor, boxes and features: Cinema's in
 	# the screen's own, others' under sets/) draws it; the others' boxes and features are
@@ -582,6 +584,35 @@ func _pause_screen(is_paused: bool) -> void:
 ## The path of UI_interface, GameInterFace's clip, on the gameplay screen.
 ## Its own path (`@0`, the container's only child), remembered when first asked: renaming
 ## it (`add_ui_child`) rewrites the layout entry, so the entry's path is not it then.
+## Phone layout of the gameplay screen (checkpoint 6, C6-V1): the board fills the safe
+## area's height, centred, and the window around it shows the screen's background instead of
+## the letterbox. The HUD's frame bitmap (the original 700×510 panel art drawn around the
+## board) is hidden; the HUD's own clips stay at their stage places until the top bar (C6-H1).
+func _phone_fit(swf: Node2D) -> void:
+	swf.focus = board_focus(swf.layout)
+	var hud := _hud_path(swf)
+	for entry: Dictionary in swf.layout.nodes:
+		if entry.get("parent", "") == hud and entry.get("kind", "") == "bitmap":
+			swf.set_path_shown(entry.path, false)
+	swf.fit(screen.size)
+
+
+## The gameplay that must show whole, in stage units: the board's cells (the container's
+## matrix applied to the grid at its excursion), raised to the container's drawn top, where
+## the top row's tall pieces stand above the cells.
+static func board_focus(game_layout: Dictionary) -> Rect2:
+	var b: Dictionary = game_layout.board
+	var m: Array = b.container_matrix
+	var origin := Vector2(float(m[4]) + float(m[0]) * float(b.excursion[0]),
+		float(m[5]) + float(m[3]) * float(b.excursion[1]))
+	var cells := Rect2(origin, Vector2(float(b.size[0]) * float(m[0]), float(b.size[1]) * float(m[3])) * float(b.grid))
+	var top := cells.position.y
+	for entry: Dictionary in game_layout.nodes:
+		if entry.path == b.container and entry.get("render_bounds") is Array:
+			top = minf(top, float(entry.render_bounds[1]))
+	return Rect2(cells.position.x, top, cells.size.x, cells.end.y - top)
+
+
 static func _hud_path(game_swf: Node2D) -> String:
 	if game_swf.has_meta("hud_path"): return game_swf.get_meta("hud_path")
 	for entry: Dictionary in game_swf.layout.nodes:

@@ -43,6 +43,7 @@ const GLOW_SHADER := preload("res://scripts/ui/swf_glow.gdshader")
 const OFFSET_SHADER := preload("res://scripts/ui/swf_color_add.gdshader")
 const GRADIENT_GLOW_SHADER := preload("res://scripts/ui/swf_gradient_glow.gdshader")
 const FlashKeys = preload("res://scripts/ui/flash_keys.gd")
+const SafeArea = preload("res://scripts/ui/safe_area.gd")
 const FONTS := "res://original/fonts/fonts.json"
 ## The picked robot's head and tip clips rendered by `record_screen.py tips` (generated).
 const HEAD_ART := "res://scenes/swf/score_tip_art.json"
@@ -155,6 +156,16 @@ var _prefetch_queue: Array[Dictionary] = []
 var _prefetch_keys := {}
 ## Test/round gate: while it returns true the timeline does not advance (`hold_advance`).
 var advance_gate: Callable
+## Phone fit (checkpoint 6, #95): the part of the stage, in stage units, that shows whole
+## inside the screen's safe area at the largest scale; the rest of the window shows what lies
+## around it, with no letterbox. Empty keeps the original fit: the whole stage, letterboxed.
+var focus := Rect2()
+## Screen pixels kept free above the focus, inside the safe area (the phone HUD's top bar).
+var top_reserve := 0.0
+## The window's visible area in stage units, from the last `fit`.
+var view_rect := Rect2(Vector2.ZERO, STAGE)
+var _background: Node2D
+var _letterbox: Node2D
 
 
 static func create(screen: StringName, delay := 0) -> Node2D:
@@ -178,8 +189,9 @@ func build(screen: StringName) -> void:
 	var background := Node2D.new()
 	background.name = "StageBackground"
 	background.set_meta("swf_art", true)
-	background.draw.connect(func(): background.draw_rect(Rect2(Vector2.ZERO, STAGE), _background_colour()))
+	background.draw.connect(func(): background.draw_rect(view_rect if focus.has_area() else Rect2(Vector2.ZERO, STAGE), _background_colour()))
 	add_child(background)
+	_background = background
 	_hits = Node2D.new()
 	_hits.name = "Hits"
 	_hits.set_meta("swf_art", true)
@@ -241,6 +253,7 @@ func build(screen: StringName) -> void:
 		letterbox.draw_rect(Rect2(-far, 0, far, STAGE.y), Color.BLACK)
 		letterbox.draw_rect(Rect2(STAGE.x, 0, far, STAGE.y), Color.BLACK))
 	add_child(letterbox)
+	_letterbox = letterbox
 	_apply(0)
 	visible = open_delay <= 0
 	is_open = open_delay <= 0
@@ -249,12 +262,34 @@ func build(screen: StringName) -> void:
 
 ## Scale the stage to fit `size` and centre it: the one scale factor of rule 5.
 func fit(size: Vector2) -> void:
-	var factor := minf(size.x / STAGE.x, size.y / STAGE.y)
-	scale = Vector2(factor, factor)
-	# Whole pixels, so pieces aligned to the stage origin's pixel grid stay sharp (_pads).
-	position = ((size - STAGE * factor) * 0.5).round()
+	if focus.has_area():
+		_fit_focus(size)
+	else:
+		var factor := minf(size.x / STAGE.x, size.y / STAGE.y)
+		scale = Vector2(factor, factor)
+		# Whole pixels, so pieces aligned to the stage origin's pixel grid stay sharp (_pads).
+		position = ((size - STAGE * factor) * 0.5).round()
+	view_rect = Rect2(-position / scale.x, size / scale.x)
+	if is_instance_valid(_letterbox): _letterbox.visible = not focus.has_area()
+	if is_instance_valid(_background): _background.queue_redraw()
 	_px = -1.0
 	_refresh_art.call_deferred()
+
+
+## Phone fit: one uniform scale that shows `focus` whole inside the safe area (below
+## `top_reserve`), the focus centred on the window where the safe area allows and centred
+## vertically in it. Whole pixels, as the original fit.
+func _fit_focus(size: Vector2) -> void:
+	var m := SafeArea.margins(get_viewport() if is_inside_tree() else null)
+	var safe := Rect2(Vector2(m[0], m[1] + top_reserve),
+		size - Vector2(m[0] + m[2], m[1] + m[3] + top_reserve))
+	var k := maxf(0.01, minf(safe.size.x / focus.size.x, safe.size.y / focus.size.y))
+	var low := safe.position.x - focus.position.x * k
+	var high := safe.end.x - focus.end.x * k
+	var x := clampf(size.x * 0.5 - focus.get_center().x * k, minf(low, high), maxf(low, high))
+	var y := safe.position.y + (safe.size.y - focus.size.y * k) * 0.5 - focus.position.y * k
+	scale = Vector2(k, k)
+	position = Vector2(x, y).round()
 
 
 ## Screen pixels per stage unit, through the window's own stretch.
