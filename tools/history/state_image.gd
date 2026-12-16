@@ -1167,8 +1167,10 @@ func _freeze_recursive(value: Variant, keep, path: String, key: int) -> Variant:
 	if value is Array:
 		var source: Array = value
 		var copy: Array
+		var object_typed := false
 		if source.is_typed():
 			copy = Array([], source.get_typed_builtin(), source.get_typed_class_name(), source.get_typed_script())
+			object_typed = source.get_typed_builtin() == TYPE_OBJECT
 		else:
 			copy = []
 		var claim := _freeze_claim(source, key, copy)
@@ -1176,7 +1178,19 @@ func _freeze_recursive(value: Variant, keep, path: String, key: int) -> Variant:
 		if not claim[1]:
 			return copy
 		for i in source.size():
-			copy.append(_freeze_value(source[i], keep, path))
+			if object_typed:
+				# An Object-typed array only accepts objects (or null): keep the typed copy
+				# and store live object references, as the native freeze path does, instead of
+				# pushing an encoded-ref Dictionary into it. A freed object freezes as null
+				# (the same value `_freeze_value` returns for it).
+				var item = source[i]
+				if item == null:
+					copy.append(null)
+				else:
+					_freeze_note_object(item, path)
+					copy.append(item)
+			else:
+				copy.append(_freeze_value(source[i], keep, path))
 		return copy
 	var source: Dictionary = value
 	var copy: Dictionary = {}
