@@ -8,6 +8,10 @@ extends SceneTree
 ## The surround (C6-V2, scripts/ui/game_surround.gd): the set's floor covers the whole window,
 ## and only the set's fixed props stand beyond the one-cell lane round the board, dimmed, the
 ## same cells every time, none reported as original nodes.
+## The HUD's top bar (C6-H1, scripts/ui/phone_hud.gd; owner's option A): a bar along the top of
+## the safe area that the board stays below; the robots' panels, LEVEL / TIME and PAUSE drawn
+## inside it at one scale, seats 1-2 left of the centred LEVEL / TIME, seats 3-4 right, PAUSE at
+## the right end, none overlapping another or the board; PAUSE's hit area goes with its art.
 ##
 ## Run:
 ##   godot --headless --path . --fixed-fps 35 --script res://tests/phone_fit_check.gd
@@ -21,6 +25,8 @@ const SEED := 4242
 const EPS := 1.01
 ## The owner's option A (2026-12-15): one cell of bare floor round the board's wall ring.
 const OWNER_LANE := 1
+## The owner's option A (2026-12-16): the mockup's bar is 88 px of a 720 px safe height.
+const MOCKUP_BAR := 88.0 / 720.0
 
 var pg = null
 var failures := 0
@@ -45,6 +51,7 @@ func _run() -> void:
 		await pg.step(40)
 		await process_frame
 		_check_shape(index)
+		if index == 1 or index == 0: await _click_pause(String(pg.SCREENS[index][0]))
 	print("%s: %d phone fit checks" % ["PASS" if failures == 0 else "FAIL", checks if failures == 0 else failures])
 	pg.queue_free()
 	for wait in 10:
@@ -70,6 +77,8 @@ func _check_shape(index: int) -> void:
 		_expect(letterbox.visible, "Original: the letterbox stays")
 		_expect(bool(frame.get("shown", false)), "Original: the HUD frame bitmap shows")
 		_expect(not swf.has_meta("surround") and not swf.by_path.has(GameSurround.ROOT), "Original: no surround")
+		_expect(not swf.has_meta("phone_hud") and swf._records.all(func(r): return not r.has("phone")),
+			"Original: the HUD stays in its column")
 		return
 	var k: float = swf.scale.x
 	# The cells where the live board container draws them, in window pixels.
@@ -90,8 +99,14 @@ func _check_shape(index: int) -> void:
 	_expect(focus.has_area() and focus == AppScript.board_focus(layout),
 		"%s: the focus is the board's (%s)" % [label, focus])
 	var shown := Rect2(swf.position + focus.position * k, focus.size * k)
-	_expect(absf(shown.size.y - safe.size.y) <= EPS or absf(shown.size.x - safe.size.x) <= EPS,
-		"%s: the board fills the safe height or width (%s in %s)" % [label, shown.size, safe.size])
+	var bar: Rect2 = swf.top_bar
+	_expect(absf(bar.position.y - safe.position.y) <= EPS and absf(bar.size.x - safe.size.x) <= EPS
+		and absf(bar.size.y / safe.size.y - MOCKUP_BAR) <= 0.01,
+		"%s: the HUD bar runs along the safe area's top at the mockup's height (%s in %s)" % [label, bar, safe])
+	var below := Rect2(safe.position.x, bar.end.y, safe.size.x, safe.end.y - bar.end.y)
+	_expect(absf(shown.size.y - below.size.y) <= EPS or absf(shown.size.x - below.size.x) <= EPS,
+		"%s: the board fills the safe height below the bar, or the width (%s in %s)" % [label, shown.size, below.size])
+	_expect(shown.position.y >= bar.end.y - EPS, "%s: the board stays below the bar" % label)
 	_expect(shown.position.y >= safe.position.y - EPS and shown.end.y <= safe.end.y + EPS,
 		"%s: the board's drawn top and bottom stay inside the safe area" % label)
 	var centred := absf(shown.get_center().x - size.x * 0.5) <= EPS
@@ -105,6 +120,103 @@ func _check_shape(index: int) -> void:
 		"%s: the background covers the whole window" % label)
 	_expect(not bool(frame.get("shown", true)), "%s: the HUD frame bitmap is hidden" % label)
 	_check_surround(label, swf)
+	_check_hud(label, swf, shown)
+
+
+## The HUD's elements where their nodes now draw, in window pixels, from each node's own
+## transform and its recorded bounds (moved with the clip by its controller).
+func _check_hud(label: String, swf: Node2D, board: Rect2) -> void:
+	var bar: Rect2 = swf.top_bar
+	var hud_ctl = swf.get_meta("controller")
+	var panels: Array = hud_ctl._uiArr
+	_expect(swf.has_meta("phone_hud") and panels.size() == 4, "%s: a phone HUD over four seats" % label)
+	var seats: Array[Rect2] = []
+	for panel in panels:
+		seats.append(_drawn(swf, swf._by_name.get(panel, {})))
+	var hud_path := AppScript._hud_path(swf)
+	var block := Rect2()
+	var pause := Rect2()
+	var pause_rec := {}
+	for entry: Dictionary in swf.layout.nodes:
+		if entry.get("parent", "") != hud_path or not entry.get("render_bounds") is Array: continue
+		var name := String(entry.path).get_file()
+		if name.begins_with("robotUI") or entry.get("kind", "") == "bitmap": continue
+		var rec := _rec_named(swf, entry)
+		var r := _drawn(swf, rec)
+		if name == "pause":
+			pause = r
+			pause_rec = rec
+		else:
+			block = r if not block.has_area() else block.merge(r)
+	var all: Array[Rect2] = seats.duplicate()
+	all.append_array([block, pause])
+	for i in all.size():
+		_expect(all[i].has_area() and bar.grow(EPS).encloses(all[i]),
+			"%s: HUD element %d draws inside the bar (%s in %s)" % [label, i, all[i], bar])
+		_expect(not all[i].grow(-EPS).intersects(board), "%s: HUD element %d keeps off the board" % [label, i])
+		for j in range(i + 1, all.size()):
+			_expect(not all[i].grow(-EPS).intersects(all[j].grow(-EPS)),
+				"%s: HUD elements %d and %d do not overlap (%s, %s)" % [label, i, j, all[i], all[j]])
+	_expect(seats[0].end.x <= seats[1].position.x + EPS and seats[1].end.x <= block.position.x + EPS
+		and block.end.x <= seats[2].position.x + EPS and seats[2].end.x <= seats[3].position.x + EPS
+		and seats[3].end.x <= pause.position.x + EPS,
+		"%s: seats 1-2, LEVEL / TIME, seats 3-4, PAUSE from left to right" % label)
+	_expect(absf(block.get_center().x - bar.get_center().x) <= 2.0 * EPS,
+		"%s: LEVEL / TIME is centred on the bar (%s, %s)" % [label, block.get_center().x, bar.get_center().x])
+	_expect(bar.end.x - pause.end.x < bar.size.y * 0.25, "%s: PAUSE sits at the bar's right end" % label)
+	var heights := seats.map(func(r: Rect2): return snappedf(r.size.y, 0.5))
+	_expect(heights.all(func(h): return absf(h - heights[0]) <= 1.0) and seats[0].size.y >= bar.size.y * 0.7,
+		"%s: every panel draws at one height that fills the bar (%s)" % [label, heights])
+	var hit: Control = pause_rec.get("hit")
+	var to_window: Transform2D = swf.transform * swf.get_global_transform().affine_inverse()
+	var hit_rect: Rect2 = to_window * hit.get_global_rect() if hit != null else Rect2()
+	_expect(hit != null and hit_rect.has_point(pause.get_center()) and pause.grow(EPS * 2.0).encloses(hit_rect.grow(-EPS * 4.0)),
+		"%s: PAUSE's hit area is over its art (%s, %s)" % [label, hit_rect, pause])
+
+
+## A press and release on the middle of PAUSE where it now draws starts the round's pause
+## (`gamePause` waits 100 ms: Game `pause_after`); the pause is then called off for the next shape.
+func _click_pause(label: String) -> void:
+	var swf: Node2D = pg.app._game_swf
+	var at := Vector2.ZERO
+	for rec: Dictionary in swf._records:
+		if String(rec.path).get_file() == "pause" and rec.hit != null:
+			at = (swf.transform * swf.get_global_transform().affine_inverse() * rec.hit.get_global_rect()).get_center()
+	var game = pg.app.game
+	for pressed in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		click.position = at
+		click.global_position = at
+		pg._push_to_app(click)
+		await process_frame
+	_expect(at != Vector2.ZERO and (game.paused or int(game.pause_after) >= 0),
+		"%s: a click on PAUSE where it draws pauses the round (at %s)" % [label, at])
+	game.pause_after = -1
+	await process_frame
+
+
+## The record of a HUD child, found by its entry (the loading screen renames the HUD's path).
+func _rec_named(swf: Node2D, entry: Dictionary) -> Dictionary:
+	var hud := AppScript._hud_path(swf)
+	var parents := [hud, hud.get_base_dir().path_join("@0#0")]
+	var name := String(entry.path).get_file()
+	for rec: Dictionary in swf._records:
+		if String(rec.path).get_file() == name and String(rec.path).get_base_dir() in parents: return rec
+	return {}
+
+
+func _drawn(swf: Node2D, rec: Dictionary) -> Rect2:
+	if rec.is_empty(): return Rect2()
+	var entry: Dictionary = rec.entry
+	var m: Array = entry.stage_matrix
+	var b: Array = entry.render_bounds
+	var moved: Vector2 = (rec.static as Transform2D).origin - Vector2(m[4], m[5])
+	var bounds := Rect2(Vector2(b[0], b[1]) + moved, Vector2(b[2] - b[0], b[3] - b[1]))
+	var node: Node2D = rec.node
+	var to_window: Transform2D = swf.transform * swf.get_global_transform().affine_inverse() * node.get_global_transform()
+	return to_window * ((rec.static as Transform2D).affine_inverse() * bounds)
 
 
 func _check_surround(label: String, swf: Node2D) -> void:

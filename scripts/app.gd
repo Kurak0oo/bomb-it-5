@@ -35,6 +35,7 @@ const PauseUI = preload("res://scripts/ui/pause_ui.gd")
 const GameEndCartoon = preload("res://scripts/ui/game_end_cartoon.gd")
 const SafeArea = preload("res://scripts/ui/safe_area.gd")
 const GameSurround = preload("res://scripts/ui/game_surround.gd")
+const PhoneHud = preload("res://scripts/ui/phone_hud.gd")
 ## Power-up guide (`PowerUpsUI`): original names; only pickups this build implements.
 ## The glove slots (BOXING GLOVE, PUSH THE BOMB) appear only where rounds drop them (#85).
 const GUIDE := [
@@ -489,6 +490,8 @@ func _game_screen(recorded: bool) -> void:
 	var actors := GameActors.new(swf, board, board.set_data.get("looks", []) if recorded else [])
 	var hud := GameInterFace.new(swf, self, game)
 	swf.set_meta("controller", hud)
+	# The phone layout's top bar (C6-H1): the HUD's clips, where the controller left them.
+	if swf.focus.has_area(): swf.set_meta("phone_hud", PhoneHud.new(swf, _hud_path(swf), hud._uiArr))
 	swf.set_meta("board", board)
 	swf.set_meta("actors", actors)
 	var cartoon := GameEndCartoon.new(swf, _hud_path(swf))
@@ -583,15 +586,13 @@ func _pause_screen(is_paused: bool) -> void:
 		game_swf.remove_ui_child(hud_path)
 
 
-## The path of UI_interface, GameInterFace's clip, on the gameplay screen.
-## Its own path (`@0`, the container's only child), remembered when first asked: renaming
-## it (`add_ui_child`) rewrites the layout entry, so the entry's path is not it then.
 ## Phone layout of the gameplay screen (checkpoint 6, C6-V1): the board fills the safe
-## area's height, centred, and the window around it shows the screen's background instead of
-## the letterbox. The HUD's frame bitmap (the original 700×510 panel art drawn around the
-## board) is hidden; the HUD's own clips stay at their stage places until the top bar (C6-H1).
+## area's height below the HUD's top bar (C6-H1, scripts/ui/phone_hud.gd), centred, and the
+## window around it shows the screen's background instead of the letterbox. The HUD's frame
+## bitmap (the original 700×510 panel art drawn around the board) is hidden.
 func _phone_fit(swf: Node2D) -> void:
 	swf.focus = board_focus(swf.layout)
+	swf.top_share = PhoneHud.BAR_SHARE
 	var hud := _hud_path(swf)
 	for entry: Dictionary in swf.layout.nodes:
 		if entry.get("parent", "") == hud and entry.get("kind", "") == "bitmap":
@@ -624,6 +625,9 @@ static func board_focus(game_layout: Dictionary) -> Rect2:
 	return Rect2(cells.position.x, top, cells.size.x, cells.end.y - top)
 
 
+## The path of UI_interface, GameInterFace's clip, on the gameplay screen.
+## Its own path (`@0`, the container's only child), remembered when first asked: renaming
+## it (`add_ui_child`) rewrites the layout entry, so the entry's path is not it then.
 static func _hud_path(game_swf: Node2D) -> String:
 	if game_swf.has_meta("hud_path"): return game_swf.get_meta("hud_path")
 	for entry: Dictionary in game_swf.layout.nodes:

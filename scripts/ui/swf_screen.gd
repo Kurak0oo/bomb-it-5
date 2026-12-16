@@ -22,6 +22,8 @@ extends Node2D
 
 signal action(name: StringName)
 signal opened
+## After each `fit`: the scale, `view_rect` and, in the phone fit, `top_bar` are current.
+signal fitted
 ## One frame of the screen's timeline has been shown (index `t` since it opened).
 signal advanced(t: int)
 ## For screens driven by a ported controller: over / out / down / up / click on an instance.
@@ -160,8 +162,10 @@ var advance_gate: Callable
 ## inside the screen's safe area at the largest scale; the rest of the window shows what lies
 ## around it, with no letterbox. Empty keeps the original fit: the whole stage, letterboxed.
 var focus := Rect2()
-## Screen pixels kept free above the focus, inside the safe area (the phone HUD's top bar).
-var top_reserve := 0.0
+## Share of the safe area's height kept free above the focus (the phone HUD's top bar).
+var top_share := 0.0
+## That bar in window pixels, across the safe area's width, from the last phone `fit`.
+var top_bar := Rect2()
 ## The window's visible area in stage units, from the last `fit`.
 var view_rect := Rect2(Vector2.ZERO, STAGE)
 var _background: Node2D
@@ -274,15 +278,18 @@ func fit(size: Vector2) -> void:
 	if is_instance_valid(_background): _background.queue_redraw()
 	_px = -1.0
 	_refresh_art.call_deferred()
+	fitted.emit()
 
 
 ## Phone fit: one uniform scale that shows `focus` whole inside the safe area (below
-## `top_reserve`), the focus centred on the window where the safe area allows and centred
+## the `top_share` bar), the focus centred on the window where the safe area allows and centred
 ## vertically in it. Whole pixels, as the original fit.
 func _fit_focus(size: Vector2) -> void:
 	var m := SafeArea.margins(get_viewport() if is_inside_tree() else null)
-	var safe := Rect2(Vector2(m[0], m[1] + top_reserve),
-		size - Vector2(m[0] + m[2], m[1] + m[3] + top_reserve))
+	var safe_h: float = size.y - m[1] - m[3]
+	var bar: float = roundf(safe_h * clampf(top_share, 0.0, 0.5))
+	top_bar = Rect2(m[0], m[1], size.x - m[0] - m[2], bar)
+	var safe := Rect2(Vector2(m[0], m[1] + bar), Vector2(size.x - m[0] - m[2], safe_h - bar))
 	var k := maxf(0.01, minf(safe.size.x / focus.size.x, safe.size.y / focus.size.y))
 	var low := safe.position.x - focus.position.x * k
 	var high := safe.end.x - focus.end.x * k
@@ -384,6 +391,29 @@ func move_instance(instance: String, delta: Vector2) -> void:
 	_queue_apply()
 
 
+## The records of the node at `path` and everything inside it (a phone layout keeps them:
+## their paths change when the loading screen renames the HUD).
+func subtree_records(path: String) -> Array[Dictionary]:
+	var found: Array[Dictionary] = []
+	for r: Dictionary in _records:
+		if r.path == path or String(r.path).begins_with(path + "/"): found.append(r)
+	return found
+
+
+## Place records by `xf` (stage units: a scale and a move) on top of their own placement;
+## identity clears it. A button's hit area goes with it.
+func set_phone_transform(records: Array[Dictionary], xf: Transform2D) -> void:
+	for r: Dictionary in records:
+		if xf == Transform2D.IDENTITY: r.erase("phone")
+		else: r.phone = xf
+		if r.hit != null:
+			if not r.has("hit_base"): r.hit_base = Rect2(r.hit.position, r.hit.size)
+			var base: Rect2 = r.hit_base
+			r.hit.position = xf * base.position
+			r.hit.size = base.size * xf.get_scale()
+	_queue_apply()
+
+
 ## The stage position of an instance (its matrix's translation).
 func instance_position(instance: String) -> Vector2:
 	var rec: Dictionary = _by_name.get(instance, {})
@@ -394,6 +424,11 @@ func instance_position(instance: String) -> Vector2:
 func stage_matrix_of(instance: String) -> Transform2D:
 	var rec: Dictionary = _by_name.get(instance, {})
 	return Transform2D.IDENTITY if rec.is_empty() else rec.get("static", Transform2D.IDENTITY)
+
+
+## The node path of an instance, as it is now.
+func path_of(instance: String) -> String:
+	return String(_by_name.get(instance, {}).get("path", ""))
 
 
 ## The golden's path for an instance (the recorded display-list address compare.py uses).
@@ -1748,6 +1783,9 @@ func _apply(i_screen: int) -> void:
 		if rec.entry.get("follow_parent", false) and s == null and not parent_rec.is_empty() \
 				and globals.has(rec.parent):
 			g = parent_g * (parent_rec.static as Transform2D).affine_inverse() * rec.static
+		# Moved by a phone layout (C6-H1: the HUD's clips in the top bar), on top of what the
+		# timeline and its controller give.
+		if rec.has("phone"): g = rec.phone * g
 		var parent_shown: bool = shown.get(rec.parent, true)
 		var node: Node2D = rec.node
 		node.transform = parent_g.affine_inverse() * g
@@ -2458,6 +2496,8 @@ class HitArea extends Button:
 		var image: Image = screen._image(art.file)
 		if image == null: return true
 		var stage := position + point
+		# A phone layout moved the button and its area (C6-H1): back to where its art was drawn.
+		if rec.has("phone"): stage = (rec.phone as Transform2D).affine_inverse() * stage
 		# The art was rendered in stage space at its render frame; buttons do not move. An
 		# imported node's art comes from another screen at another place (`hit_origin`).
 		var origin: Vector2 = art.get("hit_origin", art.origin)
