@@ -243,9 +243,13 @@ func _touch_controls() -> void:
 	_expect(touch.bomb_area.has_area() and touch.stick_area.has_area(), "16:9: resuming restores them")
 	# A gameplay screen replacing this one (a retry) sets its own areas before this one goes:
 	# this one leaving must not clear them; the new one leaving does.
+	_expect(controls._icon.texture != null, "16:9: the button shows the board's bomb")
 	var Controls: GDScript = controls.get_script()
+	var made := Time.get_ticks_usec()
 	var next: Node2D = Controls.new(swf, pg.app.game)
 	controls.get_parent().add_child(next)
+	made = Time.get_ticks_usec() - made
+	_expect(made < 50000, "16:9: making the controls takes no pack parse (%d us)" % made)
 	var parent: Node = controls.get_parent()
 	parent.remove_child(controls)
 	_expect(touch.bomb_area.has_area() and touch.stick_center == next.stick_center,

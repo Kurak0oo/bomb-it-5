@@ -59,6 +59,11 @@ func bomb_held() -> bool:
 	return _bomb_finger != -1
 
 
+## Drop the bomb button's finger without a release: its lift later does nothing.
+func forget_bomb() -> void:
+	_bomb_finger = -1
+
+
 func reset() -> void:
 	_stick_finger = -1
 	_bomb_finger = -1

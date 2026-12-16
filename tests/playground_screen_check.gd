@@ -70,6 +70,17 @@ func _run() -> void:
 	await pg.load_case("main-menu")
 	_expect(pg.screen_index == 0 and Vector2(pg.viewport.size) == Vector2(700, 510),
 		"loading a case goes back to the original stage it was recorded on")
+	# A saved comparison opened from a phone shape goes back to the original stage too (review
+	# of 2911fbd..881f49b, finding 3: it kept 1280×720).
+	var path := OS.get_temp_dir().path_join("playground-screen-check-%d.session.json" % OS.get_process_id())
+	_expect(pg.save_session(path) == OK, "the comparison session saves")
+	await pg.set_screen(1, true)
+	_expect(pg.screen_index == 1 and Vector2(pg.viewport.size) == Vector2(1280, 720), "16:9 before opening it")
+	var opened: bool = await pg.open_session(path)
+	_expect(opened and pg.mode == "compare" and pg.screen_index == 0 and Vector2(pg.viewport.size) == Vector2(700, 510)
+		and SafeArea.override == null,
+		"opening a saved comparison from 16:9 rebuilds it on the original stage (%s, %s)" % [pg.screen_index, pg.viewport.size])
+	DirAccess.remove_absolute(path)
 	_finish()
 
 

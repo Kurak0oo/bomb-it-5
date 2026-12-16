@@ -488,9 +488,6 @@ func load_case(p_case = null, p_capture = null, hooks: Dictionary = {}) -> void:
 	# (A load asked for while another session starts waits for it, then replaces it.)
 	while _loading:
 		await get_tree().process_frame
-	# Cases are recorded on the original 700×510 stage and compared there.
-	if screen_index != 0:
-		_apply_screen(0)
 	journal.clear()
 	await _load(p_case, p_capture, hooks)
 
@@ -508,6 +505,10 @@ func _load(p_case, p_capture, hooks: Dictionary, pause_at := -1) -> void:
 		push_error("playground: no compare case named %s" % target)
 		note("There is no case named \"%s\" in %s." % [target, CASES_DIR])
 		return
+	# Cases are recorded on the original 700×510 stage and compared there, however they are
+	# opened (the case list, or a saved comparison session rebuilt from a phone shape).
+	if screen_index != 0:
+		_apply_screen(0)
 	_loading = true
 	set_playing(false)
 	var previous = runner

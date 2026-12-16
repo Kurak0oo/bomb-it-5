@@ -296,13 +296,28 @@ func _scene_checks() -> void:
 	await process_frame
 	_expect(game.scheduler._directions[&"human"] == Vector2.RIGHT,
 		"a touch press drives the scheduler when the round is running")
-	game._clear_held()
-	_expect(game.touch.direction() == Vector2.ZERO and game.touch.knob_offset() == Vector2.ZERO,
-		"_clear_held resets the touch producer")
+	# Every dead tick clears the held input and the scheduler's direction (Game's tick loop):
+	# the stick's finger stays held, and its direction drives the robot again as soon as
+	# control returns, without a new press (review of 2911fbd..881f49b, finding 1).
+	for dead_tick in 3:
+		game._clear_held()
+		game.scheduler.set_direction(&"human", Vector2.ZERO)
+	_expect(game.touch.direction() == Vector2.RIGHT and game.touch.stick_held(),
+		"_clear_held keeps the stick's finger and direction")
+	game.capture_step(0.0)
 	_expect(game.scheduler._directions[&"human"] == Vector2.RIGHT,
-		"a reset forgets the finger without sending a direction")
+		"after the dead ticks the held stick drives the human again (%s)" % game.scheduler._directions[&"human"])
 	_touch_event(0, center + Vector2(radius * 0.8, 0), false)
-	_expect(game.touch.direction() == Vector2.ZERO, "the reset finger's release does nothing")
+	await process_frame
+	_expect(game.scheduler._directions[&"human"] == Vector2.ZERO, "releasing the stick then stops the human")
+	# The bomb button's finger is dropped: its later release sends no lone "up".
+	_touch_event(1, bomb_at, true)
+	_expect(game.touch.bomb_held(), "a finger holds the bomb button")
+	game._clear_held()
+	var events := []
+	game.touch.bomb_sink = func(e): events.append(e)
+	_touch_event(1, bomb_at, false)
+	_expect(not game.touch.bomb_held() and events.is_empty(), "_clear_held drops the bomb finger without a release")
 
 	app.queue_free()
 	await process_frame

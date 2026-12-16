@@ -6,14 +6,15 @@ extends Node2D
 ## Dark see-through discs with white rings: the stick in the safe area's bottom-left corner,
 ## its knob following the finger within the ring (scripts/touch_input.gd `knob_offset`); the
 ## bomb button in the bottom-right corner, showing the board's own bomb (`bomb0`'s first frame
-## from the actors pack). Both brighten while a finger holds them. It also tells the touch
+## from the actors pack, taken from the screens' shared background parse once it lands:
+## `SwfScreen.actor_art`; the button shows without it until then). Both brighten while a finger holds them. It also tells the touch
 ## input where they are (`configure`), after every fit of the gameplay screen, so the drawn
 ## controls and the touch areas never part. It draws in window pixels and takes no mouse.
 ## While the pause screen covers it, and once the gameplay screen goes, the touch areas are
 ## cleared, so a touch there reaches the screen on top instead.
 
 const SafeArea = preload("res://scripts/ui/safe_area.gd")
-const ACTORS := "res://original/screens/game/actors/actors.json"
+const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 
 ## Sizes as shares of the safe area's height (the mockup's, at 720 px).
 const STICK_R := 0.135
@@ -40,6 +41,8 @@ var bomb_center := Vector2.ZERO
 var bomb_radius := 0.0
 var _screen: Node2D
 var _bomb_art: Image
+## The actors pack could not give the bomb (missing or corrupt pack): stop asking.
+var _bomb_missing := false
 ## The bomb on the button: premultiplied, as the screens draw the pack's art.
 var _icon := Sprite2D.new()
 ## What was drawn last: [knob offset, stick held, bomb held].
@@ -51,7 +54,6 @@ func _init(screen: Node2D, game: Node) -> void:
 	_screen = screen
 	_game = game
 	touch = game.touch
-	_bomb_art = _load_bomb()
 	_icon.name = "BombIcon"
 	_icon.centered = true
 	var material := CanvasItemMaterial.new()
@@ -118,6 +120,7 @@ func layout() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _bomb_art == null and not _bomb_missing: _take_bomb()
 	var now := [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
 	if now != _drawn: queue_redraw()
 
@@ -150,17 +153,21 @@ func _icon_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(image)
 
 
-## `bomb0`'s first frame as the actors pack recorded it; none without the local pack.
-static func _load_bomb() -> Image:
-	if not FileAccess.file_exists(ACTORS): return null
-	var actors = JSON.parse_string(FileAccess.get_file_as_string(ACTORS))
-	if not actors is Dictionary: return null
+## `bomb0`'s first frame from the actors pack, once the screens' background parse has it
+## (never parsed here: the pack is 78 MB). Its one small image is decoded then.
+func _take_bomb() -> void:
+	var actors: Dictionary = SwfScreen.actor_art()
+	if actors.is_empty():
+		_bomb_missing = SwfScreen.actor_art_failed()
+		return
 	var first: Dictionary = actors.get("played", {}).get("bomb0", {}).get("0", {})
-	if not first.has("file"): return null
-	var path := ProjectSettings.globalize_path(ACTORS.get_base_dir().get_base_dir().path_join(first.file))
-	var image := Image.load_from_file(path) if FileAccess.file_exists(path) else null
-	if image != null:
-		image.convert(Image.FORMAT_RGBA8)
-		# Premultiplied before resampling, so transparent black does not bleed into the edge.
-		image.premultiply_alpha()
-	return image
+	var path := ProjectSettings.globalize_path(SwfScreen.ACTORS_PACK.get_base_dir().get_base_dir().path_join(String(first.get("file", ""))))
+	var image := Image.load_from_file(path) if first.has("file") and FileAccess.file_exists(path) else null
+	if image == null:
+		_bomb_missing = true
+		return
+	image.convert(Image.FORMAT_RGBA8)
+	# Premultiplied before resampling, so transparent black does not bleed into the edge.
+	image.premultiply_alpha()
+	_bomb_art = image
+	_icon.texture = _icon_texture()

@@ -639,10 +639,14 @@ func _input(event: InputEvent) -> void:
 
 
 ## Clear the held movement keys and any release they still owe the next snapshot (pause,
-## death, jump, ending: `RobotController.clearMovStage` drops `movArr`).
+## death, jump, ending: `RobotController.clearMovStage` drops `movArr`). The stick's finger
+## stays held (it runs on every dead tick: a stick pressed while dead must drive the robot
+## after respawn without a new press); its direction is only sent again once control returns
+## (`_sync_touch`). The bomb button's finger is dropped, so its late release sends nothing.
 func _clear_held() -> void:
 	held.clear()
-	touch.reset()
+	_touch_sent = Vector2.ZERO
+	touch.forget_bomb()
 	if simulation != null: simulation.clear_releases()
 
 
