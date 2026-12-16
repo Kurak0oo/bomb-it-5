@@ -17,6 +17,7 @@ const Modes = preload("res://scripts/simulation/modes/modes.gd")
 const SaveStore = preload("res://scripts/save_store.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
 const Audio = preload("res://scripts/original_audio.gd")
+const Haptics = preload("res://scripts/haptics.gd")
 const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 const TouchInput = preload("res://scripts/touch_input.gd")
 const ACTORS: Array[StringName] = [&"human", &"ruby", &"mint", &"gold"]
@@ -382,6 +383,12 @@ func advance_time(seconds: float) -> void:
 		previous_state = state
 		state = tick
 		_play_audio(was_ending)
+		var before: Dictionary = previous_state.get("actors", {}).get(&"human", {})
+		var human: Dictionary = state.actors[&"human"]
+		var lost_life: bool = int(human.get("lives", 0)) < int(before.get("lives", 0))
+		var died: bool = bool(before.get("alive", false)) and not bool(human.get("alive", false))
+		if lost_life or died:
+			Haptics.pulse(Haptics.HIT_MS)
 		if pause_after > 0:
 			pause_after -= 1
 			if pause_after == 0 and state.outcome == &"running":
@@ -673,6 +680,8 @@ func _sync_touch() -> void:
 func _touch_bomb(event: StringName) -> void:
 	if _can_control() and is_instance_valid(scheduler):
 		scheduler.enqueue_bomb_event(&"human", event)
+		if event == &"down":
+			Haptics.pulse(Haptics.BOMB_MS)
 
 
 ## Whether a key release may reach the robot now: `PersonInteractiveController.
