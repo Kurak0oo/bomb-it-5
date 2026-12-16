@@ -36,6 +36,7 @@ const GameEndCartoon = preload("res://scripts/ui/game_end_cartoon.gd")
 const SafeArea = preload("res://scripts/ui/safe_area.gd")
 const GameSurround = preload("res://scripts/ui/game_surround.gd")
 const PhoneHud = preload("res://scripts/ui/phone_hud.gd")
+const TouchControls = preload("res://scripts/ui/touch_controls.gd")
 ## Power-up guide (`PowerUpsUI`): original names; only pickups this build implements.
 ## The glove slots (BOXING GLOVE, PUSH THE BOMB) appear only where rounds drop them (#85).
 const GUIDE := [
@@ -492,6 +493,13 @@ func _game_screen(recorded: bool) -> void:
 	swf.set_meta("controller", hud)
 	# The phone layout's top bar (C6-H1): the HUD's clips, where the controller left them.
 	if swf.focus.has_area(): swf.set_meta("phone_hud", PhoneHud.new(swf, _hud_path(swf), hud._uiArr))
+	# The stick and bomb button (C6-T2), just above the gameplay screen: the loading and pause
+	# screens cover them.
+	if swf.focus.has_area():
+		var controls := TouchControls.new(swf, game)
+		screen.add_child(controls)
+		screen.move_child(controls, swf.get_index() + 1)
+		swf.set_meta("touch_controls", controls)
 	swf.set_meta("board", board)
 	swf.set_meta("actors", actors)
 	var cartoon := GameEndCartoon.new(swf, _hud_path(swf))

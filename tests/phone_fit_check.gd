@@ -12,6 +12,11 @@ extends SceneTree
 ## the safe area that the board stays below; the robots' panels, LEVEL / TIME and PAUSE drawn
 ## inside it at one scale, seats 1-2 left of the centred LEVEL / TIME, seats 3-4 right, PAUSE at
 ## the right end, none overlapping another or the board; PAUSE's hit area goes with its art.
+## The stick and bomb button (C6-T2, scripts/ui/touch_controls.gd; owner's option A): drawn in
+## the safe area's bottom-left and bottom-right corners below the bar, the touch input's areas
+## around them (`configure`), clear of the board where the window is 16:9 or wider; a finger on
+## the button holds it, a drag on the stick moves the knob and gives a direction, and the
+## areas clear while the pause screen shows. The original shape has no controls and no areas.
 ##
 ## Run:
 ##   godot --headless --path . --fixed-fps 35 --script res://tests/phone_fit_check.gd
@@ -52,6 +57,7 @@ func _run() -> void:
 		await process_frame
 		_check_shape(index)
 		if index == 1 or index == 0: await _click_pause(String(pg.SCREENS[index][0]))
+		if index == 1: await _touch_controls()
 	print("%s: %d phone fit checks" % ["PASS" if failures == 0 else "FAIL", checks if failures == 0 else failures])
 	pg.queue_free()
 	for wait in 10:
@@ -77,6 +83,8 @@ func _check_shape(index: int) -> void:
 		_expect(letterbox.visible, "Original: the letterbox stays")
 		_expect(bool(frame.get("shown", false)), "Original: the HUD frame bitmap shows")
 		_expect(not swf.has_meta("surround") and not swf.by_path.has(GameSurround.ROOT), "Original: no surround")
+		_expect(not swf.has_meta("touch_controls") and float(pg.app.game.touch.stick_radius) == 0.0
+			and not pg.app.game.touch.bomb_area.has_area(), "Original: no touch controls or areas")
 		_expect(not swf.has_meta("phone_hud") and swf._records.all(func(r): return not r.has("phone")),
 			"Original: the HUD stays in its column")
 		return
@@ -121,6 +129,7 @@ func _check_shape(index: int) -> void:
 	_expect(not bool(frame.get("shown", true)), "%s: the HUD frame bitmap is hidden" % label)
 	_check_surround(label, swf)
 	_check_hud(label, swf, shown)
+	_check_controls(label, swf, shown, size)
 
 
 ## The HUD's elements where their nodes now draw, in window pixels, from each node's own
@@ -172,6 +181,92 @@ func _check_hud(label: String, swf: Node2D, board: Rect2) -> void:
 	var hit_rect: Rect2 = to_window * hit.get_global_rect() if hit != null else Rect2()
 	_expect(hit != null and hit_rect.has_point(pause.get_center()) and pause.grow(EPS * 2.0).encloses(hit_rect.grow(-EPS * 4.0)),
 		"%s: PAUSE's hit area is over its art (%s, %s)" % [label, hit_rect, pause])
+
+
+func _check_controls(label: String, swf: Node2D, board: Rect2, size: Vector2) -> void:
+	var controls = swf.get_meta("touch_controls") if swf.has_meta("touch_controls") else null
+	if not _expect(is_instance_valid(controls) and controls.is_inside_tree(), "%s: touch controls show" % label):
+		return
+	var touch = pg.app.game.touch
+	var safe := SafeArea.rect(pg.viewport)
+	var bar: Rect2 = swf.top_bar
+	var below := Rect2(safe.position.x, bar.end.y, safe.size.x, safe.end.y - bar.end.y)
+	var stick := Rect2(controls.stick_center - Vector2.ONE * controls.stick_radius, Vector2.ONE * controls.stick_radius * 2.0)
+	var button := Rect2(controls.bomb_center - Vector2.ONE * controls.bomb_radius, Vector2.ONE * controls.bomb_radius * 2.0)
+	_expect(touch.stick_center == controls.stick_center and is_equal_approx(touch.stick_radius, controls.stick_radius),
+		"%s: the touch input's stick is the drawn one" % label)
+	_expect(below.grow(EPS).encloses(stick) and below.grow(EPS).encloses(button),
+		"%s: both controls draw inside the safe area below the bar (%s, %s in %s)" % [label, stick, button, below])
+	_expect(stick.end.x < safe.get_center().x and button.position.x > safe.get_center().x
+		and stick.end.y >= safe.end.y - safe.size.y * 0.1 and button.end.y >= safe.end.y - safe.size.y * 0.12,
+		"%s: the stick sits bottom-left, the button bottom-right" % label)
+	var stick_area: Rect2 = touch.stick_area
+	var bomb_area: Rect2 = touch.bomb_area
+	_expect(stick_area.grow(EPS).encloses(stick.intersection(below)) and bomb_area.grow(EPS).encloses(button),
+		"%s: each touch area covers its control (%s, %s)" % [label, stick_area, bomb_area])
+	_expect(below.grow(EPS).encloses(stick_area) and below.grow(EPS).encloses(bomb_area)
+		and not stick_area.intersects(bomb_area), "%s: the touch areas stay below the bar, apart" % label)
+	if size.x / size.y >= 16.0 / 9.0 - 0.01:
+		_expect(not stick.grow(-EPS).intersects(board) and not button.grow(-EPS).intersects(board),
+			"%s: the controls stay clear of the board (%s, %s, %s)" % [label, stick, button, board])
+
+
+## On 16:9: a finger on the button holds it (the button lights up), a drag on the stick moves
+## the knob toward the finger and gives that direction; the pause screen clears the areas.
+func _touch_controls() -> void:
+	var swf: Node2D = pg.app._game_swf
+	var controls = swf.get_meta("touch_controls")
+	var touch = pg.app.game.touch
+	await _finger(0, controls.bomb_center, true)
+	_expect(touch.bomb_held() and controls._drawn.size() == 3 and controls._drawn[2] == true,
+		"16:9: a finger on the button holds it and the button draws held")
+	await _finger(0, controls.bomb_center, false)
+	_expect(not touch.bomb_held(), "16:9: lifting the finger lets the button go")
+	var right: Vector2 = controls.stick_center + Vector2(controls.stick_radius * 0.8, 0.0)
+	await _finger(1, controls.stick_center, true)
+	var drag := InputEventScreenDrag.new()
+	drag.index = 1
+	drag.position = right
+	pg._push_to_app(drag)
+	await pg.step(1)
+	await process_frame
+	_expect(touch.direction() == Vector2.RIGHT and (controls._drawn[0] as Vector2).x > controls.stick_radius * 0.5,
+		"16:9: a drag right on the stick goes right and moves the knob (%s, %s)" % [touch.direction(), controls._drawn[0]])
+	await _finger(1, right, false)
+	_expect(touch.direction() == Vector2.ZERO and controls._drawn[0] == Vector2.ZERO,
+		"16:9: releasing the stick stops and centres the knob")
+	# (The controls' own handler: the game's signal would also open the pause screen.)
+	_expect(pg.app.game.pause_changed.is_connected(controls._paused), "16:9: the controls follow the pause")
+	controls._paused(true)
+	_expect(not touch.bomb_area.has_area() and not touch.stick_area.has_area(), "16:9: the pause screen clears the touch areas")
+	controls._paused(false)
+	_expect(touch.bomb_area.has_area() and touch.stick_area.has_area(), "16:9: resuming restores them")
+	# A gameplay screen replacing this one (a retry) sets its own areas before this one goes:
+	# this one leaving must not clear them; the new one leaving does.
+	var Controls: GDScript = controls.get_script()
+	var next: Node2D = Controls.new(swf, pg.app.game)
+	controls.get_parent().add_child(next)
+	var parent: Node = controls.get_parent()
+	parent.remove_child(controls)
+	_expect(touch.bomb_area.has_area() and touch.stick_center == next.stick_center,
+		"16:9: the old controls leaving keep the new controls' areas")
+	parent.remove_child(next)
+	_expect(not touch.bomb_area.has_area(), "16:9: the last controls leaving clear the areas")
+	next.free()
+	parent.add_child(controls)
+	parent.move_child(controls, swf.get_index() + 1)
+	_expect(touch.bomb_area.has_area(), "16:9: the controls coming back set their areas again")
+
+
+func _finger(index: int, at: Vector2, pressed: bool) -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = index
+	event.position = at
+	event.pressed = pressed
+	pg._push_to_app(event)
+	# The app (and so the controls' drawing) runs on game frames only in the playground.
+	await pg.step(1)
+	await process_frame
 
 
 ## A press and release on the middle of PAUSE where it now draws starts the round's pause

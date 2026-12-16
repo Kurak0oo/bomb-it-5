@@ -50,6 +50,15 @@ func knob_offset() -> Vector2:
 	return _knob_offset
 
 
+## Whether a finger holds the stick / the bomb button now (the drawn controls light up).
+func stick_held() -> bool:
+	return _stick_finger != -1
+
+
+func bomb_held() -> bool:
+	return _bomb_finger != -1
+
+
 func reset() -> void:
 	_stick_finger = -1
 	_bomb_finger = -1
