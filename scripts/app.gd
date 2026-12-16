@@ -18,6 +18,7 @@ const ArtCatalog = preload("res://scripts/art/catalog.gd")
 const ScreenLayout = preload("res://scripts/art/screen_layout.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
 const Audio = preload("res://scripts/original_audio.gd")
+const Haptics = preload("res://scripts/haptics.gd")
 const Quality = preload("res://scripts/quality.gd")
 const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 const GameSettingsUI = preload("res://scripts/ui/game_settings_ui.gd")
@@ -122,6 +123,17 @@ func _ready() -> void:
 		saved.save_file()
 		store.sound_on = sound
 		store.music_on = music
+	audio.set_sound_level(store.sound_level)
+	audio.set_music_level(store.music_level)
+	audio.persist_levels = func(sound_level: int, music_level: int):
+		# Only the levels change; the switches, keys and unlocks are saved as they stand on disk.
+		var saved := SaveStore.new(save_path)
+		saved.sound_level = sound_level
+		saved.music_level = music_level
+		saved.save_file()
+		store.sound_level = sound_level
+		store.music_level = music_level
+	Haptics.enabled = store.vibration
 	add_child(audio)
 	Quality.apply(get_viewport())
 	var args := OS.get_cmdline_user_args()

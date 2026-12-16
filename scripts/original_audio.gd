@@ -12,8 +12,13 @@ static var current: Node
 ## `Cookie.soundEnable` / `musicEnable`, both true by default.
 var sound_on := true
 var music_on := true
+## Phone Settings hub levels, 0-100.
+var music_level := 100
+var sound_level := 100
 ## Persists the switches (`Cookie`); receives (sound_on, music_on).
 var persist := Callable()
+## Persists the levels (`Cookie`); receives (sound_level, music_level).
+var persist_levels := Callable()
 ## Round music order: `gameMusic_1`, then `gameMusic_2` and `gameMusic_3` in a random order
 ## drawn once (`createMusicOrder`), cycled per round (`levelMusicNum`).
 var order: Array[String] = []
@@ -44,6 +49,7 @@ func _init(rng_draw: Callable = Callable()) -> void:
 	_game = _player("GameMusic")
 	_jingle = _player("Jingle")
 	_jingle.finished.connect(_jingle_finished)
+	_apply_music_volume()
 
 
 func _enter_tree() -> void:
@@ -88,6 +94,7 @@ func play_sound(sound: StringName) -> void:
 	if source == null or not is_inside_tree(): return
 	var player := AudioStreamPlayer.new()
 	player.stream = source
+	player.volume_db = volume_db(sound_level)
 	player.finished.connect(func(): Retire.node(player))
 	add_child(player)
 	player.play()
@@ -178,6 +185,32 @@ func _jingle_finished() -> void:
 	if _ui_after_jingle:
 		_ui_after_jingle = false
 		create_ui_music()
+
+
+## A 0-100 level as a player's `volume_db`; 0 is fully silent (-80 dB).
+static func volume_db(level: int) -> float:
+	if level > 0: return linear_to_db(level / 100.0)
+	return -80.0
+
+
+func set_music_level(level: int) -> void:
+	music_level = clampi(level, 0, 100)
+	_apply_music_volume()
+	if persist_levels.is_valid(): persist_levels.call(sound_level, music_level)
+
+
+func set_sound_level(level: int) -> void:
+	sound_level = clampi(level, 0, 100)
+	for child in get_children():
+		if child is AudioStreamPlayer and child != _ui and child != _game and child != _jingle:
+			(child as AudioStreamPlayer).volume_db = volume_db(sound_level)
+	if persist_levels.is_valid(): persist_levels.call(sound_level, music_level)
+
+
+func _apply_music_volume() -> void:
+	_ui.volume_db = volume_db(music_level)
+	_game.volume_db = volume_db(music_level)
+	_jingle.volume_db = volume_db(music_level)
 
 
 ## The main menu's sound switch, and the pause screen's (`soundCtlHandle`).
