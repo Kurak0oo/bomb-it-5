@@ -32,6 +32,80 @@ const GLASS := Color(0, 0, 0, 0.31)
 const GLASS_HELD := Color(0, 0, 0, 0.5)
 const KNOB := Color(1, 1, 1, 0.55)
 
+## The player's choices from the Settings hub's Controls tab (C6-S2; SaveStore `stick_size`,
+## `bomb_size`, `control_opacity`): S / M / L scale each control's radius about its corner,
+## and the opacity scales every alpha the controls draw. M and 100% are the look the owner
+## picked (option A). Set by the app from the save and again whenever the hub changes them.
+const SIZE_SCALE := {&"s": 0.8, &"m": 1.0, &"l": 1.2}
+static var stick_scale := 1.0
+static var bomb_scale := 1.0
+static var opacity := 1.0
+## `bomb0`'s first frame, premultiplied, shared by every set of controls and the preview.
+static var _bomb_image: Image
+static var _bomb_image_missing := false
+
+
+static func apply_settings(stick_size: StringName, bomb_size: StringName, opacity_percent: int) -> void:
+	stick_scale = float(SIZE_SCALE.get(stick_size, 1.0))
+	bomb_scale = float(SIZE_SCALE.get(bomb_size, 1.0))
+	opacity = clampf(opacity_percent / 100.0, 0.0, 1.0)
+
+
+## The stick: a dark disc, its white ring and the knob `offset` from the centre (clamped to
+## the ring), brighter while held; every alpha times `alpha`.
+static func draw_stick(ci: CanvasItem, center: Vector2, radius: float, knob: float, offset: Vector2, held: bool,
+		alpha: float) -> void:
+	var ring_w := maxf(2.0, radius * 0.03)
+	ci.draw_circle(center, radius, _faded(GLASS_HELD if held else GLASS, alpha), true, -1.0, true)
+	ci.draw_circle(center, radius - ring_w * 0.5, _faded(RING_HELD if held else RING, alpha), false, ring_w, true)
+	var knob_at: Vector2 = center + offset.limit_length(radius - knob)
+	ci.draw_circle(knob_at, knob, _faded(KNOB if not held else RING_HELD, alpha), true, -1.0, true)
+	ci.draw_circle(knob_at, knob - 1.0, _faded(RING_HELD, alpha), false, 2.0, true)
+
+
+## The bomb button's disc and ring; returns the modulate for the bomb drawn on it.
+static func draw_bomb_disc(ci: CanvasItem, center: Vector2, radius: float, held: bool, alpha: float) -> Color:
+	var bomb_w := maxf(2.0, radius * 0.05)
+	ci.draw_circle(center, radius, _faded(GLASS_HELD if held else GLASS, alpha), true, -1.0, true)
+	ci.draw_circle(center, radius - bomb_w * 0.5, _faded(RING_HELD if held else RING, alpha), false, bomb_w, true)
+	var a := (1.0 if held else 0.9) * alpha
+	return Color(a, a, a, a)  # premultiplied
+
+
+static func _faded(colour: Color, alpha: float) -> Color:
+	return Color(colour, colour.a * alpha)
+
+
+## The bomb resampled to `height` pixels (premultiplied), or null until the actors pack's
+## background parse has it (never parsed here: the pack is 78 MB).
+static func bomb_texture(height: int) -> ImageTexture:
+	var image := bomb_image()
+	if image == null: return null
+	var h := maxi(1, height)
+	var w := maxi(1, roundi(float(image.get_width()) * h / image.get_height()))
+	var copy := image.duplicate() as Image
+	copy.resize(w, h, Image.INTERPOLATE_LANCZOS)
+	return ImageTexture.create_from_image(copy)
+
+
+static func bomb_image() -> Image:
+	if _bomb_image != null or _bomb_image_missing: return _bomb_image
+	var actors: Dictionary = SwfScreen.actor_art()
+	if actors.is_empty():
+		_bomb_image_missing = SwfScreen.actor_art_failed()
+		return null
+	var first: Dictionary = actors.get("played", {}).get("bomb0", {}).get("0", {})
+	var path := ProjectSettings.globalize_path(SwfScreen.ACTORS_PACK.get_base_dir().get_base_dir().path_join(String(first.get("file", ""))))
+	var image := Image.load_from_file(path) if first.has("file") and FileAccess.file_exists(path) else null
+	if image == null:
+		_bomb_image_missing = true
+		return null
+	image.convert(Image.FORMAT_RGBA8)
+	# Premultiplied before resampling, so transparent black does not bleed into the edge.
+	image.premultiply_alpha()
+	_bomb_image = image
+	return image
+
 var touch: RefCounted
 var _game: Node
 var stick_center := Vector2.ZERO
@@ -40,9 +114,6 @@ var knob_radius := 0.0
 var bomb_center := Vector2.ZERO
 var bomb_radius := 0.0
 var _screen: Node2D
-var _bomb_art: Image
-## The actors pack could not give the bomb (missing or corrupt pack): stop asking.
-var _bomb_missing := false
 ## The bomb on the button: premultiplied, as the screens draw the pack's art.
 var _icon := Sprite2D.new()
 ## What was drawn last: [knob offset, stick held, bomb held].
@@ -97,9 +168,9 @@ func layout() -> void:
 	var safe := Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
 	var h := safe.size.y
 	var gap := MARGIN * h
-	stick_radius = STICK_R * h
-	knob_radius = KNOB_R * h
-	bomb_radius = BOMB_R * h
+	stick_radius = STICK_R * h * stick_scale
+	knob_radius = KNOB_R * h * stick_scale
+	bomb_radius = BOMB_R * h * bomb_scale
 	stick_center = Vector2(safe.position.x + gap + stick_radius, safe.end.y - gap - stick_radius)
 	bomb_center = Vector2(safe.end.x - gap * 1.5 - bomb_radius, safe.end.y - gap * 1.4 - bomb_radius)
 	# Below the HUD's bar, inside the safe area, and never reaching across the middle.
@@ -113,14 +184,15 @@ func layout() -> void:
 	bomb_area = bomb_area.intersection(Rect2(safe.get_center().x, safe.position.y, safe.size.x * 0.5, safe.size.y))
 	touch.configure(stick_center, stick_radius, stick_area, bomb_area)
 	touch.set_meta("controls", get_instance_id())
-	_icon.texture = _icon_texture()
+	_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
 	_icon.position = (bomb_center - Vector2(0, bomb_radius * 0.05)).round()
 	_drawn = []
 	queue_redraw()
 
 
 func _process(_delta: float) -> void:
-	if _bomb_art == null and not _bomb_missing: _take_bomb()
+	if _icon.texture == null and stick_radius > 0.0 and bomb_image() != null:
+		_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
 	var now := [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
 	if now != _drawn: queue_redraw()
 
@@ -128,46 +200,5 @@ func _process(_delta: float) -> void:
 func _draw() -> void:
 	_drawn = [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
 	if stick_radius <= 0.0: return
-	var stick_held: bool = _drawn[1]
-	var bomb_held: bool = _drawn[2]
-	var ring_w := maxf(2.0, stick_radius * 0.03)
-	draw_circle(stick_center, stick_radius, GLASS_HELD if stick_held else GLASS, true, -1.0, true)
-	draw_circle(stick_center, stick_radius - ring_w * 0.5, RING_HELD if stick_held else RING, false, ring_w, true)
-	var knob_at: Vector2 = stick_center + (_drawn[0] as Vector2).limit_length(stick_radius - knob_radius)
-	draw_circle(knob_at, knob_radius, KNOB if not stick_held else RING_HELD, true, -1.0, true)
-	draw_circle(knob_at, knob_radius - 1.0, RING_HELD, false, 2.0, true)
-	var bomb_w := maxf(2.0, bomb_radius * 0.05)
-	draw_circle(bomb_center, bomb_radius, GLASS_HELD if bomb_held else GLASS, true, -1.0, true)
-	draw_circle(bomb_center, bomb_radius - bomb_w * 0.5, RING_HELD if bomb_held else RING, false, bomb_w, true)
-	var a := 1.0 if bomb_held else 0.9
-	_icon.modulate = Color(a, a, a, a)
-
-
-## The bomb resampled to its drawn height (1.25 × the button's radius), once per layout.
-func _icon_texture() -> ImageTexture:
-	if _bomb_art == null: return null
-	var h := maxi(1, roundi(bomb_radius * 1.25))
-	var w := maxi(1, roundi(float(_bomb_art.get_width()) * h / _bomb_art.get_height()))
-	var image := _bomb_art.duplicate() as Image
-	image.resize(w, h, Image.INTERPOLATE_LANCZOS)
-	return ImageTexture.create_from_image(image)
-
-
-## `bomb0`'s first frame from the actors pack, once the screens' background parse has it
-## (never parsed here: the pack is 78 MB). Its one small image is decoded then.
-func _take_bomb() -> void:
-	var actors: Dictionary = SwfScreen.actor_art()
-	if actors.is_empty():
-		_bomb_missing = SwfScreen.actor_art_failed()
-		return
-	var first: Dictionary = actors.get("played", {}).get("bomb0", {}).get("0", {})
-	var path := ProjectSettings.globalize_path(SwfScreen.ACTORS_PACK.get_base_dir().get_base_dir().path_join(String(first.get("file", ""))))
-	var image := Image.load_from_file(path) if first.has("file") and FileAccess.file_exists(path) else null
-	if image == null:
-		_bomb_missing = true
-		return
-	image.convert(Image.FORMAT_RGBA8)
-	# Premultiplied before resampling, so transparent black does not bleed into the edge.
-	image.premultiply_alpha()
-	_bomb_art = image
-	_icon.texture = _icon_texture()
+	draw_stick(self, stick_center, stick_radius, knob_radius, _drawn[0], _drawn[1], opacity)
+	_icon.modulate = draw_bomb_disc(self, bomb_center, bomb_radius, _drawn[2], opacity)

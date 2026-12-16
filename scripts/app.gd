@@ -25,6 +25,9 @@ const GameSettingsUI = preload("res://scripts/ui/game_settings_ui.gd")
 const CharacterSelectUI = preload("res://scripts/ui/character_select_ui.gd")
 const HowToPlayUI = preload("res://scripts/ui/how_to_play_ui.gd")
 const SettingsHub = preload("res://scripts/ui/settings_hub.gd")
+const SettingsControlsPage = preload("res://scripts/ui/settings_controls_page.gd")
+const SettingsSoundPage = preload("res://scripts/ui/settings_sound_page.gd")
+const SettingsGuidePage = preload("res://scripts/ui/settings_guide_page.gd")
 const PowerUpsUI = preload("res://scripts/ui/power_ups_ui.gd")
 const OnePScoreUI = preload("res://scripts/ui/one_p_score_ui.gd")
 const OnePGameOverUI = preload("res://scripts/ui/one_p_game_over_ui.gd")
@@ -134,6 +137,7 @@ func _ready() -> void:
 		store.sound_level = sound_level
 		store.music_level = music_level
 	Haptics.enabled = store.vibration
+	TouchControls.apply_settings(store.stick_size, store.bomb_size, store.control_opacity)
 	add_child(audio)
 	Quality.apply(get_viewport())
 	var args := OS.get_cmdline_user_args()
@@ -288,7 +292,8 @@ func _swf_page(id: StringName, delay := 0) -> SwfScreen:
 func show_how_to_play(page_name: StringName = &"controls") -> void:
 	# On phones HOW TO PLAY is the Settings hub (C6-S1, owner's decision 2026-12-16).
 	if SafeArea.phone():
-		show_settings_hub(&"guide" if page_name == &"power_ups" else &"controls")
+		if page_name == &"power_ups": show_settings_hub(&"guide", &"power_ups")
+		else: show_settings_hub(&"controls")
 		return
 	if page_name == &"power_ups":
 		show_power_ups()
@@ -301,7 +306,7 @@ func show_how_to_play(page_name: StringName = &"controls") -> void:
 
 ## The phone Settings hub (C6-S1, scripts/ui/settings_hub.gd) over the controls page's own
 ## background, covering the window (C6-M1); the page's own panel and buttons are hidden.
-func show_settings_hub(tab: StringName = &"controls") -> void:
+func show_settings_hub(tab: StringName = &"controls", guide_part: StringName = &"basics") -> void:
 	_end_game()
 	store.load_file()
 	var swf := _swf_page(&"controls", _open_delay(&"controls"))
@@ -314,6 +319,14 @@ func show_settings_hub(tab: StringName = &"controls") -> void:
 	hub.visible = swf.is_open
 	if not swf.is_open: swf.opened.connect(func(): if is_instance_valid(hub): hub.visible = true)
 	hub.back_pressed.connect(func(): show_main_menu())
+	hub.add_page(&"controls", SettingsControlsPage.new(store, session))
+	var sound := SettingsSoundPage.new(store, audio)
+	hub.add_page(&"sound", sound)
+	hub.tab_changed.connect(func(id: StringName): if id == &"sound": sound.sync())
+	var guide := SettingsGuidePage.new()
+	guide.show_part(guide_part)
+	guide.try_controls.connect(func(): hub.select(&"controls"))
+	hub.add_page(&"guide", guide)
 	screen.add_child(hub)
 	swf.set_meta("settings_hub", hub)
 

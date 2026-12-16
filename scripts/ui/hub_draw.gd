@@ -190,3 +190,56 @@ static func book(ci: CanvasItem, c: Vector2, s: float) -> void:
 			var y := -s * 0.17 + line * s * 0.085
 			ci.draw_line(c + Vector2(side * s * 0.07, y), c + Vector2(side * s * 0.36, y - s * 0.02), Color("c9a77f"), s * 0.025, true)
 	ci.draw_line(c + Vector2(0, -s * 0.24), c + Vector2(0, s * 0.24), INK, s * 0.05, true)
+
+
+## Two purple quavers, beamed, as in the mockup's MUSIC row.
+static func music_notes(ci: CanvasItem, c: Vector2, s: float) -> void:
+	var purple := Color("a03bd6")
+	var light := Color("d58bff")
+	var heads := [c + Vector2(-s * 0.22, s * 0.22), c + Vector2(s * 0.2, s * 0.12)]
+	var tops := [heads[0] + Vector2(s * 0.1, -s * 0.52), heads[1] + Vector2(s * 0.1, -s * 0.52)]
+	var beam := PackedVector2Array([tops[0], tops[1], tops[1] + Vector2(0, s * 0.13), tops[0] + Vector2(0, s * 0.13)])
+	var edge := PackedVector2Array(beam)
+	edge.append(beam[0])
+	ci.draw_polyline(edge, INK, s * 0.07, true)
+	for i in 2:
+		ci.draw_line(heads[i] + Vector2(s * 0.1, 0), tops[i], INK, s * 0.11, true)
+	for i in 2:
+		ci.draw_set_transform(heads[i], -0.4, Vector2(1.25, 1.0))
+		ci.draw_circle(Vector2.ZERO, s * 0.13, INK, true, -1.0, true)
+		ci.draw_circle(Vector2.ZERO, s * 0.1, purple, true, -1.0, true)
+		ci.draw_circle(Vector2(-s * 0.03, -s * 0.03), s * 0.035, light, true, -1.0, true)
+		ci.draw_set_transform(Vector2.ZERO)
+		ci.draw_line(heads[i] + Vector2(s * 0.1, 0), tops[i], purple, s * 0.055, true)
+	ci.draw_colored_polygon(beam, purple)
+
+
+## A phone with buzz arcs either side, as in the mockup's VIBRATION row.
+static func phone(ci: CanvasItem, c: Vector2, s: float) -> void:
+	var body := Rect2(c - Vector2(s * 0.2, s * 0.36), Vector2(s * 0.4, s * 0.72))
+	ci.draw_set_transform(c, 0.18, Vector2.ONE)
+	var local := Rect2(body.position - c, body.size)
+	fill(ci, local.grow(s * 0.04), s * 0.1, INK)
+	fill(ci, local, s * 0.08, Color("b9a4ff"), Color("7a5fd6"))
+	fill(ci, Rect2(local.position + Vector2(s * 0.05, s * 0.07), local.size - Vector2(s * 0.1, s * 0.16)), s * 0.03,
+		Color("8fe6ff"), Color("2fa6e8"))
+	ci.draw_set_transform(Vector2.ZERO)
+	for side in [-1.0, 1.0]:
+		for i in 2:
+			var r := s * (0.3 + 0.1 * i)
+			var mid := PI if side < 0.0 else 0.0
+			ci.draw_arc(c, r, mid - 0.45, mid + 0.45, 12, Color("ff9d1c"), s * 0.05, true)
+
+
+## A framed landscape picture, as in the mockup's QUALITY row.
+static func picture(ci: CanvasItem, c: Vector2, s: float) -> void:
+	var frame := Rect2(c - Vector2(s * 0.42, s * 0.36), Vector2(s * 0.84, s * 0.72))
+	fill(ci, frame.grow(s * 0.03), s * 0.06, INK)
+	fill(ci, frame, s * 0.05, Color("e9e4f3"), Color("b6aecb"))
+	var view := frame.grow(-s * 0.08)
+	fill(ci, view, s * 0.02, Color("5bc4ff"), Color("bff0ff"))
+	ci.draw_circle(view.position + Vector2(view.size.x * 0.7, view.size.y * 0.32), s * 0.09, Color("ffd93a"), true, -1.0, true)
+	var hills := PackedVector2Array([view.position + Vector2(0, view.size.y * 0.75), view.position + Vector2(view.size.x * 0.3, view.size.y * 0.45),
+		view.position + Vector2(view.size.x * 0.55, view.size.y * 0.7), view.position + Vector2(view.size.x * 0.8, view.size.y * 0.55),
+		view.position + Vector2(view.size.x, view.size.y * 0.68), view.end, Vector2(view.position.x, view.end.y)])
+	ci.draw_colored_polygon(hills, Color("57c74a"))
