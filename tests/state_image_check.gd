@@ -135,6 +135,20 @@ class DeferredObject extends RefCounted:
 	var many_b: Array = []
 
 
+class TypedChip extends RefCounted:
+	var value: int = 1
+
+
+class TypedArrayNode extends Node2D:
+	var nodes: Array[Node] = []
+	var empty_nodes: Array[Node] = []
+	var nullable_nodes: Array[Node] = []
+	var chips: Array[TypedChip] = []
+	var numbers: Array[int] = []
+	var kept_nodes: Array[Node] = []
+	var many_nodes: Array[Node] = []
+
+
 class ReadOnlyNode extends Node:
 	var locked: int:
 		get:
@@ -289,6 +303,7 @@ func _run() -> void:
 	_test_freed_object_tokens()
 	_test_deferred_capture()
 	_test_split_freeze()
+	_test_typed_object_arrays_deferred()
 	_test_history_incremental_prune()
 	_test_reused_property_safety_net()
 	_test_benchmark()
@@ -1639,6 +1654,98 @@ func _test_split_freeze() -> void:
 			_expect(false, "split freeze: every record shares the one frozen container")
 			return
 	_expect(true, "split freeze: every record shares the one frozen container")
+	root_node.free()
+
+
+## C6-HR1: the background freeze path (`begin_deferred` drives `_freeze_run_jobs` /
+## `_freeze_run_batch` and the native copy path) freezes typed Object arrays without
+## pushing encoded ref Dictionaries into an Object-typed container, and restore rebuilds
+## the exact element type and the same object references in order.
+func _test_typed_object_arrays_deferred() -> void:
+	var root_node := Node2D.new()
+	root_node.name = "TypedArraysRoot"
+	root.add_child(root_node)
+	_roots.append(root_node)
+	var first := Node2D.new()
+	first.name = "TypedChildA"
+	var second := Node2D.new()
+	second.name = "TypedChildB"
+	root_node.add_child(first)
+	root_node.add_child(second)
+	var doomed := Node2D.new()
+	doomed.name = "TypedDoomed"
+	root_node.add_child(doomed)
+	var nullable: Array[Node] = [doomed, null]
+	var chip_a := TypedChip.new()
+	chip_a.value = 11
+	var chip_b := TypedChip.new()
+	chip_b.value = 22
+	var holder := TypedArrayNode.new()
+	holder.name = "TypedArrays"
+	holder.nodes = [first, second]
+	holder.empty_nodes = []
+	holder.nullable_nodes = nullable
+	holder.chips = [chip_a, chip_b]
+	holder.numbers = [3, 5, 8]
+	holder.kept_nodes = [second, first]
+	var expected_chip_class := holder.chips.get_typed_class_name()
+	var expected_chip_script = holder.chips.get_typed_script()
+	doomed.free()
+	# More than _FREEZE_SMALL of weight: this typed Object array takes _freeze_native.
+	for i in 80:
+		holder.many_nodes.append(first if i % 2 == 0 else second)
+	root_node.add_child(holder)
+	var config := {"keep_keys": {"": {"kept_nodes": ["unused"]}}}
+	var deferred = StateImageLib.begin_deferred([root_node], config)
+	deferred.finish()
+	# The game keeps running after the snapshot: clear/mutate every live array before restore.
+	holder.nodes.clear()
+	holder.empty_nodes.append(first)
+	holder.nullable_nodes.clear()
+	holder.chips.clear()
+	holder.numbers.clear()
+	holder.kept_nodes.clear()
+	holder.many_nodes.clear()
+	deferred.restore(0)
+	_expect(holder.nodes.is_typed() and holder.nodes.get_typed_builtin() == TYPE_OBJECT
+		and holder.nodes.get_typed_class_name() == "Node"
+		and holder.nodes.get_typed_script() == null,
+		"typed object arrays: Array[Node] restores with the exact type")
+	_expect(holder.nodes.size() == 2 and is_same(holder.nodes[0], first)
+		and is_same(holder.nodes[1], second),
+		"typed object arrays: Array[Node] restores the same child nodes in order")
+	_expect(holder.empty_nodes.is_typed()
+		and holder.empty_nodes.get_typed_builtin() == TYPE_OBJECT
+		and holder.empty_nodes.get_typed_class_name() == "Node"
+		and holder.empty_nodes.is_empty(),
+		"typed object arrays: an empty Array[Node] restores empty with its type")
+	_expect(holder.nullable_nodes.is_typed()
+		and holder.nullable_nodes.get_typed_builtin() == TYPE_OBJECT
+		and holder.nullable_nodes.get_typed_class_name() == "Node"
+		and holder.nullable_nodes.size() == 2
+		and holder.nullable_nodes[0] == null and holder.nullable_nodes[1] == null,
+		"typed object arrays: a freed or null element restores as null")
+	_expect(holder.chips.is_typed() and holder.chips.get_typed_builtin() == TYPE_OBJECT
+		and holder.chips.get_typed_class_name() == expected_chip_class
+		and holder.chips.get_typed_script() == expected_chip_script
+		and holder.chips.size() == 2 and is_same(holder.chips[0], chip_a)
+		and is_same(holder.chips[1], chip_b),
+		"typed object arrays: script-typed Array keeps its exact type and objects")
+	_expect(holder.numbers.is_typed() and holder.numbers.get_typed_builtin() == TYPE_INT
+		and holder.numbers == [3, 5, 8],
+		"typed object arrays: Array[int] keeps its type and values")
+	_expect(holder.kept_nodes.is_typed()
+		and holder.kept_nodes.get_typed_builtin() == TYPE_OBJECT
+		and holder.kept_nodes.get_typed_class_name() == "Node"
+		and holder.kept_nodes.size() == 2 and is_same(holder.kept_nodes[0], second)
+		and is_same(holder.kept_nodes[1], first),
+		"typed object arrays: a keep_keys Array[Node] restores its type and elements")
+	_expect(holder.many_nodes.is_typed()
+		and holder.many_nodes.get_typed_builtin() == TYPE_OBJECT
+		and holder.many_nodes.get_typed_class_name() == "Node"
+		and holder.many_nodes.size() == 80 and is_same(holder.many_nodes[0], first)
+		and is_same(holder.many_nodes[79], second),
+		"typed object arrays: a large Array[Node] restores its type and elements")
 	root_node.free()
 
 
