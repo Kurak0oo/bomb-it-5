@@ -170,6 +170,15 @@ var top_bar := Rect2()
 var view_rect := Rect2(Vector2.ZERO, STAGE)
 var _background: Node2D
 var _letterbox: Node2D
+## Phone cover (checkpoint 6, C6-M1, #95; owner's pick: option B): the stage fits the safe
+## area whole, and its background clips (`background_paths`) are enlarged evenly about the
+## stage's centre to cover the whole window; the rest of the screen is clipped to the stage as
+## the original's `scrollRect` clips it. Set before the first `fit`; not with `focus`.
+var cover := false
+## The layer the background clips draw in while `cover` is on (their records keep their paths).
+var _cover: Node2D
+## The cover's enlargement, from the last `fit` (1 when off).
+var cover_scale := 1.0
 
 
 static func create(screen: StringName, delay := 0) -> Node2D:
@@ -193,7 +202,7 @@ func build(screen: StringName) -> void:
 	var background := Node2D.new()
 	background.name = "StageBackground"
 	background.set_meta("swf_art", true)
-	background.draw.connect(func(): background.draw_rect(view_rect if focus.has_area() else Rect2(Vector2.ZERO, STAGE), _background_colour()))
+	background.draw.connect(func(): background.draw_rect(view_rect if focus.has_area() or cover else Rect2(Vector2.ZERO, STAGE), _background_colour()))
 	add_child(background)
 	_background = background
 	_hits = Node2D.new()
@@ -269,12 +278,19 @@ func fit(size: Vector2) -> void:
 	if focus.has_area():
 		_fit_focus(size)
 	else:
-		var factor := minf(size.x / STAGE.x, size.y / STAGE.y)
+		# With the phone cover the stage fits the safe area (clear of a notch and the home
+		# indicator), and the background covers the rest of the window.
+		var area := Rect2(Vector2.ZERO, size)
+		if cover:
+			var m := SafeArea.margins(get_viewport() if is_inside_tree() else null)
+			area = Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
+		var factor := maxf(0.01, minf(area.size.x / STAGE.x, area.size.y / STAGE.y))
 		scale = Vector2(factor, factor)
 		# Whole pixels, so pieces aligned to the stage origin's pixel grid stay sharp (_pads).
-		position = ((size - STAGE * factor) * 0.5).round()
+		position = (area.position + (area.size - STAGE * factor) * 0.5).round()
 	view_rect = Rect2(-position / scale.x, size / scale.x)
-	if is_instance_valid(_letterbox): _letterbox.visible = not focus.has_area()
+	if cover and not focus.has_area(): _fit_cover()
+	if is_instance_valid(_letterbox): _letterbox.visible = not focus.has_area() and not is_instance_valid(_cover)
 	if is_instance_valid(_background): _background.queue_redraw()
 	_px = -1.0
 	_refresh_art.call_deferred()
@@ -297,6 +313,123 @@ func _fit_focus(size: Vector2) -> void:
 	var y := safe.position.y + (safe.size.y - focus.size.y * k) * 0.5 - focus.position.y * k
 	scale = Vector2(k, k)
 	position = Vector2(x, y).round()
+
+
+## The screen's background clips, bottom first: the screen root's children up to the topmost
+## one whose image is opaque over the whole stage (the title's sky, `@1147`, which hides the
+## menu scene below it); with none, the children from the bottom while each covers the whole
+## stage (the menus' `bg`, settings' `@1`). What lies above is the screen's own: the unlock
+## tip and settings' clear full-stage shape `@711` cover the stage but are not backgrounds.
+func background_paths() -> PackedStringArray:
+	if has_meta(&"background_paths"): return get_meta(&"background_paths")
+	var root: String = layout.get("screen_root", "")
+	var children: Array[Dictionary] = []
+	for entry: Dictionary in layout.nodes:
+		if entry.get("parent", "") == root: children.append(entry)
+	var count := 0
+	while count < children.size() and _covers_stage(children[count]): count += 1
+	for i in range(children.size() - 1, count - 1, -1):
+		if _covers_stage(children[i]) and _opaque_over_stage(children[i].path):
+			count = i + 1
+			break
+	var found := PackedStringArray()
+	for i in count: found.append(children[i].path)
+	set_meta(&"background_paths", found)
+	return found
+
+
+static func _covers_stage(entry: Dictionary) -> bool:
+	var rb: Variant = entry.get("render_bounds")
+	return rb is Array and (rb as Array).size() == 4 and float(rb[0]) <= 0.5 and float(rb[1]) <= 0.5 \
+		and float(rb[2]) >= STAGE.x - 0.5 and float(rb[3]) >= STAGE.y - 0.5
+
+
+## Whether a piece's first image is opaque over the whole stage, sampled on a 9×9 grid of
+## stage points. False without the art (the cover then keeps to the plain rule). The answer is
+## kept per screen and path (a few entries: one per full-stage piece above a background), so a
+## screen opened again does not decode its 2100×1530 image again (10–17 ms).
+func _opaque_over_stage(path: String) -> bool:
+	var key := "%s|%s" % [screen_name, path]
+	if _opaque_cache.has(key): return _opaque_cache[key]
+	var rec: Dictionary = _by_path_rec.get(path, {})
+	if rec.is_empty() or String(rec.entry.get("role", "")) != "piece" or rec.art.is_empty(): return false
+	var art: Dictionary = rec.art[0]
+	var image := _decode(art.file)
+	if image == null: return false
+	var opaque := true
+	var inverse := (rec.static as Transform2D).affine_inverse()
+	for i in 9:
+		for j in 9:
+			var stage_point := Vector2((i + 0.5) / 9.0 * STAGE.x, (j + 0.5) / 9.0 * STAGE.y)
+			var pixel := Vector2i(((inverse * stage_point) - (art.origin as Vector2)) * float(art.scale))
+			if pixel.x < 0 or pixel.y < 0 or pixel.x >= image.get_width() or pixel.y >= image.get_height() \
+					or image.get_pixelv(pixel).a < 0.99:
+				opaque = false
+	_opaque_cache[key] = opaque
+	return opaque
+
+
+static var _opaque_cache := {}
+
+
+## `cover`: move the background clips into their own layer (made once), enlarge it to cover
+## `view_rect`, and clip the rest of the screen to the stage. A scissor clip, not a mask, so
+## the blends' screen copies still see the whole window (see the letterbox in `build`).
+func _fit_cover() -> void:
+	if not is_instance_valid(_cover):
+		var paths := background_paths()
+		if paths.is_empty(): return
+		_cover = Node2D.new()
+		_cover.name = "Cover"
+		_cover.set_meta("swf_art", true)
+		add_child(_cover)
+		move_child(_cover, _background.get_index() + 1)
+		# What draws before the screen root outside it (the loading and pause screens' copies
+		# of the gameplay screen's board and HUD, under their opaque background) would draw
+		# over the background once it moves down here: it stays hidden, as it showed.
+		var path_of_node := {}
+		for path: String in by_path: path_of_node[by_path[path]] = path
+		var inner: Node = by_path.get(layout.get("screen_root", ""))
+		while inner != null and inner.get_parent() != self and inner.get_parent() != null:
+			for child in inner.get_parent().get_children():
+				if child == inner: break
+				if path_of_node.has(child): set_path_shown(path_of_node[child], false)
+			inner = inner.get_parent()
+		for path in paths:
+			var node: Node2D = by_path.get(path)
+			if node != null: node.reparent(_cover, false)
+		for child in get_children():
+			if child is Node2D and not child in [_background, _cover, _hits, _letterbox]:
+				var rid: RID = (child as Node2D).get_canvas_item()
+				RenderingServer.canvas_item_set_custom_rect(rid, true, (child as Node2D).transform.affine_inverse() * Rect2(Vector2.ZERO, STAGE))
+				RenderingServer.canvas_item_set_clip(rid, true)
+	# The least enlargement about the stage's centre that reaches every edge of the window.
+	var half := STAGE * 0.5
+	cover_scale = maxf(maxf(1.0, maxf((half.x - view_rect.position.x) / half.x, (view_rect.end.x - half.x) / half.x)),
+		maxf((half.y - view_rect.position.y) / half.y, (view_rect.end.y - half.y) / half.y))
+	for path in background_paths():
+		for r: Dictionary in subtree_records(path):
+			r.px_scale = cover_scale
+	_place_cover()
+
+
+## The cover layer's transform: where the background clips' parent (the screen root) sits,
+## enlarged by `cover_scale` about the stage's centre, so it stays behind the screen's UI.
+func _place_cover() -> void:
+	var root: Node2D = by_path.get(layout.get("screen_root", ""))
+	var parent := Transform2D.IDENTITY
+	var node: Node = root
+	while node != null and node != self:
+		parent = (node as Node2D).transform * parent
+		node = node.get_parent()
+	var k := cover_scale
+	_cover.transform = Transform2D(0.0, Vector2(k, k), 0.0, STAGE * 0.5 * (1.0 - k)) * parent
+
+
+## Screen pixels per stage unit for a record's art: the screen's, times the record's own
+## enlargement (`px_scale`: the phone cover's background, resampled at the size it shows).
+func _px_of(rec: Dictionary) -> float:
+	return (_px if _px > 0.0 else pixels_per_unit()) * float(rec.get("px_scale", 1.0))
 
 
 ## Screen pixels per stage unit, through the window's own stretch.
@@ -1904,7 +2037,7 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	# (before the screen is fitted its scale is unknown: `_refresh_art` places the art)
 	if _px <= 0.0 and not frame_locked: return
 	var art: Dictionary = rec.art[pick]
-	var state := _ensure_state(art)
+	var state := _ensure_state(art, float(rec.get("px_scale", 1.0)))
 	if state == &"failed":
 		# The resample cannot be made: keep the image already up (Flash keeps the last
 		# bitmap), and with none show the source resampled on `_fit`'s grid.
@@ -1967,7 +2100,7 @@ func _sprite(rec: Dictionary) -> Sprite2D:
 ## Put art `k` (its image ready) on the node's sprite, at the screen scale.
 func _place(rec: Dictionary, k: int) -> bool:
 	var sprite := _sprite(rec)
-	var px := _px if _px > 0.0 else pixels_per_unit()
+	var px := _px_of(rec)
 	if sprite.texture != null and int(rec.get("placed", -1)) == k and is_equal_approx(float(rec.get("placed_px", -1.0)), px):
 		sprite.visible = true
 		return true
@@ -2002,7 +2135,7 @@ static func _texture_of(image: Image) -> ImageTexture:
 func _place_raw(rec: Dictionary, art: Dictionary) -> bool:
 	var source := _decode(art.file)
 	if source == null: return false
-	var px := _px if _px > 0.0 else pixels_per_unit()
+	var px := _px_of(rec)
 	var fit := _fit_of(art, px)
 	var image := source
 	var pad_before: Vector2 = fit.pads[0]
@@ -2035,7 +2168,7 @@ func _show_ready() -> void:
 		if rec.get("shown_art", -1) == pick:
 			_waiting.erase(path)
 			continue
-		if _ensure_state(rec.art[pick]) != &"pending":
+		if _ensure_state(rec.art[pick], float(rec.get("px_scale", 1.0))) != &"pending":
 			_waiting.erase(path)
 			_switch_art(rec, pick)
 
@@ -2145,8 +2278,8 @@ func _refresh_art() -> void:
 ## `ready`, `pending` (a background resample is on its way) or `failed` (the source could not
 ## be decoded: `_switch_art` falls back to it unscaled or to the image already shown). When
 ## frame-locked it resamples at once instead (the comparison loop needs every frame drawn).
-func _ensure_state(art: Dictionary) -> StringName:
-	var px := _px if _px > 0.0 else pixels_per_unit()
+func _ensure_state(art: Dictionary, px_scale := 1.0) -> StringName:
+	var px := (_px if _px > 0.0 else pixels_per_unit()) * px_scale
 	if art.size == Vector2.ZERO:
 		# (no recorded pixel size: read it from the image)
 		var source := _decode(art.file)

@@ -17,6 +17,12 @@ extends SceneTree
 ## around them (`configure`), clear of the board where the window is 16:9 or wider; a finger on
 ## the button holds it, a drag on the stick moves the knob and gives a direction, and the
 ## areas clear while the pause screen shows. The original shape has no controls and no areas.
+## The menus and other screens (C6-M1, scripts/ui/swf_screen.gd `cover`; owner's option B): the
+## stage shows whole, as large as fits, centred in the safe area; only the screen's background
+## clips are enlarged evenly about the stage's centre to cover the whole window (the title's opaque sky, not the menu scene under
+## it; never the unlock tip or settings' clear full-stage shape), their art resampled at the size
+## they show, with no letterbox and no button among them. The pause and loading screens' copies
+## of the gameplay screen's board and HUD stay hidden under theirs. The original shape: no cover.
 ##
 ## Run:
 ##   godot --headless --path . --fixed-fps 35 --script res://tests/phone_fit_check.gd
@@ -52,12 +58,14 @@ func _run() -> void:
 	for index in [1, 2, 3, 4, 0]:
 		await pg.set_screen(index, true)
 		pg.set_playing(false)
+		await _check_menus(index)
 		pg.start_round(1, String(StageSets.available_sets()[0]), "arcade")
 		await pg.step(40)
 		await process_frame
 		_check_shape(index)
 		if index == 1 or index == 0: await _click_pause(String(pg.SCREENS[index][0]))
 		if index == 1: await _touch_controls()
+		if index == 1: await _check_pause_cover()
 	print("%s: %d phone fit checks" % ["PASS" if failures == 0 else "FAIL", checks if failures == 0 else failures])
 	pg.queue_free()
 	for wait in 10:
@@ -294,6 +302,122 @@ func _click_pause(label: String) -> void:
 		"%s: a click on PAUSE where it draws pauses the round (at %s)" % [label, at])
 	game.pause_after = -1
 	await process_frame
+
+
+## Each menu-like screen in this shape (C6-M1).
+func _check_menus(index: int) -> void:
+	var label := String(pg.SCREENS[index][0])
+	var app = pg.app
+	var opens := [[&"title", func(): app.show_title()], [&"menu", func(): app.show_main_menu()],
+		[&"settings", func(): app.show_settings()], [&"character", func(): app.show_character_select()],
+		[&"score", func(): app.show_score({"outcome": &"won", "result_score": 0,
+			"actors": {&"human": {"lives": 3}}, "result_breakdown": {}})],
+		[&"game_over", func(): app.show_end(false)]]
+	for pair: Array in opens:
+		(pair[1] as Callable).call()
+		await pg.step(30)
+		var swf: Node2D = null
+		for child in app.screen.get_children():
+			if child is Node2D and "screen_name" in child and child.screen_name == pair[0]: swf = child
+		if not _expect(swf != null, "%s: the %s screen opens" % [label, pair[0]]): continue
+		_check_cover("%s %s" % [label, pair[0]], swf, index != 0, Vector2(pg.viewport.size))
+		var paths: PackedStringArray = swf.background_paths()
+		match pair[0]:
+			&"title": _expect(paths.size() > 2 and paths[-1].ends_with("/@1147"),
+				"%s title: its background ends at the opaque sky @1147 (%s)" % [label, paths[-1] if paths.size() > 0 else ""])
+			&"menu": _expect(paths.size() == 1 and paths[0].ends_with("/bg"), "%s menu: its background is bg (%s)" % [label, paths])
+			&"settings": _expect(paths.size() == 1 and not paths[0].ends_with("/@711"),
+				"%s settings: the clear full-stage @711 is not background (%s)" % [label, paths])
+			&"score":
+				var tip := false
+				for path in paths: tip = tip or path.contains("UI_UNLOCK_TIP")
+				_expect(paths.size() == 1 and not tip, "%s score: the unlock tip is not background (%s)" % [label, paths])
+
+
+## The cover on one screen: on in a phone shape, off in the original.
+func _check_cover(label: String, swf: Node2D, phone: bool, size: Vector2) -> void:
+	var cover: Node2D = swf.get_node_or_null("Cover")
+	var letterbox: Node2D = swf.get_node("Letterbox")
+	if not phone:
+		_expect(not swf.cover and cover == null and letterbox.visible and is_equal_approx(swf.cover_scale, 1.0),
+			"%s: no cover, the letterbox stays" % label)
+		return
+	_expect(swf.cover and cover != null and not letterbox.visible, "%s: covered, no letterbox" % label)
+	if cover == null: return
+	var stage := swf.STAGE as Vector2
+	var k: float = swf.scale.x
+	var m: Array = SafeArea.margins(swf.get_viewport())
+	var safe := Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
+	var shown := Rect2(swf.position, stage * k)
+	_expect(shown.position.x >= safe.position.x - EPS and shown.position.y >= safe.position.y - EPS
+		and shown.end.x <= safe.end.x + EPS and shown.end.y <= safe.end.y + EPS
+		and (absf(shown.size.x - safe.size.x) <= EPS or absf(shown.size.y - safe.size.y) <= EPS)
+		and absf(shown.get_center().x - safe.get_center().x) <= EPS and absf(shown.get_center().y - safe.get_center().y) <= EPS,
+		"%s: the stage shows whole, as large as fits, centred in the safe area (%s in %s)" % [label, shown, safe])
+	var view: Rect2 = swf.view_rect
+	var half := stage * 0.5
+	var want := maxf(1.0, maxf(maxf((half.x - view.position.x) / half.x, (view.end.x - half.x) / half.x),
+		maxf((half.y - view.position.y) / half.y, (view.end.y - half.y) / half.y)))
+	_expect(is_equal_approx(swf.cover_scale, want), "%s: the cover scale fills the window (%s, want %s)" % [label, swf.cover_scale, want])
+	# The cover layer's placement of the stage (its parent is the screen root, at the origin here).
+	var root: Node2D = swf.by_path.get(swf.layout.screen_root)
+	var through := Transform2D.IDENTITY
+	var node: Node = root
+	while node != null and node != swf:
+		through = (node as Node2D).transform * through
+		node = node.get_parent()
+	var placed: Rect2 = cover.transform * through.affine_inverse() * Rect2(Vector2.ZERO, stage)
+	_expect(placed.position.x <= view.position.x + 0.01 and placed.position.y <= view.position.y + 0.01
+		and placed.end.x >= view.end.x - 0.01 and placed.end.y >= view.end.y - 0.01,
+		"%s: the enlarged background covers the whole window (%s over %s)" % [label, placed, view])
+	_expect(absf(placed.size.x / placed.size.y - stage.x / stage.y) < 0.001, "%s: the background keeps its proportions" % label)
+	_expect(placed.get_center().distance_to(half) < 0.01, "%s: the background stays centred behind the stage (%s)" % [label, placed.get_center()])
+	var bg_paths: PackedStringArray = swf.background_paths()
+	var order_ok := cover.get_child_count() == bg_paths.size()
+	var hits := 0
+	var scaled := true
+	for i in bg_paths.size():
+		order_ok = order_ok and cover.get_child(i) == swf.by_path.get(bg_paths[i])
+		for rec: Dictionary in swf.subtree_records(bg_paths[i]):
+			if rec.hit != null: hits += 1
+			scaled = scaled and is_equal_approx(float(rec.get("px_scale", 1.0)), swf.cover_scale)
+	_expect(order_ok and bg_paths.size() > 0, "%s: the background clips draw in the cover, in their order (%d)" % [label, bg_paths.size()])
+	_expect(hits == 0, "%s: no button lies in the background (%d)" % [label, hits])
+	_expect(scaled, "%s: the background's art is resampled at the size it shows" % label)
+	var rest := 0
+	for child in root.get_children():
+		if child.get_parent() == root: rest += 1
+	_expect(rest > 0, "%s: the rest of the screen stays under its root, clipped to the stage (%d)" % [label, rest])
+
+
+## The pause screen over the round (C6-M1): covered, and its copies of the gameplay screen's
+## board and HUD (drawn under its background in the original) hidden.
+func _check_pause_cover() -> void:
+	var game = pg.app.game
+	game.toggle_pause()
+	for wait in 40:
+		if game.paused: break
+		await pg.step(5)
+	await pg.step(5)
+	var swf: Node2D = pg.app._game_swf.get_meta("pause") if pg.app._game_swf.has_meta("pause") else null
+	if _expect(swf != null, "16:9 pause: the pause screen shows"):
+		_check_cover("pause", swf, true, Vector2(pg.viewport.size))
+		var root: String = swf.layout.screen_root
+		var before := 0
+		var hidden := 0
+		for rec: Dictionary in swf._records:
+			var path: String = rec.path
+			if path == root or path.begins_with(root + "/") or root.begins_with(path + "/"): continue
+			var parent_dir := path.get_base_dir()
+			if not root.begins_with(parent_dir + "/"): continue
+			var ancestor: Node = swf.by_path.get(parent_dir + "/" + root.substr(parent_dir.length() + 1).split("/")[0])
+			if ancestor == null or rec.node.get_parent() != ancestor.get_parent() or rec.node.get_index() > ancestor.get_index(): continue
+			before += 1
+			if not rec.shown: hidden += 1
+		_expect(before > 0 and hidden == before, "pause: what draws before its root outside it stays hidden (%d of %d)" % [hidden, before])
+	if game.paused: game.toggle_pause()
+	game.pause_after = -1
+	await pg.step(10)
 
 
 ## The record of a HUD child, found by its entry (the loading screen renames the HUD's path).

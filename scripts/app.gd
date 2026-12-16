@@ -246,6 +246,8 @@ func _swf_page(id: StringName, delay := 0) -> SwfScreen:
 	add_child(screen)
 	screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var swf := SwfScreen.create(id, delay)
+	# Phone layout of every screen but gameplay (C6-M1): the background covers the window.
+	swf.cover = SafeArea.phone() and id != &"game"
 	screen.add_child(swf)
 	swf.fit(screen.size)
 	screen.resized.connect(func(): swf.fit(screen.size))
@@ -553,6 +555,7 @@ func _game_screen(recorded: bool) -> void:
 func _loading_map(game_swf: Node2D) -> Node2D:
 	if not FileAccess.file_exists("res://scenes/swf/loading_map.json"): return null
 	var loading := SwfScreen.create(&"loading_map", _open_delay(&"loading_map"))
+	loading.cover = SafeArea.phone()
 	screen.add_child(loading)
 	loading.fit(screen.size)
 	screen.resized.connect(func(): if is_instance_valid(loading): loading.fit(screen.size))
@@ -575,6 +578,7 @@ func _pause_screen(is_paused: bool) -> void:
 	var shown: Node2D = game_swf.get_meta("pause") if game_swf.has_meta("pause") else null
 	if is_paused and not is_instance_valid(shown):
 		var pause := SwfScreen.create(&"pause", 0)
+		pause.cover = SafeArea.phone()
 		screen.add_child(pause)
 		pause.fit(screen.size)
 		screen.resized.connect(func(): if is_instance_valid(pause): pause.fit(screen.size))
