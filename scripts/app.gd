@@ -23,6 +23,7 @@ const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 const GameSettingsUI = preload("res://scripts/ui/game_settings_ui.gd")
 const CharacterSelectUI = preload("res://scripts/ui/character_select_ui.gd")
 const HowToPlayUI = preload("res://scripts/ui/how_to_play_ui.gd")
+const SettingsHub = preload("res://scripts/ui/settings_hub.gd")
 const PowerUpsUI = preload("res://scripts/ui/power_ups_ui.gd")
 const OnePScoreUI = preload("res://scripts/ui/one_p_score_ui.gd")
 const OnePGameOverUI = preload("res://scripts/ui/one_p_game_over_ui.gd")
@@ -188,11 +189,25 @@ func show_main_menu(from_title := false) -> void:
 	if from_title and skip is Dictionary and not SwfScreen.frame_locked: delay = int(skip.frames)
 	var swf := _swf_page(&"menu", delay)
 	swf.action.connect(_menu_action)
+	if SafeArea.phone(): _relabel_settings(swf)
 	_sync_switches()
 	# `UIManager` starts the menu music on the first menu, and again on returning to it
 	# (`mainMenu` drops the round's music first).
 	audio.null_game_music()
 	audio.create_ui_music()
+
+
+## On phones HOW TO PLAY opens the Settings hub, so it reads SETTINGS: the button rendered
+## from the SWF with that label (`record_screen.py phone`). Without the pack's render the
+## original label stays.
+const PHONE_ART := "res://original/screens/menu/phone/phone.json"
+
+func _relabel_settings(swf: SwfScreen) -> void:
+	if not FileAccess.file_exists(PHONE_ART): return
+	var data = JSON.parse_string(FileAccess.get_file_as_string(PHONE_ART))
+	if not data is Dictionary: return
+	for path in data.get("frames", {}):
+		swf.add_art_frames(String(path).get_file(), data.frames[path])
 
 
 ## Frames between the input and a screen's opening, as the original (recorded timeline),
@@ -259,6 +274,10 @@ func _swf_page(id: StringName, delay := 0) -> SwfScreen:
 
 ## `HowToPlayUI` (controls, key rebinding) and `PowerUpsUI`, ported.
 func show_how_to_play(page_name: StringName = &"controls") -> void:
+	# On phones HOW TO PLAY is the Settings hub (C6-S1, owner's decision 2026-12-16).
+	if SafeArea.phone():
+		show_settings_hub(&"guide" if page_name == &"power_ups" else &"controls")
+		return
 	if page_name == &"power_ups":
 		show_power_ups()
 		return
@@ -266,6 +285,25 @@ func show_how_to_play(page_name: StringName = &"controls") -> void:
 	store.load_file()
 	var swf := _swf_page(&"controls", _open_delay(&"controls"))
 	swf.set_meta("controller", HowToPlayUI.new(swf, self))
+
+
+## The phone Settings hub (C6-S1, scripts/ui/settings_hub.gd) over the controls page's own
+## background, covering the window (C6-M1); the page's own panel and buttons are hidden.
+func show_settings_hub(tab: StringName = &"controls") -> void:
+	_end_game()
+	store.load_file()
+	var swf := _swf_page(&"controls", _open_delay(&"controls"))
+	var keep := swf.background_paths()
+	var root: String = swf.layout.screen_root
+	for entry: Dictionary in swf.layout.nodes:
+		if entry.get("parent", "") == root and not entry.path in keep: swf.set_path_shown(entry.path, false)
+	current = &"settings_hub"
+	var hub := SettingsHub.new(tab)
+	hub.visible = swf.is_open
+	if not swf.is_open: swf.opened.connect(func(): if is_instance_valid(hub): hub.visible = true)
+	hub.back_pressed.connect(func(): show_main_menu())
+	screen.add_child(hub)
+	swf.set_meta("settings_hub", hub)
 
 
 func show_power_ups() -> void:

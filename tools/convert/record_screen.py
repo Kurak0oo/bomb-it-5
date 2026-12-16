@@ -2719,10 +2719,55 @@ def record_fonts(_case_name, _player_path, swf):
     print(f'fonts: {sum(len(v) for v in families.values())} files, families {", ".join(sorted(families))}')
 
 
+# ------------------------------------------------------------------ phone art
+
+# The main menu's HOW TO PLAY button; on phones it opens the Settings hub and reads SETTINGS
+# (checkpoint 6, C6-S1, owner's decision 2026-12-16). Its label is the localised field
+# `@9/MainMenu_3` (a NewTransText), so the button is rendered whole from the SWF with that
+# field's string set to SETTINGS by the original's own `NewTransText.updateText`
+# (`localize`): the gear, stripe, filters and the field's font and shrink-to-fit are the
+# SWF's. Only the string differs from the original.
+PHONE_SETTINGS = '/root1/__mainMc/GameMc/@0/@0/howToPlay'
+PHONE_STRINGS = {'MainMenu_3': 'SETTINGS'}
+
+
+def record_phone_art(case_name, player_path, swf):
+    """The phone layout's relabelled menu button, rest and hover frames, from the SWF."""
+    case = load_case(case_name)
+    out_dir = PACK / 'menu' / 'phone'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    states = json.loads((GOLDENS / case_name / 'menu.states.json').read_text(encoding='utf-8'))['states'][PHONE_SETTINGS]
+    p = Player(player_path, swf, localize=False)
+    try:
+        strings = p.tmp / 'phone-strings.json'
+        strings.write_text(json.dumps({'source': 'checkpoint 6 phone label', 'strings': PHONE_STRINGS}), encoding='utf-8')
+        for line in single_steps(case, 'menu'):
+            p.command(line)
+        changes = p.tmp / 'phone-localized.json'
+        p.command(f'localize {strings}')
+        p.command('step 1')
+        p.command(f'localized {changes}')
+        changed = json.loads(changes.read_text(encoding='utf-8'))
+        if not any(c[1].startswith(PHONE_SETTINGS + '/') and c[3] == 'SETTINGS' for c in changed):
+            raise SystemExit(f'localize did not relabel {PHONE_SETTINGS}: {changed}')
+        node = {n['path']: n for n in p.display()['nodes']}[PHONE_SETTINGS]
+        frames = {}
+        for frame in sorted({int(states['rest']), int(states['hover'])}):
+            target = out_dir / f'settings-{frame}.png'
+            meta = p.piece(PHONE_SETTINGS, target, frame)
+            frames[str(frame)] = {'file': f'phone/{target.name}', **_piece_meta(meta), 'at': node['stage_matrix']}
+        (out_dir / 'phone.json').write_text(json.dumps({'schema': 'bombit5-phone-art-v1', 'case': case_name,
+                                                        'strings': PHONE_STRINGS, 'frames': {PHONE_SETTINGS: frames}},
+                                                       indent=1) + '\n', encoding='utf-8')
+        print(f'phone: {PHONE_SETTINGS} frames {sorted(frames)} -> {out_dir}')
+    finally:
+        p.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('what', choices=['timeline', 'states', 'art', 'fonts', 'actors', 'items', 'panels', 'cartoons',
-                                         'sets', 'modes', 'shots', 'tips'])
+                                         'sets', 'modes', 'shots', 'tips', 'phone'])
     parser.add_argument('case')
     parser.add_argument('--player', type=Path, default=default_player())
     parser.add_argument('--swf', type=Path, default=ROOT / '.scratch' / 'edition-5-research' / 'agame-bomb-it-5-zh-fix.swf')
@@ -2758,6 +2803,9 @@ def main():
         return 0
     if args.what == 'tips':
         record_tip_art(args.case, args.player.resolve(), args.swf)
+        return 0
+    if args.what == 'phone':
+        record_phone_art(args.case, args.player.resolve(), args.swf)
         return 0
     if not args.swf.is_file():
         raise SystemExit(f'needs the SWF at {args.swf}')

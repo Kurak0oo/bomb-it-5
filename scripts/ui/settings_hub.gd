@@ -1,0 +1,206 @@
+extends Control
+## The phone Settings hub (checkpoint 6, C6-S1, #95): on phones the main menu's HOW TO PLAY
+## opens this instead of the original controls page. The owner's approved mockups
+## (ProjectStar-Settings: 01-Controls, 02-Sound-and-Display, 03-Guide) set its look: a cream
+## panel under a SETTINGS banner, a back button, three tabs down the left and the tab's
+## content on the right. It lays out in design units (the mockups' 1672×941 canvas) scaled
+## into the safe area: the height sets the scale, and a wider window widens the content; a
+## narrow one (4:3) scales down to keep the panel whole. The background is the controls
+## page's own, covering the window (C6-M1). Tab content: scripts/ui/settings_tabs.gd.
+
+const HubDraw = preload("res://scripts/ui/hub_draw.gd")
+const SafeArea = preload("res://scripts/ui/safe_area.gd")
+const UiKit = preload("res://scripts/ui_kit.gd")
+
+## The mockups' canvas.
+const DESIGN_H := 941.0
+## The narrowest design width that keeps every row readable (below it the scale shrinks).
+const MIN_W := 1500.0
+const TABS: Array[StringName] = [&"controls", &"sound", &"guide"]
+const TAB_TITLES := {&"controls": ["CONTROLS"], &"sound": ["SOUND &", "DISPLAY"], &"guide": ["GUIDE"]}
+
+signal tab_changed(tab: StringName)
+signal back_pressed
+
+var tab: StringName = &"controls"
+## Design units → window pixels, and the design width at that scale.
+var design_scale := 1.0
+var design_width := 1672.0
+var canvas: Control
+var back_button: BaseButton
+var tab_buttons := {}
+## The content area, in design units on `canvas`; tab pages are children of `content`.
+var content: Control
+var pages := {}
+
+
+func _init(first_tab: StringName = &"controls") -> void:
+	name = "SettingsHub"
+	tab = first_tab if first_tab in TABS else &"controls"
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	canvas = Canvas.new(self)
+	canvas.name = "Canvas"
+	canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(canvas)
+	back_button = HubButton.new(func(ci: CanvasItem, rect: Rect2, down: bool): _draw_back(ci, rect, down))
+	back_button.name = "Back"
+	back_button.pressed.connect(func(): back_pressed.emit())
+	canvas.add_child(back_button)
+	for id in TABS:
+		var button := HubButton.new(func(ci: CanvasItem, rect: Rect2, down: bool): _draw_tab(ci, rect, down, id))
+		button.name = "Tab_" + String(id)
+		button.pressed.connect(func(): select(id))
+		canvas.add_child(button)
+		tab_buttons[id] = button
+	content = Control.new()
+	content.name = "Content"
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(content)
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	resized.connect(layout)
+	layout()
+	select(tab)
+
+
+## Add a tab's page (a Control laid out by its own `layout(size)` in design units).
+func add_page(id: StringName, page: Control) -> void:
+	page.name = "Page_" + String(id)
+	pages[id] = page
+	content.add_child(page)
+	page.visible = id == tab
+	if page.has_method("layout"): page.layout(content.size)
+
+
+func select(id: StringName) -> void:
+	if not id in TABS: return
+	tab = id
+	for key in pages: pages[key].visible = key == id
+	for key in tab_buttons: tab_buttons[key].queue_redraw()
+	tab_changed.emit(id)
+
+
+## The safe area this hub fills, in its own (window) pixels.
+func safe_rect() -> Rect2:
+	var m := SafeArea.margins(get_viewport() if is_inside_tree() else null)
+	return Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
+
+
+func layout() -> void:
+	var safe := safe_rect()
+	if safe.size.x <= 0.0 or safe.size.y <= 0.0: return
+	design_scale = safe.size.y / DESIGN_H
+	design_width = safe.size.x / design_scale
+	var top := safe.position
+	if design_width < MIN_W:
+		design_scale = safe.size.x / MIN_W
+		design_width = MIN_W
+		top.y += (safe.size.y - DESIGN_H * design_scale) * 0.5
+	canvas.position = top.round()
+	canvas.scale = Vector2(design_scale, design_scale)
+	canvas.size = Vector2(design_width, DESIGN_H)
+	var w := design_width
+	back_button.position = Vector2(14, 18)
+	back_button.size = Vector2(116, 116)
+	for index in TABS.size():
+		var button: Control = tab_buttons[TABS[index]]
+		button.position = Vector2(135, 228 + index * 205)
+		button.size = Vector2(410, 160)
+	content.position = Vector2(592, 186)
+	content.size = Vector2(w - 592 - 140, 690)
+	for id in pages:
+		if pages[id].has_method("layout"): pages[id].layout(content.size)
+	canvas.queue_redraw()
+
+
+## The panel (in design units) and the banner over its top edge.
+func panel_rect() -> Rect2:
+	return Rect2(100, 106, design_width - 207, 798)
+
+
+func banner_rect() -> Rect2:
+	return Rect2(design_width * 0.5 - 272, 34, 544, 120)
+
+
+func _draw_canvas(ci: CanvasItem) -> void:
+	var panel := panel_rect()
+	HubDraw.fill(ci, panel.grow(14.0), 104.0, Color(1, 1, 1, 0.96))
+	HubDraw.fill(ci, panel.grow(7.0), 97.0, HubDraw.BROWN)
+	HubDraw.fill(ci, panel, 90.0, HubDraw.CREAM, HubDraw.CREAM.darkened(0.04))
+	ci.draw_line(Vector2(566, 190), Vector2(566, 838), HubDraw.CREAM_LINE.darkened(0.15), 4.0, true)
+	var banner := banner_rect()
+	HubDraw.fill(ci, Rect2(banner.position + Vector2(10, banner.size.y - 30), Vector2(banner.size.x - 20, 30)).grow(5.0), 24.0, HubDraw.INK)
+	_candy_stripe(ci, Rect2(banner.position + Vector2(10, banner.size.y - 30), Vector2(banner.size.x - 20, 30)))
+	HubDraw.orange_pill(ci, Rect2(banner.position, Vector2(banner.size.x, banner.size.y - 16)), 52.0)
+	HubDraw.gear(ci, banner.position + Vector2(78, 52), 128.0)
+	HubDraw.text(ci, banner.position + Vector2(banner.size.x * 0.58, 52), "SETTINGS", 78)
+
+
+## The banner's candy-cane stripe (the menus' buttons carry the same rainbow edge).
+func _candy_stripe(ci: CanvasItem, rect: Rect2) -> void:
+	var colours := [Color("ff5d8f"), Color("ffe14d"), Color("6fe06a"), Color("4fd3ff"), Color("ffffff")]
+	HubDraw.fill(ci, rect, rect.size.y * 0.5, Color("ffffff"))
+	var step := 26.0
+	var x := rect.position.x - rect.size.y
+	var i := 0
+	while x < rect.end.x:
+		var poly := PackedVector2Array([Vector2(x, rect.end.y), Vector2(x + rect.size.y, rect.position.y),
+			Vector2(x + rect.size.y + step * 0.5, rect.position.y), Vector2(x + step * 0.5, rect.end.y)])
+		var clipped := Geometry2D.intersect_polygons(poly, HubDraw.rounded(rect, rect.size.y * 0.5))
+		for part in clipped: ci.draw_colored_polygon(part, colours[i % colours.size()])
+		x += step
+		i += 1
+
+
+func _draw_back(ci: CanvasItem, rect: Rect2, down: bool) -> void:
+	var c := rect.get_center() + (Vector2(0, 3) if down else Vector2.ZERO)
+	var r := rect.size.x * 0.5
+	ci.draw_circle(c, r, Color.WHITE)
+	ci.draw_circle(c, r - 6, HubDraw.BROWN)
+	HubDraw.orange_pill(ci, Rect2(c - Vector2(r - 12, r - 12), Vector2(2 * r - 24, 2 * r - 24)), r - 12)
+	HubDraw.back_arrow(ci, c, r * 1.05)
+
+
+func _draw_tab(ci: CanvasItem, rect: Rect2, down: bool, id: StringName) -> void:
+	var body := Rect2(rect.position + Vector2(0, 4 if down else 0), rect.size)
+	if id == tab: HubDraw.orange_pill(ci, body, 62.0, true)
+	else: HubDraw.cyan_pill(ci, body, 62.0)
+	var icon := body.position + Vector2(98, body.size.y * 0.5)
+	match id:
+		&"controls": HubDraw.joystick(ci, icon, 120.0)
+		&"sound": HubDraw.speaker(ci, icon + Vector2(6, 0), 120.0)
+		&"guide": HubDraw.book(ci, icon, 132.0)
+	var lines: Array = TAB_TITLES[id]
+	var size := 52 if lines.size() == 1 else 44
+	for index in lines.size():
+		var y := body.size.y * 0.5 + (index - (lines.size() - 1) * 0.5) * 48.0
+		HubDraw.text(ci, body.position + Vector2(275, y), lines[index], size)
+
+
+## The hub's design-unit layer: draws the panel and banner under its children.
+class Canvas extends Control:
+	var hub: Control
+
+	func _init(owner_hub: Control) -> void:
+		hub = owner_hub
+
+	func _draw() -> void:
+		hub._draw_canvas(self)
+
+
+## A pressable shape drawn by `painter(ci, rect, down)`, with the menus' touch and press sounds.
+class HubButton extends BaseButton:
+	var painter: Callable
+
+	func _init(paint: Callable) -> void:
+		painter = paint
+		focus_mode = Control.FOCUS_NONE
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		button_down.connect(queue_redraw)
+		button_up.connect(queue_redraw)
+		UiKit.menu_sounds(self)
+
+	func _draw() -> void:
+		painter.call(self, Rect2(Vector2.ZERO, size), get_draw_mode() in [DRAW_PRESSED, DRAW_HOVER_PRESSED])
