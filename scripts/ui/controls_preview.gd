@@ -319,21 +319,17 @@ func _draw_controls() -> void:
 	TouchControls.draw_bomb_disc(_controls, bomb_center, bomb_radius, touch.bomb_held(), TouchControls.opacity)
 
 
-## TRY IT HERE over the map, and the box's rounded brown edge.
+## A thin white keyline like the level cards. Keep the caption legible on moving tiles.
 func _draw_frame() -> void:
 	var rect := Rect2(Vector2.ZERO, size)
-	# The panel's cream over the map's square corners, outside the box's rounded edge.
-	var r := 34.0
-	var corners := [[Vector2.ZERO, Vector2(r, r), PI], [Vector2(size.x, 0), Vector2(size.x - r, r), PI * 1.5],
-		[size, size - Vector2(r, r), 0.0], [Vector2(0, size.y), Vector2(r, size.y - r), PI * 0.5]]
-	for corner: Array in corners:
-		var points := PackedVector2Array([corner[0]])
-		for i in 9:
-			var a: float = corner[2] + PI * 0.5 * i / 8.0
-			points.append(corner[1] + Vector2(cos(a), sin(a)) * (r - 2.0))
-		_frame_layer.draw_colored_polygon(points, HubDraw.CREAM)
-	if live: HubDraw.text(_frame_layer, Vector2(size.x * 0.5, 34), "TRY IT HERE", 40)
-	HubDraw.outline(_frame_layer, rect.grow(-3.0), 34.0, HubDraw.BROWN, 7.0)
+	_frame_layer.draw_rect(rect.grow(-3), Color.WHITE, false, 6.0, true)
+	if live:
+		var caption := "TRY IT HERE"
+		var w := HubDraw.text_width(caption, 38) + 44
+		var tag := Rect2((size.x - w) * 0.5, -14, w, 74)
+		HubDraw.fill(_frame_layer, tag.grow(4), 24, Color.WHITE)
+		HubDraw.fill(_frame_layer, tag, 20, Color("00cce8"), HubDraw.MARINE)
+		HubDraw.text(_frame_layer, Vector2(size.x * 0.5, 30), caption, 38, Color.WHITE, HubDraw.MARINE, 4)
 
 
 func _texture(file: String) -> Texture2D:

@@ -1,7 +1,7 @@
 extends RefCounted
 ## The Settings hub's setting rows and controls (checkpoint 6, C6-S2/S3, #95), in the owner's
 ## approved mockups' style (ProjectStar-Settings: 01-Controls, 02-Sound-and-Display): a row is a
-## cream strip with a dark label, holding a segmented choice (cyan, the picked part orange), a
+## mint strip with an orange label, holding a segmented choice (cyan, the picked part orange), a
 ## slider (cyan fill, orange knob, a percent), or an ON/OFF toggle. New art, drawn here;
 ## placeholders until the owner accepts them. Every widget lays out in the hub's design units
 ## and takes a press or drag from a mouse or a finger (a Control gets both).
@@ -10,17 +10,17 @@ const HubDraw = preload("res://scripts/ui/hub_draw.gd")
 const UiKit = preload("res://scripts/ui_kit.gd")
 const Audio = preload("res://scripts/original_audio.gd")
 
-const ROW_LINE := Color("e2c9a2")
-const ROW_FILL := Color("fbefd6")
-const LABEL := Color("4a1f08")
-const TRACK := Color("d8d2c8")
+const ROW_LINE := Color("ffffff")
+const ROW_FILL := Color("bcffff")
+const LABEL := Color("064674")
+const TRACK := Color("4494ba")
 
 
 ## A setting row's strip: label at the left, its control placed by the caller.
 static func draw_row(ci: CanvasItem, rect: Rect2, label: String, size := 44) -> void:
 	HubDraw.fill(ci, rect.grow(3.0), rect.size.y * 0.5 + 3.0, ROW_LINE)
-	HubDraw.fill(ci, rect, rect.size.y * 0.5, ROW_FILL, Color("f6e7c8"))
-	HubDraw.text_left(ci, rect.position + Vector2(42, rect.size.y * 0.5), label, size, LABEL, Color(0, 0, 0, 0), 0)
+	HubDraw.fill(ci, rect, rect.size.y * 0.5, ROW_FILL, Color("8deff6"))
+	HubDraw.text_left(ci, rect.position + Vector2(42, rect.size.y * 0.5), label, size, HubDraw.LABEL_ORANGE, Color.WHITE, 8)
 
 
 ## A choice among a few short options (S / M / L, LOW / MID / HIGH). `changed(value)` on a pick.
@@ -71,13 +71,22 @@ class Segmented extends Control:
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
 		HubDraw.pill(self, rect, size.y * 0.5, HubDraw.CYAN_TOP, HubDraw.CYAN_BOTTOM, HubDraw.CYAN_EDGE)
+		for i in range(1, values.size()):
+			var x := part_rect(i).position.x
+			draw_line(Vector2(x, size.y * 0.18), Vector2(x, size.y * 0.82), Color.WHITE, 3, true)
 		var picked := values.find(value)
 		if picked >= 0:
 			var part := part_rect(picked).grow(-4.0)
 			HubDraw.orange_pill(self, part, part.size.y * 0.5)
 		# Option pickers share one caption size (STICK SIZE's S/M/L and QUALITY's LOW/MID/HIGH);
 		# the Guide's light tab strip keeps its larger tab captions.
-		var font := int(size.y * 0.66) if light else mini(int(size.y * 0.66), OPTION_FONT)
+		var font := mini(int(size.y * 0.66), OPTION_FONT)
+		if light:
+			font = int(size.y * 0.60)
+			var available := size.x / values.size() - 28
+			for caption in captions:
+				var width := HubDraw.text_width(caption, font)
+				if width > available: font = maxi(1, floori(font * available / width))
 		for i in values.size():
 			var white := light or i == picked
 			HubDraw.text(self, part_rect(i).get_center(), captions[i], font, Color.WHITE if white else LABEL,
@@ -163,8 +172,8 @@ class LevelSlider extends Control:
 
 	func _draw() -> void:
 		var t := track()
-		HubDraw.fill(self, t.grow(3.0), t.size.y * 0.5 + 3.0, Color("b9b1a4"))
-		HubDraw.fill(self, t, t.size.y * 0.5, TRACK, Color("eeeae4"))
+		HubDraw.fill(self, t.grow(3.0), t.size.y * 0.5 + 3.0, HubDraw.MARINE)
+		HubDraw.fill(self, t, t.size.y * 0.5, TRACK, Color("e5feff"))
 		var k := knob_at()
 		var filled := Rect2(t.position, Vector2(maxf(t.size.y, k.x - t.position.x), t.size.y))
 		HubDraw.fill(self, filled, t.size.y * 0.5, HubDraw.CYAN_TOP, HubDraw.CYAN_BOTTOM)
@@ -217,7 +226,7 @@ class Toggle extends Control:
 			Color.WHITE if on else LABEL, HubDraw.INK if on else Color(0, 0, 0, 0), -1 if on else 0)
 
 
-## The small cream pill under the rows (RESET CONTROLS / RESET DEFAULTS), its circular-arrow icon left.
+## The small orange pill under the rows (RESET CONTROLS / RESET DEFAULTS), its circular-arrow icon left.
 class ResetPill extends BaseButton:
 	var caption := ""
 
@@ -232,13 +241,13 @@ class ResetPill extends BaseButton:
 	func _draw() -> void:
 		var down := get_draw_mode() in [DRAW_PRESSED, DRAW_HOVER_PRESSED]
 		var rect := Rect2(Vector2(0, 3 if down else 0), size)
-		HubDraw.fill(self, rect.grow(3.0), size.y * 0.5 + 3.0, Color("b98e5c"))
-		HubDraw.fill(self, rect, size.y * 0.5, Color("fff9ec"), Color("f1e2c4"))
+		HubDraw.shadow(self, rect, size.y * 0.5, 5)
+		HubDraw.fill(self, rect.grow(5), size.y * 0.5 + 5, Color.WHITE)
+		HubDraw.orange_pill(self, rect, size.y * 0.5)
 		var c := rect.position + Vector2(size.y * 0.75, size.y * 0.5)
 		var r := size.y * 0.24
-		draw_arc(c, r, PI * 0.2, PI * 1.85, 20, LABEL, size.y * 0.07, true)
+		draw_arc(c, r, PI * 0.2, PI * 1.85, 20, Color.WHITE, size.y * 0.07, true)
 		var tip := c + Vector2(cos(PI * 1.85), sin(PI * 1.85)) * r
 		draw_colored_polygon(PackedVector2Array([tip + Vector2(-size.y * 0.12, -size.y * 0.02), tip + Vector2(size.y * 0.1, -size.y * 0.1),
-			tip + Vector2(size.y * 0.06, size.y * 0.12)]), LABEL)
-		HubDraw.text(self, rect.position + Vector2(size.x * 0.5 + size.y * 0.35, size.y * 0.5), caption, int(size.y * 0.5), LABEL,
-			Color(0, 0, 0, 0), 0)
+			tip + Vector2(size.y * 0.06, size.y * 0.12)]), Color.WHITE)
+		HubDraw.text(self, rect.position + Vector2(size.x * 0.5 + size.y * 0.35, size.y * 0.5), caption, int(size.y * 0.54), Color.WHITE, Color("ae3900"), 4)

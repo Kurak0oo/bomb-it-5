@@ -2,22 +2,20 @@ extends RefCounted
 ## Drawing for the phone Settings hub (checkpoint 6, C6-S1, #95): the owner's approved mockups
 ## (ProjectStar-Settings: 01-Controls, 02-Sound-and-Display, 03-Guide) in the menus' candy
 ## style. These shapes and icons are new vector art (owner's decision 2026-12-16): the SWF has
-## no joystick, book, phone or picture icon and no cream panel. Placeholders until the owner
+## no joystick, book, phone or picture icon. Placeholders until the owner
 ## accepts them. Everything is drawn in the hub's design units on a CanvasItem.
 
 const FONT_PATH := "res://original/fonts/359_Impact.ttf"
 
 const INK := Color("4a1f08")
-const CREAM := Color("fff4dc")
-const CREAM_LINE := Color("e9d3b0")
-const BROWN := Color("6b3510")
-const ORANGE_TOP := Color("ffc23a")
-const ORANGE_BOTTOM := Color("ff7400")
+const MARINE := Color("004b81")
+const ORANGE_TOP := Color("f85613")
+const ORANGE_BOTTOM := Color("ffdf16")
 const ORANGE_EDGE := Color("b84a00")
-const CYAN_TOP := Color("a9f6ff")
-const CYAN_BOTTOM := Color("35cfee")
-const CYAN_EDGE := Color("1b93b5")
-const GLOW := Color("fff06a")
+const CYAN_TOP := Color("6affff")
+const CYAN_BOTTOM := Color("00bce7")
+const CYAN_EDGE := Color("00699e")
+const LABEL_ORANGE := Color("e95800")
 const WHITE := Color.WHITE
 
 static var _font: Font
@@ -59,24 +57,45 @@ static func fill(ci: CanvasItem, rect: Rect2, radius: float, top: Color, bottom 
 	for p in points:
 		colours.append(top.lerp(low, clampf((p.y - rect.position.y) / maxf(1.0, rect.size.y), 0.0, 1.0)))
 	ci.draw_polygon(points, colours)
+	# Smooth silhouette at fractional tablet and phone scales.
+	if minf(top.a, low.a) > 0.0:
+		points.append(points[0])
+		ci.draw_polyline(points, Color(top.lerp(low, 0.5), minf(top.a, low.a) * 0.65), 1.0, true)
 
 
-static func outline(ci: CanvasItem, rect: Rect2, radius: float, colour: Color, width: float) -> void:
-	var points := rounded(rect, radius)
-	points.append(points[0])
-	ci.draw_polyline(points, colour, width, true)
+## The menus' diagonal candy trim, clipped once when the button redraws.
+static func wrapper(ci: CanvasItem, rect: Rect2, radius: float) -> void:
+	var shell := rounded(rect, radius)
+	var colours := [Color("fdff53"), Color("15fcff"), Color("87ff00"), WHITE]
+	var step := rect.size.y * 0.23
+	var v := Vector2(step, 0)
+	var diagonal := Vector2(-rect.size.y, rect.size.y)
+	for i in ceili((rect.size.x + rect.size.y) / step):
+		var a := rect.position + v * i
+		var band := PackedVector2Array([a, a + v, a + v + diagonal, a + diagonal])
+		for part in Geometry2D.intersect_polygons(shell, band):
+			ci.draw_colored_polygon(part, colours[i % colours.size()])
 
 
-## A candy pill: dark edge, gradient body, gloss along the top, shade along the bottom.
+static func shadow(ci: CanvasItem, rect: Rect2, radius: float, depth: float) -> void:
+	var below := Rect2(rect.position + Vector2.DOWN * depth, rect.size)
+	for i in [1.0, 0.6, 0.25]:
+		fill(ci, below.grow(depth * i), radius + depth * i, Color(0.01, 0.12, 0.24, 0.22))
+
+
+## White rim, coloured keyline, bright lower edge and the menu's narrow glass highlight.
 static func pill(ci: CanvasItem, rect: Rect2, radius: float, top: Color, bottom: Color, edge: Color, glow := false) -> void:
+	var rim := minf(5.0, rect.size.y * 0.045)
 	if glow:
-		fill(ci, rect.grow(9.0), radius + 9.0, Color(GLOW, 0.9))
-	fill(ci, rect.grow(4.0), radius + 4.0, edge)
+		shadow(ci, rect.grow(10), radius + 10, 8)
+		fill(ci, rect.grow(12), radius + 12, WHITE)
+		wrapper(ci, rect.grow(12), radius + 12)
+	fill(ci, rect.grow(rim), radius + rim, edge)
 	fill(ci, rect, radius, top, bottom)
-	var shade := Rect2(rect.position + Vector2(6, rect.size.y * 0.62), Vector2(rect.size.x - 12, rect.size.y * 0.34))
-	fill(ci, shade, minf(radius, shade.size.y * 0.5), Color(bottom.darkened(0.18), 0.0), Color(bottom.darkened(0.18), 0.55))
-	var gloss := Rect2(rect.position + Vector2(rect.size.x * 0.06, rect.size.y * 0.08), Vector2(rect.size.x * 0.88, rect.size.y * 0.32))
-	fill(ci, gloss, gloss.size.y * 0.5, Color(1, 1, 1, 0.55), Color(1, 1, 1, 0.08))
+	var h := rect.size.y
+	var inset := minf(radius * 0.6, rect.size.x * 0.19)
+	var gloss := Rect2(rect.position + Vector2(inset, h * 0.045), Vector2(rect.size.x - 2 * inset, h * 0.29))
+	fill(ci, gloss, gloss.size.y * 0.5, Color(1, 1, 1, 0.87), Color(1, 1, 1, 0.0))
 
 
 static func orange_pill(ci: CanvasItem, rect: Rect2, radius: float, glow := false) -> void:
@@ -112,24 +131,6 @@ static func text_width(value: String, size: int) -> float:
 
 # --- Icons, each in a box of `s` design units centred on `c`. -----------------------------
 
-static func gear(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var outer := s * 0.5
-	var inner := s * 0.36
-	var points := PackedVector2Array()
-	var teeth := 8
-	for i in teeth * 4:
-		var a := TAU * i / (teeth * 4)
-		points.append(c + Vector2(cos(a), sin(a)) * (outer if (i % 4) in [0, 1] else inner))
-	ci.draw_colored_polygon(points, Color("5f6670"))
-	var body := PackedVector2Array()
-	for p in points: body.append(c + (p - c) * 0.9)
-	var colours := PackedColorArray()
-	for p in body: colours.append(Color("d9dde2").lerp(Color("8d949c"), clampf((p.y - c.y + outer) / (2.0 * outer), 0.0, 1.0)))
-	ci.draw_polygon(body, colours)
-	ci.draw_circle(c, s * 0.17, Color("5f6670"))
-	ci.draw_circle(c, s * 0.12, Color("f6a623"))
-
-
 static func back_arrow(ci: CanvasItem, c: Vector2, s: float) -> void:
 	var h := s * 0.5
 	var shaft := PackedVector2Array([c + Vector2(-h * 0.15, -h * 0.28), c + Vector2(h * 0.7, -h * 0.28),
@@ -150,11 +151,11 @@ static func joystick(ci: CanvasItem, c: Vector2, s: float) -> void:
 	fill(ci, Rect2(base.position, Vector2(base.size.x, base.size.y * 0.45)), s * 0.08, Color("d8e4ef"), Color("b6c8da"))
 	ci.draw_line(c + Vector2(-s * 0.02, s * 0.14), c + Vector2(-s * 0.02, -s * 0.22), INK, s * 0.13, true)
 	ci.draw_line(c + Vector2(-s * 0.02, s * 0.14), c + Vector2(-s * 0.02, -s * 0.22), Color("8a96a3"), s * 0.07, true)
-	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.17, INK)
-	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.14, Color("e8283c"))
+	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.17, INK, true, -1, true)
+	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.14, Color("e8283c"), true, -1, true)
 	ci.draw_circle(c + Vector2(-s * 0.07, -s * 0.32), s * 0.045, Color(1, 1, 1, 0.8))
-	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.09, INK)
-	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.065, Color("ffc21a"))
+	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.09, INK, true, -1, true)
+	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.065, Color("ffc21a"), true, -1, true)
 
 
 static func speaker(ci: CanvasItem, c: Vector2, s: float, body := Color("ffd23a"), waves := INK) -> void:

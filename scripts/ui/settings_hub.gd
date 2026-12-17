@@ -1,12 +1,12 @@
 extends Control
 ## The phone Settings hub (checkpoint 6, C6-S1, #95): on phones the main menu's HOW TO PLAY
 ## opens this instead of the original controls page. The owner's approved mockups
-## (ProjectStar-Settings: 01-Controls, 02-Sound-and-Display, 03-Guide) set its look: a cream
+## (ProjectStar-Settings: 01-Controls, 02-Sound-and-Display, 03-Guide) set its look: an aqua
 ## panel under a SETTINGS banner, a back button, three tabs down the left and the tab's
 ## content on the right. It lays out in design units (the mockups' 1672×941 canvas) scaled
 ## into the safe area: the height sets the scale, and a wider window widens the content; a
 ## narrow one (4:3) scales down to keep the panel whole. The background is the controls
-## page's own, covering the window (C6-M1). Tab content: scripts/ui/settings_tabs.gd.
+## page's own, covering the window (C6-M1). Tab content: the three settings_*_page scripts.
 
 const HubDraw = preload("res://scripts/ui/hub_draw.gd")
 const SafeArea = preload("res://scripts/ui/safe_area.gd")
@@ -124,59 +124,99 @@ func banner_rect() -> Rect2:
 	return Rect2(design_width * 0.5 - 272, 34, 544, 120)
 
 
+## The Controls screen's aqua metal case, striped rails and wrapped sweet title.
+## Draw the trim relative to the existing hit layout so wider phones keep round corners.
 func _draw_canvas(ci: CanvasItem) -> void:
 	var panel := panel_rect()
-	HubDraw.fill(ci, panel.grow(14.0), 104.0, Color(1, 1, 1, 0.96))
-	HubDraw.fill(ci, panel.grow(7.0), 97.0, HubDraw.BROWN)
-	HubDraw.fill(ci, panel, 90.0, HubDraw.CREAM, HubDraw.CREAM.darkened(0.04))
-	ci.draw_line(Vector2(566, 190), Vector2(566, 838), HubDraw.CREAM_LINE.darkened(0.15), 4.0, true)
+	var rim := panel.grow(14)
+	HubDraw.shadow(ci, rim, 68, 6)
+	HubDraw.fill(ci, rim, 68, HubDraw.MARINE)
+	HubDraw.fill(ci, panel.grow(9), 63, Color("008dbb"))
+	HubDraw.fill(ci, panel, 54, Color("86faff"))
+	for x in range(90, int(panel.size.x) - 65, 96):
+		for y in [panel.position.y + 5, panel.end.y - 5]:
+			var c := Vector2(panel.position.x + x, y)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-15, 5), c + Vector2(-3, -5),
+				c + Vector2(15, -5), c + Vector2(3, 5)]), Color.WHITE)
+	HubDraw.fill(ci, panel.grow(-10), 44, Color("12edff"), Color("00badf"))
+	for sx in [-1, 1]:
+		for sy in [-1, 1]:
+			_bolt(ci, panel.get_center() + Vector2(sx, sy) * (panel.size * 0.5 - Vector2.ONE * 34), 15)
+	# Quiet spirals in the exposed areas of the wrapper.
+	for at in [Vector2(0.15, 0.08), Vector2(0.07, 0.92), Vector2(0.93, 0.05), Vector2(0.85, 0.93)]:
+		var spiral := PackedVector2Array()
+		for i in 64:
+			spiral.append(panel.position + panel.size * at + Vector2.from_angle(i * 0.2) * (i * 0.6))
+		ci.draw_polyline(spiral, Color(1, 1, 1, 0.24), 6, true)
 	var banner := banner_rect()
-	HubDraw.fill(ci, Rect2(banner.position + Vector2(10, banner.size.y - 30), Vector2(banner.size.x - 20, 30)).grow(5.0), 24.0, HubDraw.INK)
-	_candy_stripe(ci, Rect2(banner.position + Vector2(10, banner.size.y - 30), Vector2(banner.size.x - 20, 30)))
-	HubDraw.orange_pill(ci, Rect2(banner.position, Vector2(banner.size.x, banner.size.y - 16)), 52.0)
-	HubDraw.gear(ci, banner.position + Vector2(78, 52), 128.0)
-	HubDraw.text(ci, banner.position + Vector2(banner.size.x * 0.58, 52), "SETTINGS", 78)
+	for side in [-1, 1]:
+		var fold: Vector2 = banner.get_center() + Vector2.RIGHT * side * (banner.size.x * 0.5 - 24)
+		ci.draw_set_transform(fold, 0, Vector2(side, 0.82))
+		for angle in [-0.45, 0.45, 0.0]:
+			var fan := PackedVector2Array([Vector2(0, -20)])
+			for i in range(-6, 7):
+				fan.append(Vector2(22, 0) + Vector2.from_angle(i * 0.09) * 91)
+			fan.append(Vector2(0, 20))
+			for i in fan.size(): fan[i] = fan[i].rotated(angle)
+			ci.draw_colored_polygon(fan, Color("18ceef") if angle == 0 else Color("28b8e8"))
+			fan.append(fan[0])
+			ci.draw_polyline(fan, HubDraw.MARINE, 5, true)
+			ci.draw_line(Vector2(44, 0).rotated(angle), Vector2(98, 0).rotated(angle), Color("60edff"), 13, true)
+		ci.draw_set_transform(Vector2.ZERO)
+	HubDraw.shadow(ci, banner, 60, 8)
+	HubDraw.fill(ci, banner.grow(7), 67, Color("354965"))
+	HubDraw.fill(ci, banner.grow(2), 62, Color("7595b4"), Color("bed8ef"))
+	HubDraw.fill(ci, banner.grow(-7), 53, Color("82ffff"), Color("16d2ff"))
+	var lens := HubDraw.rounded(banner.grow(-7), 53)
+	for x in [0.23, 0.33, 0.84]:
+		var a := banner.position + Vector2(banner.size.x * x, 0)
+		var v := Vector2(47 if x != 0.33 else 16, 0)
+		var d := Vector2(-banner.size.y, banner.size.y)
+		for part in Geometry2D.intersect_polygons(lens, PackedVector2Array([a, a + v, a + v + d, a + d])):
+			ci.draw_colored_polygon(part, Color(1, 1, 1, 0.36))
+	for side in [-1, 1]:
+		_bolt(ci, banner.get_center() + Vector2.RIGHT * side * (banner.size.x * 0.5 - 10), 20)
+	HubDraw.text(ci, banner.get_center(), "SETTINGS", 78, Color.WHITE, Color.WHITE, 23)
+	HubDraw.text(ci, banner.get_center(), "SETTINGS", 78, Color("ffcc00"), Color("620908"), 11)
 
 
-## The banner's candy-cane stripe (the menus' buttons carry the same rainbow edge).
-func _candy_stripe(ci: CanvasItem, rect: Rect2) -> void:
-	var colours := [Color("ff5d8f"), Color("ffe14d"), Color("6fe06a"), Color("4fd3ff"), Color("ffffff")]
-	HubDraw.fill(ci, rect, rect.size.y * 0.5, Color("ffffff"))
-	var step := 26.0
-	var x := rect.position.x - rect.size.y
-	var i := 0
-	while x < rect.end.x:
-		var poly := PackedVector2Array([Vector2(x, rect.end.y), Vector2(x + rect.size.y, rect.position.y),
-			Vector2(x + rect.size.y + step * 0.5, rect.position.y), Vector2(x + step * 0.5, rect.end.y)])
-		var clipped := Geometry2D.intersect_polygons(poly, HubDraw.rounded(rect, rect.size.y * 0.5))
-		for part in clipped: ci.draw_colored_polygon(part, colours[i % colours.size()])
-		x += step
-		i += 1
+func _bolt(ci: CanvasItem, c: Vector2, r: float) -> void:
+	ci.draw_circle(c, r, Color("344659"), true, -1, true)
+	ci.draw_circle(c, r * 0.78, Color("89a4b9"), true, -1, true)
+	ci.draw_circle(c - Vector2.ONE * r * 0.14, r * 0.53, Color("dbe8f2"), true, -1, true)
+	ci.draw_line(c - Vector2.ONE * r * 0.43, c + Vector2.ONE * r * 0.43, Color("394555"), r * 0.25, true)
 
 
 func _draw_back(ci: CanvasItem, rect: Rect2, down: bool) -> void:
 	var c := rect.get_center() + (Vector2(0, 3) if down else Vector2.ZERO)
 	var r := rect.size.x * 0.5
-	ci.draw_circle(c, r, Color.WHITE)
-	ci.draw_circle(c, r - 6, HubDraw.BROWN)
+	ci.draw_circle(c, r, Color.WHITE, true, -1.0, true)
+	ci.draw_circle(c, r - 6, HubDraw.MARINE, true, -1.0, true)
 	HubDraw.orange_pill(ci, Rect2(c - Vector2(r - 12, r - 12), Vector2(2 * r - 24, 2 * r - 24)), r - 12)
 	HubDraw.back_arrow(ci, c, r * 1.05)
 
 
 func _draw_tab(ci: CanvasItem, rect: Rect2, down: bool, id: StringName) -> void:
 	var body := Rect2(rect.position + Vector2(0, 4 if down else 0), rect.size)
-	if id == tab: HubDraw.orange_pill(ci, body, 62.0, true)
-	else: HubDraw.cyan_pill(ci, body, 62.0)
-	var icon := body.position + Vector2(98, body.size.y * 0.5)
+	if id == tab:
+		HubDraw.orange_pill(ci, body, 62.0, true)
+	else:
+		HubDraw.shadow(ci, body, 62, 7)
+		HubDraw.fill(ci, body.grow(8), 70, Color.WHITE)
+		HubDraw.pill(ci, body, 62, Color("46eaff"), Color("008bce"), HubDraw.MARINE)
+	var icon := body.position + Vector2(91, body.size.y * 0.5)
+	ci.draw_circle(icon + Vector2.DOWN * 4, 65, Color(0, 0.17, 0.28, 0.35), true, -1, true)
+	ci.draw_circle(icon, 65, Color.WHITE, true, -1, true)
+	HubDraw.fill(ci, Rect2(icon - Vector2.ONE * 60, Vector2.ONE * 120), 60, Color("fffcd9"), Color("ffd964") if id == tab else Color("96f6ff"))
 	match id:
-		&"controls": HubDraw.joystick(ci, icon, 120.0)
-		&"sound": HubDraw.speaker(ci, icon + Vector2(6, 0), 120.0)
-		&"guide": HubDraw.book(ci, icon, 132.0)
+		&"controls": HubDraw.joystick(ci, icon, 98.0)
+		&"sound": HubDraw.speaker(ci, icon + Vector2(6, 0), 102.0)
+		&"guide": HubDraw.book(ci, icon, 102.0)
 	var lines: Array = TAB_TITLES[id]
 	var size := 52 if lines.size() == 1 else 44
 	for index in lines.size():
 		var y := body.size.y * 0.5 + (index - (lines.size() - 1) * 0.5) * 48.0
-		HubDraw.text(ci, body.position + Vector2(275, y), lines[index], size)
+		HubDraw.text(ci, body.position + Vector2(275, y), lines[index], size, Color.WHITE, Color("ad3700") if id == tab else HubDraw.MARINE)
 
 
 ## The hub's design-unit layer: draws the panel and banner under its children.

@@ -123,7 +123,7 @@ func layout(area: Vector2) -> void:
 
 func _draw() -> void:
 	HubDraw.fill(self, _box.grow(3.0), 40.0, HubWidgets.ROW_LINE)
-	HubDraw.fill(self, _box, 38.0, HubWidgets.ROW_FILL, Color("f6e7c8"))
+	HubDraw.fill(self, _box, 38.0, HubWidgets.ROW_FILL, Color("8deff6"))
 	var labels := ["MUSIC", "SOUND FX", "VIBRATION", "QUALITY"]
 	for i in ROWS:
 		var row := row_rect(i)
@@ -133,7 +133,6 @@ func _draw() -> void:
 			1: HubDraw.speaker(self, c + Vector2(8, 0), ICON, Color("43a3ff"), Color("1f73c9"))
 			2: HubDraw.phone(self, c, ICON)
 			3: HubDraw.picture(self, c, ICON)
-		HubDraw.text_left(self, Vector2(row.position.x + 175, row.get_center().y), labels[i], 46, HubWidgets.LABEL,
-			Color(0, 0, 0, 0), 0)
+		HubDraw.text_left(self, Vector2(row.position.x + 175, row.get_center().y), labels[i], 46, HubDraw.LABEL_ORANGE, Color.WHITE, 8)
 		if i > 0:
 			draw_line(Vector2(row.position.x + 20, row.position.y), Vector2(row.end.x - 20, row.position.y), HubWidgets.ROW_LINE, 3.0, true)

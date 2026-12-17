@@ -124,6 +124,7 @@ func _draw() -> void:
 	for i in mode_cards.size():
 		var card: Control = mode_cards[i]
 		var box := Rect2(card.position.x, card.position.y + card.size.y + 8, card.size.x, size.y - card.position.y - card.size.y - 8)
+		HubDraw.fill(self, Rect2(box.position, Vector2(box.size.x, minf(box.size.y, 150))), 18, Color("a5faff"))
 		_wrapped(mode_texts[i], box, 30)
 
 
@@ -140,8 +141,9 @@ func _wrapped(value: String, box: Rect2, font_size: int) -> void:
 			line = next
 	if line != "": lines.append(line)
 	var step := font_size * 1.15
+	var top := box.position.y + (minf(box.size.y, 150) - step * lines.size()) * 0.5
 	for i in lines.size():
-		HubDraw.text(self, Vector2(box.get_center().x, box.position.y + step * (i + 0.6)), lines[i], font_size,
+		HubDraw.text(self, Vector2(box.get_center().x, top + step * (i + 0.5)), lines[i], font_size,
 			HubWidgets.LABEL, Color(0, 0, 0, 0), 0)
 
 
@@ -216,10 +218,9 @@ class Card extends Control:
 
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
-		HubDraw.fill(self, rect.grow(4.0), 38.0, HubDraw.BROWN)
-		HubDraw.fill(self, Rect2(0, size.y - CAPTION_H, size.x, CAPTION_H), 0.0, Color("fff8ea"), Color("f4e6c8"))
-		HubDraw.text(self, Vector2(size.x * 0.5, size.y - CAPTION_H * 0.5), "DRAG TO MOVE" if move else "TAP TO DROP", 42,
-			HubWidgets.LABEL, Color(0, 0, 0, 0), 0)
+		HubDraw.fill(self, rect.grow(4.0), 20.0, Color.WHITE)
+		HubDraw.fill(self, Rect2(0, size.y - CAPTION_H - 18, size.x, CAPTION_H + 18), 16, Color("42dfff"), Color("208ac4"))
+		HubDraw.text(self, Vector2(size.x * 0.5, size.y - CAPTION_H * 0.5), "DRAG TO MOVE" if move else "TAP TO DROP", 42, Color.WHITE, HubDraw.MARINE, 6)
 
 
 ## The big orange TRY CONTROLS button with its play triangle.
@@ -234,7 +235,7 @@ class TryButton extends BaseButton:
 	func _draw() -> void:
 		var down := get_draw_mode() in [DRAW_PRESSED, DRAW_HOVER_PRESSED]
 		var rect := Rect2(Vector2(0, 4 if down else 0), size)
-		HubDraw.orange_pill(self, rect, size.y * 0.5)
+		HubDraw.orange_pill(self, rect.grow(-8), size.y * 0.5 - 8, true)
 		var c := rect.position + Vector2(size.y * 0.9, size.y * 0.5)
 		var t := size.y * 0.24
 		var tri := PackedVector2Array([c + Vector2(-t * 0.8, -t), c + Vector2(t, 0), c + Vector2(-t * 0.8, t)])
