@@ -217,6 +217,39 @@ func _check_controls(label: String, swf: Node2D, board: Rect2, size: Vector2) ->
 	if size.x / size.y >= 16.0 / 9.0 - 0.01:
 		_expect(not stick.grow(-EPS).intersects(board) and not button.grow(-EPS).intersects(board),
 			"%s: the controls stay clear of the board (%s, %s, %s)" % [label, stick, button, board])
+	_check_reach(label, controls, touch, board)
+
+
+## The touch areas reach no board cell beyond the drawn control, at every saved size
+## (review of 881f49b..19cbe56, #95: at L on 16:9 a finger on the board moved the robot).
+func _check_reach(label: String, controls, touch, board: Rect2) -> void:
+	var TouchControls = controls.get_script()
+	for size_id: StringName in [&"s", &"m", &"l"]:
+		TouchControls.apply_settings(size_id, size_id, 100)
+		controls.layout()
+		var stick := Rect2(controls.stick_center - Vector2.ONE * controls.stick_radius, Vector2.ONE * controls.stick_radius * 2.0)
+		var button := Rect2(controls.bomb_center - Vector2.ONE * controls.bomb_radius, Vector2.ONE * controls.bomb_radius * 2.0)
+		var stick_on_board: Rect2 = touch.stick_area.intersection(board)
+		var bomb_on_board: Rect2 = touch.bomb_area.intersection(board)
+		# Where a drawn control clears the board, its area reaches no cell; where it overlaps
+		# the board (the 4:3 tablet, owner-accepted in C6-T2), not sideways past the control.
+		var stick_ok: bool = not stick_on_board.has_area() if not stick.grow(-EPS).intersects(board) \
+			else stick_on_board.end.x <= stick.end.x + EPS
+		var bomb_ok: bool = not bomb_on_board.has_area() if not button.grow(-EPS).intersects(board) \
+			else bomb_on_board.position.x >= button.position.x - EPS
+		_expect(stick_ok and bomb_ok,
+			"%s, size %s: the touch areas reach the board only as far as the drawn controls (%s, %s, %s)"
+			% [label, size_id, touch.stick_area, touch.bomb_area, board])
+		# A finger on the first cell column, level with the stick, starts nothing.
+		var cell := Vector2(board.position.x + 2.0, controls.stick_center.y)
+		if not stick.has_point(cell):
+			_expect(not touch.stick_area.has_point(cell), "%s, size %s: a finger on the board's edge cell misses the stick (%s)"
+				% [label, size_id, cell])
+		_expect(touch.stick_area.grow(EPS).encloses(stick.intersection(touch.stick_area.grow(EPS)))
+			and touch.stick_area.has_point(controls.stick_center) and touch.bomb_area.has_point(controls.bomb_center),
+			"%s, size %s: each control is still touchable at its centre" % [label, size_id])
+	TouchControls.apply_settings(&"m", &"m", 100)
+	controls.layout()
 
 
 ## On 16:9: a finger on the button holds it (the button lights up), a drag on the stick moves

@@ -16,6 +16,15 @@ const LABEL := Color("064674")
 const TRACK := Color("4494ba")
 
 
+## Input shared by the widgets: with the project's touch/mouse emulation on, one finger also
+## arrives as an emulated mouse press (and one mouse press as an emulated touch). A widget takes
+## the real event only, so a tap acts once (review of 881f49b..19cbe56, #95: VIBRATION flipped
+## off and back on from one tap).
+class HubWidgetsInput:
+	static func emulated(event: InputEvent) -> bool:
+		return event.device == InputEvent.DEVICE_ID_EMULATION
+
+
 ## A setting row's strip: label at the left, its control placed by the caller.
 static func draw_row(ci: CanvasItem, rect: Rect2, label: String, size := HubDraw.ROW_FONT) -> void:
 	HubDraw.fill(ci, rect.grow(3.0), rect.size.y * 0.5 + 3.0, ROW_LINE)
@@ -56,6 +65,7 @@ class Segmented extends Control:
 		return Rect2(Vector2(index * w, 0), Vector2(w, size.y))
 
 	func _gui_input(event: InputEvent) -> void:
+		if HubWidgetsInput.emulated(event): return
 		var at = null
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed: at = event.position
 		elif event is InputEventScreenTouch and event.pressed: at = event.position
@@ -133,6 +143,7 @@ class LevelSlider extends Control:
 		return clampi(low + roundi((x - t.position.x) / t.size.x * (high - low)), low, high)
 
 	func _gui_input(event: InputEvent) -> void:
+		if HubWidgetsInput.emulated(event): return
 		var at = null
 		var finger := -2
 		var ended := false
@@ -203,6 +214,7 @@ class Toggle extends Control:
 		queue_redraw()
 
 	func _gui_input(event: InputEvent) -> void:
+		if HubWidgetsInput.emulated(event): return
 		var pressed: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed) \
 			or (event is InputEventScreenTouch and event.pressed)
 		if not pressed: return

@@ -157,6 +157,13 @@ func _clear() -> void:
 	touch.remove_meta("controls")
 
 
+## The board's cells in window pixels: the screen's focus (the board, C6-V1) as it is drawn.
+func board_rect() -> Rect2:
+	var focus: Rect2 = _screen.focus
+	var k: float = _screen.scale.x
+	return Rect2(_screen.position + focus.position * k, focus.size * k)
+
+
 ## Place both controls in the safe area's bottom corners and configure the touch areas.
 func layout() -> void:
 	if not is_inside_tree(): return
@@ -182,6 +189,17 @@ func layout() -> void:
 	var reach := Vector2.ONE * bomb_radius * BOMB_REACH
 	var bomb_area := Rect2(bomb_center - reach, reach * 2.0).intersection(below)
 	bomb_area = bomb_area.intersection(Rect2(safe.get_center().x, safe.position.y, safe.size.x * 0.5, safe.size.y))
+	# The extra reach round each control stops at the board's edge, so a finger on a cell
+	# never starts the stick or a bomb; the drawn control itself stays touchable where it
+	# overlaps the board (a narrow window, or the L size). Review of 881f49b..19cbe56, #95.
+	var board := board_rect()
+	if board.has_area():
+		var stick_end := maxf(board.position.x, stick_center.x + stick_radius)
+		if stick_area.end.x > stick_end:
+			stick_area.size.x = maxf(0.0, stick_end - stick_area.position.x)
+		var bomb_start := minf(board.end.x, bomb_center.x - bomb_radius)
+		if bomb_area.position.x < bomb_start:
+			bomb_area = Rect2(bomb_start, bomb_area.position.y, maxf(0.0, bomb_area.end.x - bomb_start), bomb_area.size.y)
 	touch.configure(stick_center, stick_radius, stick_area, bomb_area)
 	touch.set_meta("controls", get_instance_id())
 	_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))

@@ -59,7 +59,6 @@ var stick_radius := 0.0
 var knob_radius := 0.0
 var bomb_center := Vector2.ZERO
 var bomb_radius := 0.0
-var _direction := Vector2.ZERO
 var _pending := 0.0
 var _textures := {}
 var _art: Node2D
@@ -100,7 +99,6 @@ func _init(robot_index := 0, robot_body := 0, robot_hat := 0, shown := Rect2i(0,
 	_frame_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_frame_layer.draw.connect(_draw_frame)
 	add_child(_frame_layer)
-	touch.direction_sink = func(direction: Vector2) -> void: _direction = direction
 	touch.bomb_sink = func(_event: StringName) -> void: _controls.queue_redraw()
 	resized.connect(_layout)
 	reset()
@@ -119,7 +117,6 @@ func reset() -> void:
 		board[cell] = &"soft" if box.get("exist", false) else &"solid"
 	sim = Simulation.new([&"human"], {&"human": {"cell": START}}, board, {"movement": true})
 	actor = sim.snapshot().actors[&"human"]
-	_direction = Vector2.ZERO
 	touch.reset()
 	clip_class = "_r%d_Down" % robot
 	frame = 1
@@ -181,6 +178,8 @@ func refresh() -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if not live: return
+	# One finger is one press: skip the copy Godot's touch/mouse emulation makes of it.
+	if event.device == InputEvent.DEVICE_ID_EMULATION: return
 	# A mouse is one finger (index 0), as on the playground's phone shapes.
 	var as_touch: InputEvent = event
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
@@ -201,7 +200,6 @@ func _gui_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
 		touch.reset()
-		_direction = Vector2.ZERO
 
 
 func _process(delta: float) -> void:
@@ -219,7 +217,9 @@ func _process(delta: float) -> void:
 ## One game tick: the robot moves by the stick's direction; its walk plays while it moves.
 func step() -> void:
 	var before: Vector2 = actor.get("position", Vector2(START))
-	var snapshot := sim.advance([{"actor_id": &"human", "direction": _direction, "bomb_events": []}])
+	# The stick as it is now: a reconfigure (a settings change) resets it, and a direction
+	# cached from an earlier drag would keep walking (review of 881f49b..19cbe56, #95).
+	var snapshot := sim.advance([{"actor_id": &"human", "direction": touch.direction(), "bomb_events": []}])
 	actor = snapshot.actors[&"human"]
 	var moved: bool = (actor.position as Vector2) != before
 	var facing: Vector2 = actor.get("facing", Vector2.DOWN)

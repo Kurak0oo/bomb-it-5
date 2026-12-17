@@ -28,6 +28,7 @@ const Haptics := preload("res://scripts/haptics.gd")
 const Quality := preload("res://scripts/quality.gd")
 const SwfScreen := preload("res://scripts/ui/swf_screen.gd")
 const StageSets := preload("res://scripts/simulation/stage_sets.gd")
+const HubWidgets := preload("res://scripts/ui/hub_widgets.gd")
 const SEED := 4242
 const EPS := 1.01
 const PHONE_ART := "res://original/screens/menu/phone/phone.json"
@@ -42,6 +43,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	await _check_one_tap()
 	pg = PLAYGROUND.instantiate()
 	root.add_child(pg)
 	await process_frame
@@ -57,6 +59,61 @@ func _run() -> void:
 	pg.queue_free()
 	await process_frame
 	quit(1 if failures > 0 else 0)
+
+
+## One real finger is one press (review of 881f49b..19cbe56, #95): with the project's
+## touch/mouse emulation on, a tap reaches a Control as a touch and as an emulated mouse press.
+## The switch flips once, the picker picks once, the slider starts and ends one drag.
+func _check_one_tap() -> void:
+	var emulating: bool = ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", false)
+	_expect(emulating, "the project emulates a mouse from touch (the case this covers)")
+	# Each widget in turn, in a viewport of its own.
+	var toggle = HubWidgets.Toggle.new(true)
+	var flips: Array = []
+	toggle.toggled_to.connect(func(on: bool) -> void: flips.append(on))
+	await _tap(toggle, func() -> Vector2: return toggle.get_global_rect().get_center())
+	_expect(flips == [false], "one tap flips VIBRATION's switch once (%s)" % [flips])
+	var picker = HubWidgets.Segmented.new([&"s", &"m", &"l"] as Array[StringName], ["S", "M", "L"] as Array[String], &"m")
+	var picks: Array = []
+	picker.changed.connect(func(v: StringName) -> void: picks.append(v))
+	await _tap(picker, func() -> Vector2: return picker.get_global_transform() * picker.part_rect(2).get_center())
+	_expect(picks == [&"l"], "one tap picks once (%s)" % [picks])
+	var slider = HubWidgets.LevelSlider.new(0, 100, 50)
+	var releases: Array = []
+	slider.released.connect(func(v: int) -> void: releases.append(v))
+	await _tap(slider, func() -> Vector2: return slider.get_global_transform() * slider.knob_at())
+	_expect(releases.size() == 1, "one tap starts and ends one slider drag (%s releases)" % releases.size())
+
+
+## One finger down and up on `widget`, delivered as a device with the project's emulation on
+## delivers it: the touch, then the mouse press Godot makes of it (device DEVICE_ID_EMULATION).
+## Pushed into a viewport of its own (a headless root window takes no GUI input).
+func _tap(widget: Control, where: Callable) -> void:
+	var view := SubViewport.new()
+	view.size = Vector2i(200, 100)
+	root.add_child(view)
+	widget.position = Vector2(10, 10)
+	widget.size = Vector2(180, 60)
+	view.add_child(widget)
+	await process_frame
+	var at: Vector2 = where.call()
+	for pressed in [true, false]:
+		var tap := InputEventScreenTouch.new()
+		tap.index = 0
+		tap.position = at
+		tap.pressed = pressed
+		view.push_input(tap)
+		var copy := InputEventMouseButton.new()
+		copy.device = InputEvent.DEVICE_ID_EMULATION
+		copy.button_index = MOUSE_BUTTON_LEFT
+		copy.pressed = pressed
+		copy.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+		copy.position = at
+		copy.global_position = at
+		view.push_input(copy)
+		await process_frame
+	view.queue_free()
+	await process_frame
 
 
 func _check_shape(index: int) -> void:
@@ -214,6 +271,21 @@ func _check_controls(label: String, hub: Control) -> void:
 	_expect(preview.sim.snapshot().board.get(cell) == &"floor", "%s: it stands on floor (%s)" % [label, cell])
 	_mouse(right, false)
 	await process_frame
+	# Held left while a setting changes (the preview lays out again), then let go: the robot
+	# stops (review of 881f49b..19cbe56, #95: it kept walking on a cached direction).
+	var left: Vector2 = preview.get_global_transform() * (preview.stick_center - Vector2(preview.stick_radius, 0))
+	_mouse(stick, true)
+	await process_frame
+	_motion(left)
+	for i in 2: preview.step()
+	preview.refresh()
+	_mouse(left, false)
+	await process_frame
+	var let_go: Vector2 = preview.actor.position
+	for i in 5: preview.step()
+	_expect(not preview.touch.stick_held() and preview.touch.direction() == Vector2.ZERO
+		and (preview.actor.position as Vector2).is_equal_approx(let_go),
+		"%s: let go after a settings change, the preview's robot stops (%s -> %s)" % [label, let_go, preview.actor.position])
 	var bomb: Vector2 = preview.get_global_transform() * preview.bomb_center
 	_mouse(bomb, true)
 	await process_frame
