@@ -17,6 +17,10 @@ const CYAN_BOTTOM := Color("00bce7")
 const CYAN_EDGE := Color("00699e")
 const LABEL_ORANGE := Color("e95800")
 const WHITE := Color.WHITE
+const TYPE_ORANGE := Color("b14508")
+const SYMBOL := Color("732300")
+const ROW_FONT := 36
+const TAB_FONT := 33
 
 static var _font: Font
 
@@ -66,8 +70,8 @@ static func fill(ci: CanvasItem, rect: Rect2, radius: float, top: Color, bottom 
 ## The menus' diagonal candy trim, clipped once when the button redraws.
 static func wrapper(ci: CanvasItem, rect: Rect2, radius: float) -> void:
 	var shell := rounded(rect, radius)
-	var colours := [Color("fdff53"), Color("15fcff"), Color("87ff00"), WHITE]
-	var step := rect.size.y * 0.23
+	var colours := [Color("fff668"), Color("16efed"), Color("7fff00"), WHITE]
+	var step := rect.size.y * 0.37
 	var v := Vector2(step, 0)
 	var diagonal := Vector2(-rect.size.y, rect.size.y)
 	for i in ceili((rect.size.x + rect.size.y) / step):
@@ -78,24 +82,26 @@ static func wrapper(ci: CanvasItem, rect: Rect2, radius: float) -> void:
 
 
 static func shadow(ci: CanvasItem, rect: Rect2, radius: float, depth: float) -> void:
-	var below := Rect2(rect.position + Vector2.DOWN * depth, rect.size)
-	for i in [1.0, 0.6, 0.25]:
-		fill(ci, below.grow(depth * i), radius + depth * i, Color(0.01, 0.12, 0.24, 0.22))
+	var below := Rect2(rect.position + Vector2.DOWN * depth * 0.3, rect.size)
+	for i in range(6, 0, -1):
+		var spread := depth * i / 5.0
+		fill(ci, below.grow(spread), radius + spread, Color(0, 0.07, 0.17, 0.12))
 
 
 ## White rim, coloured keyline, bright lower edge and the menu's narrow glass highlight.
 static func pill(ci: CanvasItem, rect: Rect2, radius: float, top: Color, bottom: Color, edge: Color, glow := false) -> void:
-	var rim := minf(5.0, rect.size.y * 0.045)
+	var rim := minf(5.0, rect.size.y * 0.055)
 	if glow:
-		shadow(ci, rect.grow(10), radius + 10, 8)
-		fill(ci, rect.grow(12), radius + 12, WHITE)
-		wrapper(ci, rect.grow(12), radius + 12)
+		var trim := rim * 2.45
+		shadow(ci, rect.grow(trim), radius + trim, 8)
+		fill(ci, rect.grow(trim), radius + trim, WHITE)
+		wrapper(ci, rect.grow(trim), radius + trim)
 	fill(ci, rect.grow(rim), radius + rim, edge)
 	fill(ci, rect, radius, top, bottom)
 	var h := rect.size.y
-	var inset := minf(radius * 0.6, rect.size.x * 0.19)
+	var inset := minf(radius * 0.54, rect.size.x * 0.19)
 	var gloss := Rect2(rect.position + Vector2(inset, h * 0.045), Vector2(rect.size.x - 2 * inset, h * 0.29))
-	fill(ci, gloss, gloss.size.y * 0.5, Color(1, 1, 1, 0.87), Color(1, 1, 1, 0.0))
+	fill(ci, gloss, gloss.size.y * 0.5, Color(1, 1, 1, 0.91), Color(1, 1, 1, 0.0))
 
 
 static func orange_pill(ci: CanvasItem, rect: Rect2, radius: float, glow := false) -> void:
@@ -114,7 +120,7 @@ static func text(ci: CanvasItem, center: Vector2, value: String, size: int, colo
 	var base := center + Vector2(-w * 0.5, f.get_ascent(size) * 0.5 - f.get_descent(size) * 0.5)
 	var ew := edge_width if edge_width >= 0 else maxi(2, int(size * 0.16))
 	if ew > 0 and edge.a > 0.0:
-		ci.draw_string_outline(f, base + Vector2(0, 3), value, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ew, Color(edge, 0.6))
+		ci.draw_string_outline(f, base + Vector2(0, maxf(1.0, size * 0.035)), value, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ew, Color(edge, 0.6))
 		ci.draw_string_outline(f, base, value, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ew, edge)
 	ci.draw_string(f, base, value, HORIZONTAL_ALIGNMENT_LEFT, -1, size, colour)
 
@@ -131,116 +137,131 @@ static func text_width(value: String, size: int) -> float:
 
 # --- Icons, each in a box of `s` design units centred on `c`. -----------------------------
 
+## Compact amber tiles carry flat brown glyphs, like the three switches on the main menu.
+static func menu_tile(ci: CanvasItem, c: Vector2, s: float) -> void:
+	var rect := Rect2(c - Vector2.ONE * s * 0.5, Vector2.ONE * s)
+	var r := s * 0.36
+	shadow(ci, rect, r, s * 0.09)
+	fill(ci, rect.grow(s * 0.075), r + s * 0.075, WHITE)
+	pill(ci, rect, r, Color("ff6c0a"), Color("ffea65"), SYMBOL)
+
+
 static func back_arrow(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var h := s * 0.5
-	var shaft := PackedVector2Array([c + Vector2(-h * 0.15, -h * 0.28), c + Vector2(h * 0.7, -h * 0.28),
-		c + Vector2(h * 0.7, h * 0.28), c + Vector2(-h * 0.15, h * 0.28)])
-	var head := PackedVector2Array([c + Vector2(-h * 0.8, 0), c + Vector2(-h * 0.05, -h * 0.72), c + Vector2(-h * 0.05, h * 0.72)])
-	for poly in [shaft, head]:
-		var edge := PackedVector2Array(poly)
-		edge.append(poly[0])
-		ci.draw_polyline(edge, INK, s * 0.12, true)
-	ci.draw_colored_polygon(shaft, WHITE)
-	ci.draw_colored_polygon(head, WHITE)
-
-
-static func joystick(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var base := Rect2(c + Vector2(-s * 0.46, s * 0.08), Vector2(s * 0.92, s * 0.34))
-	fill(ci, base.grow(3.0), s * 0.1, INK)
-	fill(ci, base, s * 0.08, Color("aec3d9"), Color("62809f"))
-	fill(ci, Rect2(base.position, Vector2(base.size.x, base.size.y * 0.45)), s * 0.08, Color("d8e4ef"), Color("b6c8da"))
-	ci.draw_line(c + Vector2(-s * 0.02, s * 0.14), c + Vector2(-s * 0.02, -s * 0.22), INK, s * 0.13, true)
-	ci.draw_line(c + Vector2(-s * 0.02, s * 0.14), c + Vector2(-s * 0.02, -s * 0.22), Color("8a96a3"), s * 0.07, true)
-	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.17, INK, true, -1, true)
-	ci.draw_circle(c + Vector2(-s * 0.02, -s * 0.27), s * 0.14, Color("e8283c"), true, -1, true)
-	ci.draw_circle(c + Vector2(-s * 0.07, -s * 0.32), s * 0.045, Color(1, 1, 1, 0.8))
-	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.09, INK, true, -1, true)
-	ci.draw_circle(c + Vector2(s * 0.27, s * 0.12), s * 0.065, Color("ffc21a"), true, -1, true)
-
-
-static func speaker(ci: CanvasItem, c: Vector2, s: float, body := Color("ffd23a"), waves := INK) -> void:
-	var cone := PackedVector2Array([c + Vector2(-s * 0.42, -s * 0.13), c + Vector2(-s * 0.22, -s * 0.13),
-		c + Vector2(s * 0.04, -s * 0.36), c + Vector2(s * 0.04, s * 0.36), c + Vector2(-s * 0.22, s * 0.13),
-		c + Vector2(-s * 0.42, s * 0.13)])
-	var edge := PackedVector2Array(cone)
-	edge.append(cone[0])
-	ci.draw_polyline(edge, INK, s * 0.09, true)
-	var colours := PackedColorArray()
-	for p in cone: colours.append(body.lightened(0.25).lerp(body.darkened(0.15), clampf((p.y - c.y + s * 0.36) / (s * 0.72), 0.0, 1.0)))
-	ci.draw_polygon(cone, colours)
-	for i in 2:
-		var r := s * (0.2 + 0.16 * i)
-		ci.draw_arc(c + Vector2(s * 0.06, 0), r, -PI * 0.3, PI * 0.3, 16, waves, s * 0.07, true)
-
-
-static func book(ci: CanvasItem, c: Vector2, s: float) -> void:
-	for side in [-1.0, 1.0]:
-		var cover := PackedVector2Array([c + Vector2(0, s * 0.3), c + Vector2(side * s * 0.5, s * 0.22),
-			c + Vector2(side * s * 0.5, -s * 0.26), c + Vector2(0, -s * 0.2)])
-		var edge := PackedVector2Array(cover)
-		edge.append(cover[0])
-		ci.draw_polyline(edge, INK, s * 0.08, true)
-		ci.draw_colored_polygon(cover, Color("d81b5a"))
-		var page := PackedVector2Array([c + Vector2(0, s * 0.22), c + Vector2(side * s * 0.43, s * 0.15),
-			c + Vector2(side * s * 0.43, -s * 0.3), c + Vector2(0, -s * 0.24)])
-		ci.draw_colored_polygon(page, Color("fff6e6"))
-		var pedge := PackedVector2Array(page)
-		pedge.append(page[0])
-		ci.draw_polyline(pedge, INK, s * 0.04, true)
-		for line in 4:
-			var y := -s * 0.17 + line * s * 0.085
-			ci.draw_line(c + Vector2(side * s * 0.07, y), c + Vector2(side * s * 0.36, y - s * 0.02), Color("c9a77f"), s * 0.025, true)
-	ci.draw_line(c + Vector2(0, -s * 0.24), c + Vector2(0, s * 0.24), INK, s * 0.05, true)
-
-
-## Two purple quavers, beamed, as in the mockup's MUSIC row.
-static func music_notes(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var purple := Color("a03bd6")
-	var light := Color("d58bff")
-	var heads := [c + Vector2(-s * 0.22, s * 0.22), c + Vector2(s * 0.2, s * 0.12)]
-	var tops := [heads[0] + Vector2(s * 0.1, -s * 0.52), heads[1] + Vector2(s * 0.1, -s * 0.52)]
-	var beam := PackedVector2Array([tops[0], tops[1], tops[1] + Vector2(0, s * 0.13), tops[0] + Vector2(0, s * 0.13)])
-	var edge := PackedVector2Array(beam)
-	edge.append(beam[0])
-	ci.draw_polyline(edge, INK, s * 0.07, true)
-	for i in 2:
-		ci.draw_line(heads[i] + Vector2(s * 0.1, 0), tops[i], INK, s * 0.11, true)
-	for i in 2:
-		ci.draw_set_transform(heads[i], -0.4, Vector2(1.25, 1.0))
-		ci.draw_circle(Vector2.ZERO, s * 0.13, INK, true, -1.0, true)
-		ci.draw_circle(Vector2.ZERO, s * 0.1, purple, true, -1.0, true)
-		ci.draw_circle(Vector2(-s * 0.03, -s * 0.03), s * 0.035, light, true, -1.0, true)
-		ci.draw_set_transform(Vector2.ZERO)
-		ci.draw_line(heads[i] + Vector2(s * 0.1, 0), tops[i], purple, s * 0.055, true)
-	ci.draw_colored_polygon(beam, purple)
-
-
-## A phone with buzz arcs either side, as in the mockup's VIBRATION row.
-static func phone(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var body := Rect2(c - Vector2(s * 0.2, s * 0.36), Vector2(s * 0.4, s * 0.72))
-	ci.draw_set_transform(c, 0.18, Vector2.ONE)
-	var local := Rect2(body.position - c, body.size)
-	fill(ci, local.grow(s * 0.04), s * 0.1, INK)
-	fill(ci, local, s * 0.08, Color("b9a4ff"), Color("7a5fd6"))
-	fill(ci, Rect2(local.position + Vector2(s * 0.05, s * 0.07), local.size - Vector2(s * 0.1, s * 0.16)), s * 0.03,
-		Color("8fe6ff"), Color("2fa6e8"))
+	ci.draw_set_transform(c, 0, Vector2.ONE * s)
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(-0.45, 0), Vector2(0, -0.4),
+		Vector2(0, -0.16), Vector2(0.4, -0.16), Vector2(0.4, 0.16), Vector2(0, 0.16), Vector2(0, 0.4)]), SYMBOL)
 	ci.draw_set_transform(Vector2.ZERO)
-	for side in [-1.0, 1.0]:
-		for i in 2:
-			var r := s * (0.3 + 0.1 * i)
-			var mid := PI if side < 0.0 else 0.0
-			ci.draw_arc(c, r, mid - 0.45, mid + 0.45, 12, Color("ff9d1c"), s * 0.05, true)
 
 
-## A framed landscape picture, as in the mockup's QUALITY row.
-static func picture(ci: CanvasItem, c: Vector2, s: float) -> void:
-	var frame := Rect2(c - Vector2(s * 0.42, s * 0.36), Vector2(s * 0.84, s * 0.72))
-	fill(ci, frame.grow(s * 0.03), s * 0.06, INK)
-	fill(ci, frame, s * 0.05, Color("e9e4f3"), Color("b6aecb"))
-	var view := frame.grow(-s * 0.08)
-	fill(ci, view, s * 0.02, Color("5bc4ff"), Color("bff0ff"))
-	ci.draw_circle(view.position + Vector2(view.size.x * 0.7, view.size.y * 0.32), s * 0.09, Color("ffd93a"), true, -1.0, true)
-	var hills := PackedVector2Array([view.position + Vector2(0, view.size.y * 0.75), view.position + Vector2(view.size.x * 0.3, view.size.y * 0.45),
-		view.position + Vector2(view.size.x * 0.55, view.size.y * 0.7), view.position + Vector2(view.size.x * 0.8, view.size.y * 0.55),
-		view.position + Vector2(view.size.x, view.size.y * 0.68), view.end, Vector2(view.position.x, view.end.y)])
-	ci.draw_colored_polygon(hills, Color("57c74a"))
+## The tab illustrations have an outer white keyline following their silhouettes.
+## Draw in local icon units so the border, shadow and coloured facets scale together.
+static func tab_icon(ci: CanvasItem, id: StringName, c: Vector2, size: float) -> void:
+	var tilt := -0.13 if id != &"guide" else 0.11
+	for halo in [true, false]:
+		ci.draw_set_transform(c, tilt, Vector2.ONE * (size / 100.0))
+		match id:
+			&"controls": _stick(ci, halo)
+			&"sound": _horn(ci, halo)
+			&"guide": _guide(ci, halo)
+	ci.draw_set_transform(Vector2.ZERO)
+
+
+static func _shape(ci: CanvasItem, points: PackedVector2Array, colour: Color, halo: bool) -> void:
+	var edge := points.duplicate()
+	edge.append(points[0])
+	if halo:
+		ci.draw_polyline(edge, Color(0, 0.1, 0.2, 0.34), 18, true)
+	ci.draw_polyline(edge, WHITE if halo else INK, 14 if halo else 7, true)
+	ci.draw_colored_polygon(points, WHITE if halo else colour)
+
+
+static func _stick(ci: CanvasItem, halo: bool) -> void:
+	var base := Rect2(-41, 6, 82, 31)
+	var ball := Vector2(-13, -24)
+	if halo:
+		fill(ci, base.grow(7), 16, WHITE)
+		ci.draw_line(ball, Vector2(-6, 12), WHITE, 25, true)
+		ci.draw_circle(ball, 27, WHITE, true, -1, true)
+		ci.draw_circle(Vector2(22, 5), 14, WHITE, true, -1, true)
+		return
+	fill(ci, base.grow(3), 12, INK)
+	fill(ci, base, 9, Color("a8c4d1"), Color("57758b"))
+	fill(ci, Rect2(-41, 6, 82, 19), 9, Color("ecfcff"), Color("a6c3ce"))
+	fill(ci, Rect2(-21, 11, 30, 9), 5, Color("354955"))
+	ci.draw_line(ball, Vector2(-6, 15), INK, 14, true)
+	ci.draw_line(ball, Vector2(-6, 15), Color("bbd8e0"), 8, true)
+	ci.draw_circle(ball, 23, INK, true, -1, true)
+	ci.draw_circle(ball, 20, Color("b51237"), true, -1, true)
+	ci.draw_circle(ball + Vector2(0, -4), 16, Color("ff4352"), true, -1, true)
+	ci.draw_circle(ball + Vector2(-7, -9), 5, Color("ffe9e4"), true, -1, true)
+	fill(ci, Rect2(10, -1, 24, 15), 7, INK)
+	fill(ci, Rect2(13, 2, 18, 9), 5, Color("fff96c"), Color("ffa600"))
+
+
+static func _horn(ci: CanvasItem, halo: bool) -> void:
+	var bell := PackedVector2Array([Vector2(-38, -12), Vector2(-22, -12), Vector2(-10, -19),
+		Vector2(1, -30), Vector2(7, -30), Vector2(7, 30), Vector2(1, 30), Vector2(-10, 19),
+		Vector2(-22, 12), Vector2(-38, 12), Vector2(-42, 8), Vector2(-42, -8)])
+	_shape(ci, bell, Color("ffc021"), halo)
+	if halo: fill(ci, Rect2(-4, -41, 21, 82), 10, WHITE)
+	for i in [-1, 0, 1]:
+		var a := Vector2(22, i * 13)
+		var b := Vector2(39, i * 21)
+		for point in [a, b]:
+			ci.draw_circle(point, 8 if halo else 4, WHITE if halo else INK, true, -1, true)
+		ci.draw_line(a, b, WHITE if halo else INK, 16 if halo else 8, true)
+	if halo: return
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(-23, -12), Vector2(3, -30),
+		Vector2(3, -6), Vector2(-23, -2)]), Color("fff58e"))
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(-23, 12), Vector2(3, 30),
+		Vector2(3, 14), Vector2(-23, 6)]), Color("ef7820"))
+	ci.draw_line(Vector2(-23, -12), Vector2(-23, 12), INK, 4, true)
+	fill(ci, Rect2(1, -37, 11, 74), 5, INK)
+	fill(ci, Rect2(4, -34, 5, 68), 2, Color("fff0a1"), Color("ff9414"))
+
+
+static func _guide(ci: CanvasItem, halo: bool) -> void:
+	_shape(ci, PackedVector2Array([Vector2(-41, -29), Vector2(0, -21), Vector2(41, -29),
+		Vector2(41, 27), Vector2(0, 36), Vector2(-41, 27)]), Color("d92958"), halo)
+	if halo: return
+	for side: float in [-1.0, 1.0]:
+		var x := side * 36
+		var pages := PackedVector2Array([Vector2(0, -20), Vector2(x, -28), Vector2(x, 20), Vector2(0, 29)])
+		_shape(ci, pages, Color("ffefbf") if side > 0 else Color("fffdf1"), false)
+		for i in 3:
+			var y := i * 10.0 - 8
+			ci.draw_line(Vector2(side * 7, y), Vector2(side * 29, y - 5), Color("bc976b"), 3, true)
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(12, -22), Vector2(22, -24),
+		Vector2(22, 3), Vector2(17, -1), Vector2(12, 5)]), Color("ff4352"))
+
+
+## Monochrome glyphs in the same finish as the menu's music, sound and quality switches.
+static func preference_icon(ci: CanvasItem, c: Vector2, s: float, kind: StringName) -> void:
+	menu_tile(ci, c, s)
+	ci.draw_set_transform(c, 0, Vector2.ONE * (s / 100.0))
+	match kind:
+		&"music":
+			for x in [-18, 20]:
+				var y := 20 if x < 0 else 13
+				ci.draw_circle(Vector2(x - 6, y), 10, SYMBOL, true, -1, true)
+				ci.draw_line(Vector2(x, y), Vector2(x, -21 if x < 0 else -29), SYMBOL, 5, true)
+			ci.draw_line(Vector2(-20, -21), Vector2(23, -29), SYMBOL, 10, true)
+		&"sound":
+			fill(ci, Rect2(-38, -11, 22, 22), 5, SYMBOL)
+			ci.draw_colored_polygon(PackedVector2Array([Vector2(-18, -11), Vector2(5, -29),
+				Vector2(5, 29), Vector2(-18, 11)]), SYMBOL)
+			for i in [-1, 0, 1]:
+				ci.draw_line(Vector2(15, i * 13), Vector2(34, i * 20), SYMBOL, 6, true)
+		&"vibration":
+			fill(ci, Rect2(-16, -30, 32, 60), 6, SYMBOL)
+			fill(ci, Rect2(-12, -23, 24, 41), 2, Color("ffdd60"))
+			ci.draw_circle(Vector2(0, 24), 3, WHITE, true, -1, true)
+			for angle in [0.0, PI]:
+				for r in [27, 35]:
+					ci.draw_arc(Vector2.ZERO, r, angle - 0.48, angle + 0.48, 12, SYMBOL, 4, true)
+		&"quality":
+			fill(ci, Rect2(-30, -25, 60, 42), 4, SYMBOL)
+			ci.draw_rect(Rect2(-22, -18, 44, 27), Color("ffa538"))
+			ci.draw_rect(Rect2(-16, 16, 32, 6), SYMBOL)
+			fill(ci, Rect2(-26, 22, 52, 6), 3, SYMBOL)
+	ci.draw_set_transform(Vector2.ZERO)

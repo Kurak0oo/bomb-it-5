@@ -17,7 +17,7 @@ const TRACK := Color("4494ba")
 
 
 ## A setting row's strip: label at the left, its control placed by the caller.
-static func draw_row(ci: CanvasItem, rect: Rect2, label: String, size := 44) -> void:
+static func draw_row(ci: CanvasItem, rect: Rect2, label: String, size := HubDraw.ROW_FONT) -> void:
 	HubDraw.fill(ci, rect.grow(3.0), rect.size.y * 0.5 + 3.0, ROW_LINE)
 	HubDraw.fill(ci, rect, rect.size.y * 0.5, ROW_FILL, Color("8deff6"))
 	HubDraw.text_left(ci, rect.position + Vector2(42, rect.size.y * 0.5), label, size, HubDraw.LABEL_ORANGE, Color.WHITE, 8)
@@ -27,7 +27,7 @@ static func draw_row(ci: CanvasItem, rect: Rect2, label: String, size := 44) -> 
 class Segmented extends Control:
 	signal changed(value: StringName)
 	## Largest caption on an option picker, in page units (the S/M/L size on the Controls tab).
-	const OPTION_FONT := 33
+	const OPTION_FONT := HubDraw.TAB_FONT
 	var values: Array[StringName] = []
 	var captions: Array[String] = []
 	var value: StringName
@@ -82,7 +82,7 @@ class Segmented extends Control:
 		# the Guide's light tab strip keeps its larger tab captions.
 		var font := mini(int(size.y * 0.66), OPTION_FONT)
 		if light:
-			font = int(size.y * 0.60)
+			font = HubDraw.ROW_FONT
 			var available := size.x / values.size() - 28
 			for caption in captions:
 				var width := HubDraw.text_width(caption, font)
@@ -90,7 +90,7 @@ class Segmented extends Control:
 		for i in values.size():
 			var white := light or i == picked
 			HubDraw.text(self, part_rect(i).get_center(), captions[i], font, Color.WHITE if white else LABEL,
-				HubDraw.INK if white else Color(0, 0, 0, 0), -1 if white else 0)
+				HubDraw.TYPE_ORANGE if i == picked else HubDraw.MARINE, 4 if white else 0)
 
 
 ## A 0-100 style level with its percent at the right. `changed(value)` while dragged,

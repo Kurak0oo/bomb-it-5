@@ -16,7 +16,8 @@ const Quality = preload("res://scripts/quality.gd")
 const QUALITIES: Array[StringName] = [&"low", &"medium", &"high"]
 const QUALITY_CAPTIONS: Array[String] = ["LOW", "MID", "HIGH"]
 const ROWS := 4
-const ICON := 120.0
+const ICON := 74.0
+const SYMBOLS := [&"music", &"sound", &"vibration", &"quality"]
 
 var store: RefCounted
 var audio: Node
@@ -100,8 +101,8 @@ func row_rect(index: int) -> Rect2:
 func layout(area: Vector2) -> void:
 	size = area
 	_box = Rect2(Vector2(4, 4), Vector2(area.x - 8, area.y - 96))
-	# Clear of the longest label (VIBRATION, from x 175 at 46 units).
-	var control_x := 175.0 + HubDraw.text_width("VIBRATION", 46) + 36.0
+	# Clear of the longest label (VIBRATION, from x 175 in the row font).
+	var control_x := 175.0 + HubDraw.text_width("VIBRATION", HubDraw.ROW_FONT) + 36.0
 	for i in ROWS:
 		var row := row_rect(i)
 		var cy := row.get_center().y
@@ -128,11 +129,8 @@ func _draw() -> void:
 	for i in ROWS:
 		var row := row_rect(i)
 		var c := Vector2(row.position.x + 90, row.get_center().y)
-		match i:
-			0: HubDraw.music_notes(self, c, ICON)
-			1: HubDraw.speaker(self, c + Vector2(8, 0), ICON, Color("43a3ff"), Color("1f73c9"))
-			2: HubDraw.phone(self, c, ICON)
-			3: HubDraw.picture(self, c, ICON)
-		HubDraw.text_left(self, Vector2(row.position.x + 175, row.get_center().y), labels[i], 46, HubDraw.LABEL_ORANGE, Color.WHITE, 8)
+		HubDraw.preference_icon(self, c, ICON, SYMBOLS[i])
+		HubDraw.text_left(self, Vector2(row.position.x + 175, row.get_center().y), labels[i],
+			HubDraw.ROW_FONT, HubDraw.LABEL_ORANGE, Color.WHITE, 7)
 		if i > 0:
 			draw_line(Vector2(row.position.x + 20, row.position.y), Vector2(row.end.x - 20, row.position.y), HubWidgets.ROW_LINE, 3.0, true)

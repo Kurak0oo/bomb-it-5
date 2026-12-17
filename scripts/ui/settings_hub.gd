@@ -17,11 +17,15 @@ const DESIGN_H := 941.0
 ## The narrowest design width that keeps every row readable (below it the scale shrinks).
 const MIN_W := 1500.0
 const TABS: Array[StringName] = [&"controls", &"sound", &"guide"]
-const TAB_TITLES := {&"controls": ["CONTROLS"], &"sound": ["SOUND &", "DISPLAY"], &"guide": ["GUIDE"]}
+const TAB_TITLES := {&"controls": "CONTROLS", &"sound": "SOUND & DISPLAY", &"guide": "GUIDE"}
 
 signal tab_changed(tab: StringName)
 signal back_pressed
 
+# Match the menu button's proportions at rest and its original hover enlargement.
+# Use its small phone manifest instead of reparsing the entire menu layout.
+var _button_aspect := 3.1
+var _hover_scale := 1.0
 var tab: StringName = &"controls"
 ## Design units → window pixels, and the design width at that scale.
 var design_scale := 1.0
@@ -36,6 +40,7 @@ var pages := {}
 
 func _init(first_tab: StringName = &"controls") -> void:
 	name = "SettingsHub"
+	_load_button_metrics()
 	tab = first_tab if first_tab in TABS else &"controls"
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	canvas = Canvas.new(self)
@@ -47,7 +52,7 @@ func _init(first_tab: StringName = &"controls") -> void:
 	back_button.pressed.connect(func(): back_pressed.emit())
 	canvas.add_child(back_button)
 	for id in TABS:
-		var button := HubButton.new(func(ci: CanvasItem, rect: Rect2, down: bool): _draw_tab(ci, rect, down, id))
+		var button := HubButton.new(func(ci: BaseButton, rect: Rect2, down: bool): _draw_tab(ci, rect, down, id))
 		button.name = "Tab_" + String(id)
 		button.pressed.connect(func(): select(id))
 		canvas.add_child(button)
@@ -56,6 +61,21 @@ func _init(first_tab: StringName = &"controls") -> void:
 	content.name = "Content"
 	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(content)
+
+
+func _load_button_metrics() -> void:
+	const PHONE := "res://original/screens/menu/phone/phone.json"
+	if not FileAccess.file_exists(PHONE): return
+	var art = JSON.parse_string(FileAccess.get_file_as_string(PHONE))
+	if not art is Dictionary or not art.get("frames") is Dictionary: return
+	var states = art.frames.get("/root1/__mainMc/GameMc/@0/@0/howToPlay")
+	if not states is Dictionary or not states.get("1") is Dictionary: return
+	var rest = states["1"].get("pixel_size")
+	if not rest is Array or rest.size() != 2 or minf(rest[0], rest[1]) <= 0: return
+	_button_aspect = float(rest[0]) / rest[1]
+	if states.get("2") is Dictionary:
+		var over = states["2"].get("pixel_size")
+		if over is Array and over.size() == 2: _hover_scale = float(over[0]) / rest[0]
 
 
 func _ready() -> void:
@@ -176,47 +196,48 @@ func _draw_canvas(ci: CanvasItem) -> void:
 			ci.draw_colored_polygon(part, Color(1, 1, 1, 0.36))
 	for side in [-1, 1]:
 		_bolt(ci, banner.get_center() + Vector2.RIGHT * side * (banner.size.x * 0.5 - 10), 20)
-	HubDraw.text(ci, banner.get_center(), "SETTINGS", 78, Color.WHITE, Color.WHITE, 23)
-	HubDraw.text(ci, banner.get_center(), "SETTINGS", 78, Color("ffcc00"), Color("620908"), 11)
+	HubDraw.text(ci, banner.get_center(), "SETTINGS", 68, Color.WHITE, Color.WHITE, 20)
+	HubDraw.text(ci, banner.get_center(), "SETTINGS", 68, Color("ffcc00"), Color("620908"), 9)
 
 
 func _bolt(ci: CanvasItem, c: Vector2, r: float) -> void:
 	ci.draw_circle(c, r, Color("344659"), true, -1, true)
 	ci.draw_circle(c, r * 0.78, Color("89a4b9"), true, -1, true)
 	ci.draw_circle(c - Vector2.ONE * r * 0.14, r * 0.53, Color("dbe8f2"), true, -1, true)
+	ci.draw_circle(c, r * 0.22, Color("394555"), true, -1, true)
+	ci.draw_circle(c + Vector2(0.25, -0.34) * r, r * 0.13, Color.WHITE, true, -1, true)
 	ci.draw_line(c - Vector2.ONE * r * 0.43, c + Vector2.ONE * r * 0.43, Color("394555"), r * 0.25, true)
 
 
 func _draw_back(ci: CanvasItem, rect: Rect2, down: bool) -> void:
-	var c := rect.get_center() + (Vector2(0, 3) if down else Vector2.ZERO)
-	var r := rect.size.x * 0.5
-	ci.draw_circle(c, r, Color.WHITE, true, -1.0, true)
-	ci.draw_circle(c, r - 6, HubDraw.MARINE, true, -1.0, true)
-	HubDraw.orange_pill(ci, Rect2(c - Vector2(r - 12, r - 12), Vector2(2 * r - 24, 2 * r - 24)), r - 12)
-	HubDraw.back_arrow(ci, c, r * 1.05)
+	var c := rect.get_center() + (Vector2.DOWN * 3 if down else Vector2.ZERO)
+	HubDraw.menu_tile(ci, c, rect.size.x * 0.72)
+	HubDraw.back_arrow(ci, c, rect.size.x * 0.48)
 
 
-func _draw_tab(ci: CanvasItem, rect: Rect2, down: bool, id: StringName) -> void:
-	var body := Rect2(rect.position + Vector2(0, 4 if down else 0), rect.size)
-	if id == tab:
-		HubDraw.orange_pill(ci, body, 62.0, true)
+func _draw_tab(ci: BaseButton, rect: Rect2, down: bool, id: StringName) -> void:
+	# Keep the full touch target. The illustration floats over the left cap like the
+	# gear on MainMenu_3, so all three labels share the same optical centre.
+	var active := id == tab
+	var scale_factor := _hover_scale if down or ci.get_draw_mode() == BaseButton.DRAW_HOVER else 1.0
+	var w := rect.size.x * scale_factor
+	var h := w / _button_aspect
+	var centre := rect.get_center()
+	var icon := centre + Vector2.LEFT * (w - h * 0.8) * 0.5
+	var face := Rect2(icon.x, centre.y - h * 0.31, w - h * 0.49, h * 0.62)
+	if active:
+		HubDraw.orange_pill(ci, face, face.size.y * 0.5, true)
 	else:
-		HubDraw.shadow(ci, body, 62, 7)
-		HubDraw.fill(ci, body.grow(8), 70, Color.WHITE)
-		HubDraw.pill(ci, body, 62, Color("46eaff"), Color("008bce"), HubDraw.MARINE)
-	var icon := body.position + Vector2(91, body.size.y * 0.5)
-	ci.draw_circle(icon + Vector2.DOWN * 4, 65, Color(0, 0.17, 0.28, 0.35), true, -1, true)
-	ci.draw_circle(icon, 65, Color.WHITE, true, -1, true)
-	HubDraw.fill(ci, Rect2(icon - Vector2.ONE * 60, Vector2.ONE * 120), 60, Color("fffcd9"), Color("ffd964") if id == tab else Color("96f6ff"))
-	match id:
-		&"controls": HubDraw.joystick(ci, icon, 98.0)
-		&"sound": HubDraw.speaker(ci, icon + Vector2(6, 0), 102.0)
-		&"guide": HubDraw.book(ci, icon, 102.0)
-	var lines: Array = TAB_TITLES[id]
-	var size := 52 if lines.size() == 1 else 44
-	for index in lines.size():
-		var y := body.size.y * 0.5 + (index - (lines.size() - 1) * 0.5) * 48.0
-		HubDraw.text(ci, body.position + Vector2(275, y), lines[index], size, Color.WHITE, Color("ad3700") if id == tab else HubDraw.MARINE)
+		HubDraw.shadow(ci, face.grow(6), face.size.y * 0.5 + 6, 8)
+		HubDraw.fill(ci, face.grow(7), face.size.y * 0.5 + 7, Color.WHITE)
+		HubDraw.cyan_pill(ci, face, face.size.y * 0.5)
+	HubDraw.tab_icon(ci, id, icon, h * 0.83)
+	var label := String(TAB_TITLES[id])
+	var font := roundi(h * 0.25)
+	var space := face.size.x - h * 0.83
+	font = mini(font, floori(font * space / HubDraw.text_width(label, font)))
+	HubDraw.text(ci, face.get_center() + Vector2.RIGHT * h * 0.16, label, font, Color.WHITE,
+		HubDraw.TYPE_ORANGE if active else HubDraw.MARINE, 4)
 
 
 ## The hub's design-unit layer: draws the panel and banner under its children.
@@ -238,6 +259,8 @@ class HubButton extends BaseButton:
 		painter = paint
 		focus_mode = Control.FOCUS_NONE
 		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_entered.connect(queue_redraw)
+		mouse_exited.connect(queue_redraw)
 		button_down.connect(queue_redraw)
 		button_up.connect(queue_redraw)
 		UiKit.menu_sounds(self)

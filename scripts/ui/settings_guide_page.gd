@@ -220,7 +220,7 @@ class Card extends Control:
 		var rect := Rect2(Vector2.ZERO, size)
 		HubDraw.fill(self, rect.grow(4.0), 20.0, Color.WHITE)
 		HubDraw.fill(self, Rect2(0, size.y - CAPTION_H - 18, size.x, CAPTION_H + 18), 16, Color("42dfff"), Color("208ac4"))
-		HubDraw.text(self, Vector2(size.x * 0.5, size.y - CAPTION_H * 0.5), "DRAG TO MOVE" if move else "TAP TO DROP", 42, Color.WHITE, HubDraw.MARINE, 6)
+		HubDraw.text(self, Vector2(size.x * 0.5, size.y - CAPTION_H * 0.5), "DRAG TO MOVE" if move else "TAP TO DROP", HubDraw.ROW_FONT, Color.WHITE, HubDraw.MARINE, 4)
 
 
 ## The big orange TRY CONTROLS button with its play triangle.
@@ -237,10 +237,10 @@ class TryButton extends BaseButton:
 		var rect := Rect2(Vector2(0, 4 if down else 0), size)
 		HubDraw.orange_pill(self, rect.grow(-8), size.y * 0.5 - 8, true)
 		var c := rect.position + Vector2(size.y * 0.9, size.y * 0.5)
-		var t := size.y * 0.24
+		var t := size.y * 0.18
 		var tri := PackedVector2Array([c + Vector2(-t * 0.8, -t), c + Vector2(t, 0), c + Vector2(-t * 0.8, t)])
 		var edge := PackedVector2Array(tri)
 		edge.append(tri[0])
-		draw_polyline(edge, HubDraw.INK, t * 0.3, true)
+		draw_polyline(edge, HubDraw.INK, t * 0.22, true)
 		draw_colored_polygon(tri, Color.WHITE)
-		HubDraw.text(self, rect.position + Vector2(size.x * 0.5 + size.y * 0.35, size.y * 0.5), "TRY CONTROLS", int(size.y * 0.5))
+		HubDraw.text(self, rect.position + Vector2(size.x * 0.5 + size.y * 0.35, size.y * 0.5), "TRY CONTROLS", HubDraw.ROW_FONT, Color.WHITE, HubDraw.TYPE_ORANGE, 4)
