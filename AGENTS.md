@@ -40,16 +40,26 @@ Status there): it is the handoff between sessions. Work only on the current chec
 
 Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 
+## LR4 routing override
+
+For Protocol LR4, including a Projectstar web or Herdr session started with the
+LR4 bootstrap, use the LR4 sections in docs/agents/orchestration.md and
+docs/agents/worker.md. They supersede older ownership, dispatch and review
+instructions in these files and the skills for that protocol only. Keep LR3
+history and existing turns on their original protocol. Project safety, source
+evidence, gates and owner approval still apply. A worker never delegates.
+
 ## Orchestrator
 
 **Orchestrator** (the session that plans and delegates): work here runs through the `orchestrator` skill; read it before changing code, then read [docs/agents/orchestration.md](docs/agents/orchestration.md). Where the two disagree, orchestration.md wins (owner rule, 2026-12-02). In short:
 
 - **The orchestrator does all review.** A different model from the author reviews every change. The orchestrator reads the full merged diff of every worker slice before marking it `done`. Do not dispatch `ds-reviewer`; a worker never reviews another worker's code.
-- **The orchestrator does all UI work.** UI code, screen layout, art (generated or scripted passes), pixel checks and `ui-art` tickets are the orchestrator's own hands-on work, not a worker's. The owner still confirms UI.
-- **Workers implement the orchestrator's design.** Non-UI code still goes to `ds-implementer`, through a complete brief in the format in orchestration.md. When a worker builds the wrong thing from a brief, that is the orchestrator's failure (kind `brief`).
+- **Route the smallest independently verifiable units, even on UI tickets.** Keep UI code, layout, visual judgment, art passes, goldens and pixel checks with the orchestrator. Evaluate separable logic, data setup, nonvisual tests and mechanical runs individually. Record each unit once in LR3. Classify feasibility before cost. LR3 queues coupled and eligible self work for independent audit. The owner still confirms UI.
+- **LR3 tracking.** Start new worker prompts with `Protocol: LR3`. Log delegated and direct outcomes per [LR3 tracking](docs/agents/orchestration.md#lr3-protocol-tracking). Preserve original versions on resume.
+- **Choose an owner per unit before writing a brief.** Follow the routing rules in [orchestration.md](docs/agents/orchestration.md). Keep judgment calls and bounded edits where handoff costs more than direct work. Delegate independent, objectively testable non-UI outcomes. Diagnose unknown causes first. Record the choice and reason. Direct work retains the different-model review requirement.
 - Every task carries a gate. The orchestrator runs it before merging, and fills in `verified` before `done`.
 
-**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Do not change UI or art files (`scripts/ui/`, `scripts/art/`, `scenes/`, `tools/playground/`, `tests/goldens/`, the art pack) unless your brief names them; if the brief seems to need one, stop and say so under blockers. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. Before you start, read [docs/agents/worker.md](docs/agents/worker.md): which problems you decide, which you report at once (FINDING, DECISION), your inbox, and the DELIVERY report. The sections below are reference for you too.
+**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Leave UI, scripted art passes, goldens and pixel checks to the orchestrator even if named in the brief. Flag the conflict and continue only independent in-scope work. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. Before you start, read [docs/agents/worker.md](docs/agents/worker.md): which problems you decide, which you report at once (FINDING, DECISION), your inbox, and the DELIVERY report. The sections below are reference for you too.
 
 There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root. Godot is `/Applications/Godot.app/Contents/MacOS/Godot` (4.5.stable). Timed 2026-11-18.
 
