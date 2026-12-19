@@ -40,12 +40,14 @@ Status there): it is the handoff between sessions. Work only on the current chec
 
 Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 
-## LR4 routing override
+## LR4.1 routing override
 
-Use LR4 for all new Projectstar assignments on the web and in Herdr.
-[Orchestration rules](docs/agents/orchestration.md) and the LR4 section of
+Use LR4.1 for all new Projectstar assignments on the web and in Herdr.
+[Orchestration rules](docs/agents/orchestration.md) and the LR4.1 section of
 [worker instructions](docs/agents/worker.md) take precedence over conflicting
-skill or legacy instructions. Preserve existing turns on their original protocol.
+skill or legacy instructions. Keep earlier assignments on their original protocol.
+Use the controller's short JSON plan. Bundle related work and declare required
+artifacts in the gate. Usage statistics never limit dispatch.
 
 - The orchestrator runs `/Users/eiji/.devspace/cooperation/projectstar-v4/ds-loop bootstrap`
   from the main checkout. It owns design, test plans, decisions, review and integration.

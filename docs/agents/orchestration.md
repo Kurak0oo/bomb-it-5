@@ -1,8 +1,8 @@
 # Orchestration rules
 
-## LR4 routing override
+## LR4.1 routing override
 
-Use LR4 for new assignments. These rules override conflicting skill instructions.
+Use LR4.1 for new assignments. These rules override conflicting skill instructions.
 Keep existing turns on their original protocol and preserve their ledger and outcomes.
 One controller owns each family. Keep its state local under `.scratch/lr4/`.
 
@@ -26,21 +26,26 @@ launches before dispatch. Uncommitted rules block dispatch.
 - Use DeepSeek `ds-explorer` for read-only evidence. Verify leads before relying
   on them. Use the language role for writing and translation, currently via Codex.
   Workers never delegate.
-- Define the smallest independently verifiable units. Give each a stable ID,
-  outcome, gate, fit and reason. Bundle coupled work with its proof. For eligible
-  units compare the cost of a separate dispatch with bundling related work.
-  Use one focused outcome per assignment and avoid overlapping writes.
+- Bundle a change and its test, a reproduction and its measurement, or related
+  edits to one interface. Use optional `units` for separate outcomes, each
+  with an ID, outcome and gate. Select low effort for routine probes or edits
+  when appropriate. Consider read-only support for large inventories or logs.
 
 ### Plan and dispatch
 
-Use the JSON example from `bootstrap`. Include the family, prior attempts, exact
-allowed files, protected tests, interface, relevant source evidence and hazards,
-hypotheses, counterexample, checkpoint and exact gate with expected results.
-Identify the first observation that could change the plan. Use a fresh ID for
-each follow-up in the same family. At three attempts stop and re-plan with the owner.
+Use the example from `bootstrap`. Supply `id`, `family`, `role`, a short `objective`,
+exact source `files`, relative `scratch` names, `protected` paths and a structured
+`gate`. Specify exact `commands`, a `pass` condition and `produces` paths. Use
+`[]` for no required output files. Each deliverable must match a source file or
+`.scratch/<ID>/<declared name>` in the worker checkout. Include optional
+context, counterexamples or checkpoints when useful.
+
+Give each follow-up a fresh ID. The controller counts attempts by family.
+Include `split_reason` for another Codex assignment in that family. Stop at
+three attempts and re-plan with the owner. Usage never blocks dispatch.
 
 - For an unknown cause, assign Codex `diagnosis`. Limit changes to scratch probes
-  and the named new regression. Show it fails on base for the intended reason.
+  and any named new regression. Show that regression fails on base as expected.
   Return a reproduction, measurements, confidence and a sized proposal. Plan
   the fix separately.
 - For performance, specify representative load, paired base and candidate runs,
@@ -48,7 +53,7 @@ each follow-up in the same family. At three attempts stop and re-plan with the o
   improvement and absolute compliance separately. For tooling, test real inputs
   alongside fixtures.
 
-Run `plan FILE`, then `show ID`. Inspect the rendered LR4 prompt, full worker
+Run `plan FILE`, then `show ID`. Inspect the rendered LR4.1 prompt, full worker
 contract, role, base, scope, absolute inbox and gate. Run `dispatch ID` once.
 
 - Omit `transport` for native Codex. Dispatch starts the worker directly.
@@ -75,24 +80,25 @@ Never resubmit an ambiguous launch or manually continue a controller-owned turn.
 ### Review and integration
 
 1. Use `review ID` to inspect the full candidate patch, file scope, protected
-   tests, messages, assumptions and pending decisions. Have Codex verify the
-   exact candidate in the returned checkout. Check the counterexample and
-   applicable edge cases. Require review by a different model from the author.
+   tests, scratch snapshot, messages and pending decisions. Rerun the gate
+   on the exact candidate. Review relevant assumptions and counterexamples.
+   Record gate and objective per unit. The orchestrator reviews when its
+   model differs from the author. Otherwise obtain a different-model review.
 2. Require a passing gate and independent proof of the objective before
    `approve ID FILE`. A skipped check, substitute reference, changed benchmark
    or unresolved assumption leaves the affected claim open. For UI inspect
    the exact failing state against the original, including non-default outfits.
 3. Keep approval separate from permission to integrate. After authorized
    integration, use `accept ID SHA` with the actual integration commit on the
-   approved base. Use `none` only for unchanged evidence. Have Codex run
+   approved base. Use `none` only for unchanged evidence. Only for `smoke: true`, run
    post-merge checks and record `smoke ID pass|fail "evidence"`.
-4. Preserve independent delegation audits via `audit ID FILE` and record
+4. Optionally audit delegation via `audit ID FILE` and record
    confirmed decisions. A routing audit cannot satisfy code review. Leave
    visual acceptance and UI ticket closure to the owner.
 
 ### Edge-case list
 
-Address each applicable item in the plan and verify it against the diff.
+Check applicable items against the actual diff.
 
 1. **Lifecycle:** what is created, who frees it, what happens on scene change, retry, quit and
    exit (W13, HT5).

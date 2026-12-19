@@ -1,20 +1,21 @@
 # Worker: decisions, messages and the inbox
 
-## LR4 routing override
+## LR4.1 routing override
 
 Follow the assigned role, exact file list, objective and gate. Work only in
-the assigned checkout. Never delegate, approve your own delivery, commit,
-push or edit the main checkout. The orchestrator handles integration.
+the assigned checkout. Never delegate, approve your own work, commit or push.
+Use the supplied commands first. Chain related calls where practical.
+Write only named files and declared scratch outputs under `.scratch/<ID>/`.
+Capture long logs there only when declared. Otherwise filter in memory.
+Return useful excerpts and preserve exit status. Report each unit's result.
 
 - Codex handles engineering, including focused tests and verification.
   Only an explicit `ui` assignment permits visual edits, scripted art passes,
   rendering or pixel checks. Changing goldens also requires a
   `reference_decision` in the brief. Only the owner accepts visuals.
-- For `diagnosis`, reproduce the problem, collect measurements, distinguish
-  confirmed causes from hypotheses and propose a fix with its estimated size.
-  Limit changes to scratch probes and the named new regression. Show that
-  the regression fails on base for the stated reason. Leave the fix for a
-  separate assignment.
+- For `diagnosis`, reproduce, measure and propose a sized fix. Write only
+  declared scratch outputs and any named new regression. Show the regression
+  fails on base for the stated reason. Leave the fix for later.
 - Read-only support gathers evidence. Language work is limited to the named
   text files.
 
@@ -52,8 +53,7 @@ Default: <what stays unchanged pending an answer>
 Meanwhile: <unaffected work you can continue>
 ```
 
-Mark a claim `confirmed` only when a probe or check shows it. A likely explanation is a
-`hypothesis`, in messages and in the report alike.
+Mark claims `hypothesis` until a probe confirms them.
 
 If the original reference cannot be reproduced, report that fact immediately.
 Request a DECISION before substituting another reference or gate. Default to leaving
@@ -70,9 +70,7 @@ or in DELIVERY. List unanswered decisions under `blockers`.
 
 ## Report
 
-Use plain, unbulleted lines. Report the objective separately from the gate.
-Include any additional evidence the brief requires. Link longer logs only
-when the assignment allows them.
+Use unbulleted lines. Report the objective separately from the gate.
 
 ```text
 DELIVERY <task id> none
@@ -82,6 +80,6 @@ files_changed: <paths or none>
 assumptions: <routine choices or none>
 unmet: <missed targets and measured values, or none>
 gate: <PASS, FAIL or SKIPPED>
-gate_output: <commands, results, counterexample and skipped or substituted checks>
+gate_output: <commands, results, any counterexample and skipped or substituted checks>
 blockers: <unanswered decisions and other blockers, or none>
 ```
