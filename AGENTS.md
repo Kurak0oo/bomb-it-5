@@ -42,24 +42,21 @@ Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 
 ## LR4 routing override
 
-For Protocol LR4, including a Projectstar web or Herdr session started with the
-LR4 bootstrap, use the LR4 sections in docs/agents/orchestration.md and
-docs/agents/worker.md. They supersede older ownership, dispatch and review
-instructions in these files and the skills for that protocol only. Keep LR3
-history and existing turns on their original protocol. Project safety, source
-evidence, gates and owner approval still apply. A worker never delegates.
+Use LR4 for all new Projectstar assignments on the web and in Herdr.
+[Orchestration rules](docs/agents/orchestration.md) and the LR4 section of
+[worker instructions](docs/agents/worker.md) take precedence over conflicting
+skill or legacy instructions. Preserve existing turns on their original protocol.
 
-## Orchestrator
+- The orchestrator runs `/Users/eiji/.devspace/cooperation/projectstar-v4/ds-loop bootstrap`
+  from the main checkout. It owns design, test plans, decisions, review and integration.
+- Native DevSpace Codex implements, debugs and runs checks. Use the explicit
+  `ui` role for visual work, including rendering and pixel verification.
+  The owner confirms visuals. DeepSeek provides read-only support. The language
+  role uses Codex for writing and translation.
+- Workers read [worker.md](docs/agents/worker.md), follow the assigned scope,
+  use the supplied inbox and never delegate or approve their own work.
 
-**Orchestrator** (the session that plans and delegates): work here runs through the `orchestrator` skill; read it before changing code, then read [docs/agents/orchestration.md](docs/agents/orchestration.md). Where the two disagree, orchestration.md wins (owner rule, 2026-12-02). In short:
-
-- **The orchestrator does all review.** A different model from the author reviews every change. The orchestrator reads the full merged diff of every worker slice before marking it `done`. Do not dispatch `ds-reviewer`; a worker never reviews another worker's code.
-- **Route the smallest independently verifiable units, even on UI tickets.** Keep UI code, layout, visual judgment, art passes, goldens and pixel checks with the orchestrator. Evaluate separable logic, data setup, nonvisual tests and mechanical runs individually. Record each unit once in LR3. Classify feasibility before cost. LR3 queues coupled and eligible self work for independent audit. The owner still confirms UI.
-- **LR3 tracking.** Start new worker prompts with `Protocol: LR3`. Log delegated and direct outcomes per [LR3 tracking](docs/agents/orchestration.md#lr3-protocol-tracking). Preserve original versions on resume.
-- **Choose an owner per unit before writing a brief.** Follow the routing rules in [orchestration.md](docs/agents/orchestration.md). Keep judgment calls and bounded edits where handoff costs more than direct work. Delegate independent, objectively testable non-UI outcomes. Diagnose unknown causes first. Record the choice and reason. Direct work retains the different-model review requirement.
-- Every task carries a gate. The orchestrator runs it before merging, and fills in `verified` before `done`.
-
-**Worker** (you were started with a brief that has Objective, Files and Gate): ignore the Orchestrator paragraph above. Leave UI, scripted art passes, goldens and pixel checks to the orchestrator even if named in the brief. Flag the conflict and continue only independent in-scope work. Do the brief yourself, directly; never run `devspace agents` or hand work to another agent. Before you start, read [docs/agents/worker.md](docs/agents/worker.md): which problems you decide, which you report at once (FINDING, DECISION), your inbox, and the DELIVERY report. The sections below are reference for you too.
+## Test environment
 
 There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root. Godot is `/Applications/Godot.app/Contents/MacOS/Godot` (4.5.stable). Timed 2026-11-18.
 
@@ -71,7 +68,7 @@ There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root
 
   Timed passes, slowest first: `flow_scene_check.gd` 13.56s, `looks_check.gd` 10.21s, `controls_check.gd` 6.14s, `difficulty_check.gd` 2.04s, `quality_check.gd` 1.35s, `game_board_check.gd` 1.26s, `stage_features_check.gd` 1.17s, `game_scene_check.gd` 0.88s, `fidelity_check.gd` 0.77s, `round_play_check.gd` 0.58s, `layout_check.gd` 0.48s, `round_regression_check.gd` 0.39s, `pac_man_check.gd` 0.39s, `green_zone_check.gd` 0.38s, `command_boundary_check.gd` 0.31s, `scheduler_check.gd` 0.29s, `bomb_simulation_check.gd` 0.29s, `mode_seam_check.gd` 0.29s, `kill_check.gd` 0.29s, `hitmove_check.gd` 0.29s, `audio_check.gd` 0.29s, `ai_trace_check.gd` 0.29s, `session_check.gd` 0.19s, `art_catalog_check.gd` 0.19s, `avm_random_check.gd` 0.19s. `tools/playthrough_check.gd` passed in 9.7s (7 playthroughs, 2026-11-22) (`res://tools/playthrough_check.gd`). Compare-tool unit tests: `python3 -m unittest discover -s tools/compare` (about 4s) and `python3 -m unittest tools/test_golden_io.py`.
 
-  Do not give a worker `res://tools/smoke_playthrough.gd`. It passed in 242.71s, which is past both the 50-second gate budget and dsh's 60-second shell limit. It runs only inside the full suite, with `--fixed-fps 35`.
+  Keep `res://tools/smoke_playthrough.gd` in the full suite with `--fixed-fps 35`. Its 242.71s runtime exceeds the focused gate budget.
 
 - Playground checks, before reporting a UI or behaviour fix:
   `/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --fixed-fps 35 --script res://tests/playground_check.gd`,
@@ -96,11 +93,11 @@ There is no `package.json`. Checks are Godot 4.5 scripts, run from the repo root
 
 ## Risky areas
 
-The orchestrator reviews every slice; on these it also runs the reviewer edge-case list in [docs/agents/orchestration.md](docs/agents/orchestration.md) line by line:
+The orchestrator reviews every change. For these areas, apply the [edge-case list](docs/agents/orchestration.md#edge-case-list) line by line.
 
 - `scripts/simulation/` (shared damage, scoring, movement, and modes)
 - `scripts/save_store.gd` (persisted settings and unlocks)
-- `scripts/ui/` (orchestrator-only; owner confirms UI; automated checks do not close those tickets)
+- `scripts/ui/` (Codex `ui` role, owner confirmation required)
 - `tests/goldens/` and `tools/compare/` (accepted visual floors)
 - `tools/reference_player/` (original-behavior probes)
 
@@ -109,7 +106,8 @@ The orchestrator reviews every slice; on these it also runs the reviewer edge-ca
 No task changes these:
 
 - `original/`, `candidates/`, and `candidates*.zip` (local SWF-derived art; gitignored)
-- `.scratch/`, `.godot/`, and `.import/`
+- `.godot/` and `.import/`
+- Existing unrelated files in `.scratch/`. Keep controller state, inboxes and task-local probes untracked.
 - `docs/evidence/` (source records; do not rewrite them to make a check pass)
 - Anything under the `pre-restart` tag, and anything copied from `bomb-it-1`
 
