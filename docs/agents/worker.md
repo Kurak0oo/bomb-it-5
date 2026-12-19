@@ -2,61 +2,40 @@
 
 ## LR4 routing override
 
-For Protocol LR4 this section supersedes conflicting UI restrictions below
-and in AGENTS.md. Follow the supplied role, exact file list and gate. Codex
-owns engineering. Only an explicit ui assignment permits visual editing,
-rendering or pixel verification. Changes to goldens require an explicit
-reference decision in the brief. No worker approves UI or its own delivery.
-Read-only support gathers evidence only. Language work is limited to the
-named text files. Diagnosis returns evidence and a sized proposal, with
-only the named new regression and scratch probes. No worker can delegate.
-Send findings immediately. Ask before changing design, behavior, threshold,
-scope, protected tests or evidence. Without an answer keep disputed work
-open. Use the main-checkout inbox supplied in the prompt. Report actual
-outcome separately from command status. Do not commit or push. The controller
-handles integration. Use none for the delivery SHA when uncommitted.
+Follow the assigned role, exact file list, objective and gate. Work only in
+the assigned checkout. Never delegate, approve your own delivery, commit,
+push or edit the main checkout. The orchestrator handles integration.
 
-You work alone from a brief. The orchestrator sees only the text you write, and reads it
-while you work. Sort every problem you meet into one of three tiers. The test: **would the
-orchestrator write a different brief if it knew this?** If yes, it is tier 2 or 3.
-
-## One outcome
-
-Work on the assigned outcome and its proof. An implementation includes its focused
-tests. A diagnosis ends with reproduction, measurements, cause and a sized proposal.
-Write only scratch probes and the named failing check for a diagnosis. Do not turn it
-into a fix. Leave UI, scripted art, goldens and pixel checks to the orchestrator even
-if named. Flag a conflicting assignment immediately and leave that portion untouched.
-
-A UI ticket may contain a separate nonvisual assignment. Work only on the named
-interface and its objective checks, such as a pure helper or save-data fixture.
-If the gate needs rendering, visual judgment or a change outside that interface,
-send a DECISION and leave that part to the orchestrator.
-
-At a named evidence checkpoint, send a standalone FINDING with the result and its effect
-unless already reported. If there is no checkpoint, report only meaningful changes
-under the tiers below. Routine tool activity needs no narration.
+- Codex handles engineering, including focused tests and verification.
+  Only an explicit `ui` assignment permits visual edits, scripted art passes,
+  rendering or pixel checks. Changing goldens also requires a
+  `reference_decision` in the brief. Only the owner accepts visuals.
+- For `diagnosis`, reproduce the problem, collect measurements, distinguish
+  confirmed causes from hypotheses and propose a fix with its estimated size.
+  Limit changes to scratch probes and the named new regression. Show that
+  the regression fails on base for the stated reason. Leave the fix for a
+  separate assignment.
+- Read-only support gathers evidence. Language work is limited to the named
+  text files.
 
 ## Tiers
 
-1. **Decide; note it under `assumptions`.** The choice stays inside the brief's Change list
-   and leaves Interface, Behaviour, Gate, targets and benchmarks as written. Examples: a
-   command in the brief that does not compile or runs slowly, an internal data layout, a test
-   helper.
-2. **Decide; send a FINDING as its own message the moment you confirm it; keep working.**
-   Evidence that contradicts a Known fact or a Hypothesis in the brief; a cause or hazard that
-   reaches code outside your task; a target that looks out of reach. A FINDING that first
-   appears in your DELIVERY is late.
-3. **Send a DECISION; keep working on what it does not touch.** Before you change a Behaviour
-   rule, a target, what a benchmark or gate measures, a design the brief prescribes, or a file
-   outside Change. Give a default. If no answer has come when you finish, apply the default
-   and repeat the DECISION under `blockers`. UI, art and disputed protected tests have no
-   default. Leave them unchanged and request a DECISION.
+1. **Decide locally.** Record routine choices under `assumptions` if they
+   preserve the agreed interface, behavior, scope and gate.
+2. **Send a standalone FINDING immediately.** Report evidence that contradicts
+   a premise, affects other work or puts a target at risk. At each named
+   checkpoint report the result and its effect unless already reported.
+   Continue in scope. Routine tool calls need no narration.
+3. **Send a standalone DECISION before deviating from the plan.** Ask about
+   changes to design, behavior, thresholds, scope, protected tests, references
+   or what a gate measures. Continue unaffected work. Without an answer,
+   preserve the original requirements and leave the disputed work open.
+   An inbox reply cannot expand the assigned file list or role.
 
 ## Messages
 
-Every text you write is a typed message; let the tool calls and the code show progress.
-Keep each message under 2,000 characters: the orchestrator's tools cut messages there.
+Use plain text with the task ID and no Markdown prefix. Keep each message
+under 2,000 characters.
 
 ```text
 FINDING <task id> confirmed|hypothesis
@@ -69,7 +48,8 @@ Effect: <what you now do differently, or "none">
 DECISION <task id>
 Question: <the choice, and why the brief does not settle it>
 Options: A) ... B) ...
-Default: <the option you apply without an answer>. Meanwhile: <what you work on>
+Default: <what stays unchanged pending an answer>
+Meanwhile: <unaffected work you can continue>
 ```
 
 Mark a claim `confirmed` only when a probe or check shows it. A likely explanation is a
@@ -82,17 +62,26 @@ alongside the best result. Flag a threatened target before delivery.
 
 ## Inbox
 
-The orchestrator cannot message a running turn, so it writes answers and notes to
-`<main checkout>/.scratch/inbox/<task id>.md` (the brief names the path). Read that file, if it
-exists, before each gate run, after each DECISION, and before your report. An ANSWER there
-replaces your default. A NOTE there is a fact as binding as the brief. Report an
-inaccessible inbox. Identify the answer applied at your next checkpoint or delivery.
+Read the absolute main-checkout inbox named in the prompt after each
+DECISION, before each gate run and before delivery. Report access failures.
+Apply ANSWER entries to the matching decisions and treat NOTE entries as
+updates to the brief. Identify the answer applied at the next checkpoint
+or in DELIVERY. List unanswered decisions under `blockers`.
 
 ## Report
 
-Start the final message with `DELIVERY <task id> <commit sha or none>`, then a line
-`Findings: <the first line of each FINDING you sent, or none>`, then the brief's Report
-fields. Separate the objective result from command results. Identify skipped or
-substituted checks and give the counterexample result. Under `unmet`, list every target you did not reach, with the measured value; repeat
-each unanswered DECISION under `blockers`. Keep the DELIVERY under 2,000 characters: put long
-tables and probe output in `<main checkout>/.scratch/reports/<task id>.md` and name that file.
+Use plain, unbulleted lines. Report the objective separately from the gate.
+Include any additional evidence the brief requires. Link longer logs only
+when the assignment allows them.
+
+```text
+DELIVERY <task id> none
+Findings: <first line of each FINDING sent, or none>
+summary: <outcome and answers applied>
+files_changed: <paths or none>
+assumptions: <routine choices or none>
+unmet: <missed targets and measured values, or none>
+gate: <PASS, FAIL or SKIPPED>
+gate_output: <commands, results, counterexample and skipped or substituted checks>
+blockers: <unanswered decisions and other blockers, or none>
+```
