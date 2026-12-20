@@ -521,7 +521,14 @@ func round_as_recorded(capture: String) -> void:
 
 
 func _start_level() -> void:
-	_clear_screen()
+	# Freeze the outgoing page through WebPacks.prepare and LoadingMapUI's opening
+	# delay. It must stop accepting input as soon as START, NEXT or RETRY is pressed.
+	# Hide once to release viewport GUI focus as _clear_screen does. Restore the
+	# frozen picture synchronously, before the next draw.
+	if is_instance_valid(screen):
+		screen.hide()
+		screen.process_mode = Node.PROCESS_MODE_DISABLED
+		screen.show()
 	# `gameStart` stops the menu music before the board loads.
 	audio.null_ui_music()
 	if not is_instance_valid(game):
@@ -558,6 +565,8 @@ func _start_level() -> void:
 ## ends (GameEndCartoon), and the round held for as many frames as the original takes to
 ## load the map (`round_start_after_input`).
 func _game_screen(recorded: bool) -> void:
+	var previous := screen
+	screen = null  # Keep the frozen page until UIManager.loadingMap opens.
 	var swf := _swf_page(&"game")
 	var board_layout: Dictionary = swf.layout.board
 	if SafeArea.phone(): _phone_fit(swf)
@@ -569,6 +578,15 @@ func _game_screen(recorded: bool) -> void:
 	if swf.focus.has_area(): _phone_surround(swf, board)
 	board.outline_missing = own_art
 	var loading := _loading_map(swf)
+	# Hide the whole gameplay page (including the phone surround and controls).
+	# Visibility leaves both the loading timeline and the round clock running.
+	if loading != null and not loading.is_open:
+		screen.hide()
+		loading.opened.connect(screen.show)
+		if is_instance_valid(previous):
+			loading.opened.connect(func(): if is_instance_valid(previous): _retire_page(previous))
+	elif is_instance_valid(previous):
+		_retire_page(previous)
 	board.build(game.get_snapshot(), recorded, loading == null)
 	# The recorded round's robots wear the recorded looks; a rolled round's the session's.
 	var actors := GameActors.new(swf, board, board.set_data.get("looks", []) if recorded else [])
@@ -1013,6 +1031,12 @@ func _gate(widget: Control, name: StringName) -> void:
 	else: UiKit.ghost(widget)
 
 
+func _retire_page(page: Control) -> void:
+	page.hide()
+	page.process_mode = Node.PROCESS_MODE_DISABLED
+	Retire.node(page)
+
+
 func _clear_screen() -> void:
 	if is_instance_valid(screen):
 		# The screen is dropped from the pressed button's own input event: detaching it
@@ -1021,9 +1045,7 @@ func _clear_screen() -> void:
 		# drawing; disabling its processing (input included) stops its controllers and
 		# per-frame effects (FallSnow drawing from Math.random) running one more frame
 		# before queue_free removes it after the event, at frame end.
-		screen.hide()
-		screen.process_mode = Node.PROCESS_MODE_DISABLED
-		Retire.node(screen)
+		_retire_page(screen)
 	screen = null
 
 
