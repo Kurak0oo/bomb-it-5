@@ -29,6 +29,7 @@ $suites = @(
     @{ Script = 'res://tests/round_start_hitch_check.gd'; Success = '^PASS: \d+ round start hitch checks \(worst frame [0-9.]+ ms\)$'; Skip = '^SKIP: round start hitch checks' }
     @{ Script = 'res://tests/difficulty_check.gd'; Success = '^PASS: \d+ difficulty checks$' }
     @{ Script = 'res://tests/controls_check.gd'; Success = '^PASS: \d+ controls checks$' }
+    @{ Script = 'res://tests/touch_feedback_check.gd'; Success = '^PASS: \d+ touch feedback checks$' }
     @{ Script = 'res://tests/looks_check.gd'; Success = '^PASS: \d+ looks checks$' }
     @{ Script = 'res://tests/dress_up_check.gd'; Success = '^PASS: \d+ dress-up checks$' }
     @{ Script = 'res://tests/dress_up_after_game_check.gd'; Success = '^PASS: \d+ dress-up after game checks$' }

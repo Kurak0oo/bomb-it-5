@@ -31,6 +31,17 @@ const RING := Color(1, 1, 1, 0.59)
 const RING_HELD := Color(1, 1, 1, 0.85)
 const GLASS := Color(0, 0, 0, 0.31)
 const GLASS_HELD := Color(0, 0, 0, 0.5)
+# Cue dimensions are fractions of the corresponding disc radius.
+const CUE := Color(0.55, 1.0, 0.94, 0.95)
+const REFUSAL := Color(1.0, 0.82, 0.54, 0.96)
+const SECTOR_WIDTH := 0.09
+const SECTOR_HALF_ANGLE := PI / 8.0
+const RESULT_SECONDS := 0.24
+const RESULT_WIDTH := 0.065
+const RESULT_EXPANSION := 0.35
+const BADGE_DISTANCE := 1.31
+const BADGE_RADIUS := 0.26
+const BADGE_FILL := Color(0, 0, 0, 0.60)
 const KNOB := Color(1, 1, 1, 0.55)
 
 ## The player's choices from the Settings hub's Controls tab (C6-S2; SaveStore `stick_size`,
@@ -55,10 +66,14 @@ static func apply_settings(stick_size: StringName, bomb_size: StringName, opacit
 ## The stick: a dark disc, its white ring and the knob `offset` from the centre (clamped to
 ## the ring), brighter while held; every alpha times `alpha`.
 static func draw_stick(ci: CanvasItem, center: Vector2, radius: float, knob: float, offset: Vector2, held: bool,
-		alpha: float) -> void:
+		alpha: float, direction := Vector2.ZERO) -> void:
 	var ring_w := maxf(2.0, radius * 0.03)
 	ci.draw_circle(center, radius, _faded(GLASS_HELD if held else GLASS, alpha), true, -1.0, true)
 	ci.draw_circle(center, radius - ring_w * 0.5, _faded(RING_HELD if held else RING, alpha), false, ring_w, true)
+	if direction != Vector2.ZERO:
+		var angle := direction.angle()
+		ci.draw_arc(center, radius, angle - SECTOR_HALF_ANGLE, angle + SECTOR_HALF_ANGLE,
+			24, _faded(CUE, alpha), radius * SECTOR_WIDTH, true)
 	var knob_at: Vector2 = center + offset.limit_length(radius - knob)
 	ci.draw_circle(knob_at, knob, _faded(KNOB if not held else RING_HELD, alpha), true, -1.0, true)
 	ci.draw_circle(knob_at, knob - 1.0, _faded(RING_HELD, alpha), false, 2.0, true)
@@ -117,8 +132,11 @@ var bomb_radius := 0.0
 var _screen: Node2D
 ## The bomb on the button: premultiplied, as the screens draw the pack's art.
 var _icon := Sprite2D.new()
+var _results: Array[StringName] = []
+var _elapsed := 0.0
 ## What was drawn last: [knob offset, stick held, bomb held].
 var _drawn := []
+var _drawn_direction := Vector2.ZERO
 
 
 func _init(screen: Node2D, game: Node) -> void:
@@ -134,6 +152,7 @@ func _init(screen: Node2D, game: Node) -> void:
 	add_child(_icon)
 	screen.fitted.connect(layout)
 	game.pause_changed.connect(_paused)
+	game.touch_bomb_result.connect(_show_result)
 
 
 func _enter_tree() -> void:
@@ -153,6 +172,9 @@ func _paused(is_paused: bool) -> void:
 ## No touch areas: the stick and button take no touch. Only the areas this control set: a
 ## gameplay screen replacing this one (a retry) may already have set its own.
 func _clear() -> void:
+	_results.clear()
+	_elapsed = 0.0
+	queue_redraw()
 	if int(touch.get_meta("controls", 0)) != get_instance_id(): return
 	touch.configure(Vector2.ZERO, 0.0, Rect2(), Rect2())
 	touch.remove_meta("controls")
@@ -209,15 +231,56 @@ func layout() -> void:
 	queue_redraw()
 
 
-func _process(_delta: float) -> void:
+func _show_result(result: StringName) -> void:
+	if int(touch.get_meta("controls", 0)) == get_instance_id():
+		_results.append(result)
+		queue_redraw()
+
+
+func _process(delta: float) -> void:
+	# Give even two taps admitted in one tick separate, full responses.
+	if not _results.is_empty():
+		_elapsed += delta
+		if _elapsed >= RESULT_SECONDS:
+			_results.pop_front()
+			_elapsed = 0.0
+		queue_redraw()
 	if _icon.texture == null and stick_radius > 0.0 and bomb_image() != null:
 		_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
 	var now := [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
-	if now != _drawn: queue_redraw()
+	if now != _drawn or touch.direction() != _drawn_direction: queue_redraw()
 
 
 func _draw() -> void:
 	_drawn = [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
+	_drawn_direction = touch.direction()
 	if stick_radius <= 0.0: return
-	draw_stick(self, stick_center, stick_radius, knob_radius, _drawn[0], _drawn[1], opacity)
+	draw_stick(self, stick_center, stick_radius, knob_radius, _drawn[0], _drawn[1], opacity, _drawn_direction)
 	_icon.modulate = draw_bomb_disc(self, bomb_center, bomb_radius, _drawn[2], opacity)
+	if not _results.is_empty():
+		_draw_result(_results.front(), _elapsed / RESULT_SECONDS)
+
+
+func _draw_result(result: StringName, progress: float) -> void:
+	var alpha := opacity * (1.0 - progress * progress)
+	var width := bomb_radius * RESULT_WIDTH
+	if result == &"placed":
+		var radius := bomb_radius * (1.0 + RESULT_EXPANSION * progress)
+		draw_circle(bomb_center, radius, _faded(CUE, alpha), false, width, true)
+		return
+	# Above the thumb: crossed empty slot, occupied dot, or blocked bar.
+	var center := bomb_center + Vector2.UP * bomb_radius * BADGE_DISTANCE
+	var radius := bomb_radius * BADGE_RADIUS
+	var ink := _faded(REFUSAL, alpha)
+	draw_circle(center, radius, _faded(BADGE_FILL, alpha), true, -1.0, true)
+	draw_circle(center, radius, ink, false, width, true)
+	match result:
+		&"spent":
+			for diagonal in [Vector2.ONE, Vector2(1, -1)]:
+				var arm: Vector2 = diagonal * radius * 0.5
+				draw_line(center - arm, center + arm, ink, width, true)
+		&"occupied":
+			draw_circle(center, radius * 0.48, ink, true, -1.0, true)
+		&"blocked":
+			var bar := Vector2.RIGHT * radius * 0.65
+			draw_line(center - bar, center + bar, ink, width, true)

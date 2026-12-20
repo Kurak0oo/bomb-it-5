@@ -49,6 +49,7 @@ var live := true
 ## Over the map, under the frame (a Guide card's stick or button).
 var overlay: Node2D
 var touch := TouchInput.new()
+var _drawn_direction := Vector2.ZERO
 var sim: Simulation
 var actor: Dictionary = {}
 ## Robot clip and frame being shown, and the eyes' loop age.
@@ -201,6 +202,8 @@ func _gui_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
 		touch.reset()
+		_drawn_direction = Vector2.ZERO
+		_controls.queue_redraw()
 
 
 func _process(delta: float) -> void:
@@ -315,8 +318,9 @@ func _draw_robot(origin: Vector2, k: float) -> void:
 
 func _draw_controls() -> void:
 	if not live or stick_radius <= 0.0: return
+	_drawn_direction = touch.direction()
 	TouchControls.draw_stick(_controls, stick_center, stick_radius, knob_radius, touch.knob_offset(), touch.stick_held(),
-		TouchControls.opacity)
+		TouchControls.opacity, _drawn_direction)
 	TouchControls.draw_bomb_disc(_controls, bomb_center, bomb_radius, touch.bomb_held(), TouchControls.opacity)
 
 

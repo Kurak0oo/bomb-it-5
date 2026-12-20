@@ -30,6 +30,10 @@ signal main_menu_requested
 ## The round paused or resumed (`doGamePause` / `gameResume`): the generated gameplay
 ## screen shows the original pause screen (App, scripts/ui/pause_ui.gd).
 signal pause_changed(is_paused: bool)
+signal touch_bomb_result(result: StringName)
+
+## Parallel to the human command's down events only. Never enters the replay.
+var _bomb_from_touch: Array[bool] = []
 
 var simulation: RefCounted
 var scheduler: Node
@@ -379,6 +383,7 @@ func _ai_command(id: StringName) -> Dictionary:
 func advance_time(seconds: float) -> void:
 	var update: Dictionary = scheduler.advance_time(seconds)
 	for tick in update.ticks:
+		if tick.get("accepted", false): _bomb_from_touch.clear()
 		var was_ending: bool = state.get("round_stage") == &"ending"
 		previous_state = state
 		state = tick
@@ -627,7 +632,7 @@ func _input(event: InputEvent) -> void:
 		if event.keycode == KEY_P and event.pressed and not event.echo:
 			toggle_pause()
 		elif event.keycode == bindings.bomb and _can_control():
-			scheduler.enqueue_bomb_event(&"human", &"down" if event.pressed else &"up")
+			_queue_bomb(&"down" if event.pressed else &"up", false)
 		elif event.keycode in [bindings.up, bindings.down, bindings.left, bindings.right] and _can_control():
 			var directions := {bindings.up: Vector2.UP, bindings.down: Vector2.DOWN,
 				bindings.left: Vector2.LEFT, bindings.right: Vector2.RIGHT}
@@ -651,6 +656,7 @@ func _input(event: InputEvent) -> void:
 ## after respawn without a new press); its direction is only sent again once control returns
 ## (`_sync_touch`). The bomb button's finger is dropped, so its late release sends nothing.
 func _clear_held() -> void:
+	_bomb_from_touch.clear()
 	held.clear()
 	_touch_sent = Vector2.ZERO
 	touch.forget_bomb()
@@ -677,9 +683,21 @@ func _sync_touch() -> void:
 		_touch_sent = direction
 
 
+func _queue_bomb(event: StringName, from_touch: bool) -> void:
+	if scheduler.enqueue_bomb_event(&"human", event) and event == &"down":
+		_bomb_from_touch.append(from_touch)
+		if from_touch and not simulation.bomb_admission.is_connected(_on_bomb_admission):
+			simulation.bomb_admission.connect(_on_bomb_admission)
+
+
+func _on_bomb_admission(actor_id: StringName, ordinal: int, result: StringName) -> void:
+	if actor_id == &"human" and ordinal < _bomb_from_touch.size() and _bomb_from_touch[ordinal]:
+		touch_bomb_result.emit(result)
+
+
 func _touch_bomb(event: StringName) -> void:
 	if _can_control() and is_instance_valid(scheduler):
-		scheduler.enqueue_bomb_event(&"human", event)
+		_queue_bomb(event, true)
 		if event == &"down":
 			Haptics.pulse(Haptics.BOMB_MS)
 

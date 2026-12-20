@@ -1,6 +1,9 @@
 extends RefCounted
 ## Headless round and compatible ordinary-bomb slice; see DESIGN.md (tag pre-restart) and runtime evidence.
 
+## Display only. Ordinal counts all downs in this actor's command, including weapon input.
+signal bomb_admission(actor_id: StringName, ordinal: int, result: StringName)
+
 const CommandModule = preload("res://scripts/simulation/command_boundary.gd")
 const Movement = preload("res://scripts/simulation/movement.gd")
 const Pickups = preload("res://scripts/simulation/pickups.gd")
@@ -219,8 +222,10 @@ func advance(commands: Array[Dictionary]) -> Dictionary:
 				# event `RobotController.robot_turnHandler` sends to `RobotView.robotTurn`
 				# (a new directed clip) and `setRobotMc` sets `RobotModel.robotDirect`.
 				_actors[actor_id].facing = (command.release_direction as Vector2).normalized()
+			var ordinal := -1
 			for event in command.bomb_events:
 				if event == &"down":
+					ordinal += 1
 					var actor: Dictionary = _actors[command.actor_id]
 					if actor.busy_until > _tick:
 						continue
@@ -231,10 +236,13 @@ func advance(commands: Array[Dictionary]) -> Dictionary:
 						_weapons.start(actor_id, actor, _tick)
 						continue
 					if _board.get(actor.cell) not in [&"floor", &"belt"]:
+						bomb_admission.emit(actor_id, ordinal, &"blocked")
 						continue
 					if actor.bomb_count >= actor.get("capacity", 1):
+						bomb_admission.emit(actor_id, ordinal, &"spent")
 						continue
 					if _bombs.any(func(bomb: Dictionary): return bomb.cell == actor.cell):
+						bomb_admission.emit(actor_id, ordinal, &"occupied")
 						continue
 					# `RobotController.addBomb` -> `Bomb.init` (`addBombHandler`): a key between frames
 					# makes the bomb before this tick's bomb phase, so its first `takeCount` runs this
@@ -248,6 +256,7 @@ func advance(commands: Array[Dictionary]) -> Dictionary:
 					_countdowns.append(placed)
 					play_sound(&"addBomb")
 					actor.bomb_count += 1
+					bomb_admission.emit(actor_id, ordinal, &"placed")
 					for other in _actors.values():
 						if Movement.overlaps(other.position, actor.cell) and actor.cell not in other.departures:
 							other.departures.append(actor.cell)
