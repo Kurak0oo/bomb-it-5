@@ -1,8 +1,8 @@
 # Orchestration rules
 
-## LR4.1 routing override
+## LR4.2 routing override
 
-Use LR4.1 for new assignments. These rules override conflicting skill instructions.
+Use LR4.2 for new assignments. These rules override conflicting skill instructions.
 Keep existing turns on their original protocol and preserve their ledger and outcomes.
 One controller owns each family. Keep its state local under `.scratch/lr4/`.
 
@@ -23,22 +23,29 @@ launches before dispatch. Uncommitted rules block dispatch.
   optimization and verification. Use the `ui` role for visual work, including
   layout, art passes, rendering, goldens and pixel checks. Changing a golden
   requires an explicit `reference_decision`. Only the owner accepts visuals.
-- Use DeepSeek `ds-explorer` for read-only evidence. Verify leads before relying
-  on them. Use the language role for writing and translation, currently via Codex.
+- Use DeepSeek `support` for independent local inventories, log filtering,
+  file maps and factual extraction. Verify cited evidence. Codex owns research,
+  external search, source evaluation and conclusions, even for text-only work.
+  For mixed tasks pass checked facts to Codex for analysis and measurement.
+  Use the language role for writing and translation, currently via Codex.
   Workers never delegate.
 - Bundle a change and its test, a reproduction and its measurement, or related
   edits to one interface. Use optional `units` for separate outcomes, each
   with an ID, outcome and gate. Select low effort for routine probes or edits
-  when appropriate. Consider read-only support for large inventories or logs.
+  when appropriate. Skip extra workers for trivial or tightly coupled lookups.
 
 ### Plan and dispatch
 
 Use the example from `bootstrap`. Supply `id`, `family`, `role`, a short `objective`,
 exact source `files`, relative `scratch` names, `protected` paths and a structured
-`gate`. Specify exact `commands`, a `pass` condition and `produces` paths. Use
+`gate`. Read-only support may omit the gate. Specify exact `commands`, a `pass`
+condition and `produces` paths for each gate. Use
 `[]` for no required output files. Each deliverable must match a source file or
 `.scratch/<ID>/<declared name>` in the worker checkout. Include optional
 context, counterexamples or checkpoints when useful.
+
+Set thresholds against the dispatch base or name the unmerged dependency.
+Routing hints are advisory. A report alone does not make research a support job.
 
 Give each follow-up a fresh ID. The controller counts attempts by family.
 Include `split_reason` for another Codex assignment in that family. Stop at
@@ -53,14 +60,15 @@ three attempts and re-plan with the owner. Usage never blocks dispatch.
   improvement and absolute compliance separately. For tooling, test real inputs
   alongside fixtures.
 
-Run `plan FILE`, then `show ID`. Inspect the rendered LR4.1 prompt, full worker
+Run `plan FILE`, then `show ID`. Inspect the rendered LR4.2 prompt, full worker
 contract, role, base, scope, absolute inbox and gate. Run `dispatch ID` once.
 
 - Omit `transport` for native Codex. Dispatch starts the worker directly.
   Confirm agent, turn and worktree via `status`. No family runner is needed.
-- Read-only support and explicitly authorized `"transport":"cli"` fallback use
-  the queue. Follow the installed `WEB.md` pickup instructions. Reconcile the
-  original task before a fallback plan. Never change providers silently.
+- For support, leave files and scratch empty. Dispatch starts ds-explorer
+  through DevSpace read-only in the main checkout. Status follows its turn.
+  Only an explicitly authorized `"transport":"cli"` Codex fallback queues.
+  Reconcile the original task before fallback. Never change providers silently.
 
 ### While workers run
 
@@ -84,15 +92,23 @@ Never resubmit an ambiguous launch or manually continue a controller-owned turn.
    on the exact candidate. Review relevant assumptions and counterexamples.
    Record gate and objective per unit. The orchestrator reviews when its
    model differs from the author. Otherwise obtain a different-model review.
-2. Require a passing gate and independent proof of the objective before
-   `approve ID FILE`. A skipped check, substitute reference, changed benchmark
+2. Check independent proof of the objective and every assigned gate before
+   `approve ID FILE`. Overriding a delivered `gate: FAIL` requires a written
+   `gate_override` explaining the evidence and any outstanding verification.
+   A skipped check, substitute reference, changed benchmark
    or unresolved assumption leaves the affected claim open. For UI inspect
    the exact failing state against the original, including non-default outfits.
 3. Keep approval separate from permission to integrate. After authorized
    integration, use `accept ID SHA` with the actual integration commit on the
-   approved base. Use `none` only for unchanged evidence. Only for `smoke: true`, run
-   post-merge checks and record `smoke ID pass|fail "evidence"`.
-4. Optionally audit delegation via `audit ID FILE` and record
+   approved base or a descendant with the unchanged reviewed patch. Use
+   `none` only for unchanged evidence. If status shows `integration: rebased`,
+   rerun the gate on the merged HEAD even when smoke was omitted. Record
+   `smoke ID pass|fail "evidence"` for rebased or smoke-requested work before
+   the next merge. Changed patches need a fresh review attempt.
+4. At review keep [environment facts](env-facts.md) short and current.
+   Add confirmed reusable findings and remove obsolete ones. The controller
+   snapshots them at plan time. Commit updates with normal documentation work.
+   Optionally audit delegation via `audit ID FILE` and record
    confirmed decisions. A routing audit cannot satisfy code review. Leave
    visual acceptance and UI ticket closure to the owner.
 

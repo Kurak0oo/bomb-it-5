@@ -1,6 +1,6 @@
 # Worker: decisions, messages and the inbox
 
-## LR4.1 routing override
+## LR4.2 routing override
 
 Follow the assigned role, exact file list, objective and gate. Work only in
 the assigned checkout. Never delegate, approve your own work, commit or push.
@@ -16,8 +16,10 @@ Return useful excerpts and preserve exit status. Report each unit's result.
 - For `diagnosis`, reproduce, measure and propose a sized fix. Write only
   declared scratch outputs and any named new regression. Show the regression
   fails on base for the stated reason. Leave the fix for later.
-- Read-only support gathers evidence. Language work is limited to the named
-  text files.
+- DeepSeek support reads local files and logs, cites sources and states gaps.
+  No project code execution, research synthesis or writes. Report SKIPPED when no
+  gate is assigned. Codex handles research and conclusions. Language work
+  is limited to the named text files.
 
 ## Tiers
 
