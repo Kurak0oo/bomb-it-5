@@ -200,7 +200,7 @@ func layout() -> void:
 		var bomb_start := minf(board.end.x, bomb_center.x - bomb_radius)
 		if bomb_area.position.x < bomb_start:
 			bomb_area = Rect2(bomb_start, bomb_area.position.y, maxf(0.0, bomb_area.end.x - bomb_start), bomb_area.size.y)
-	touch.configure(stick_center, stick_radius, stick_area, bomb_area)
+	touch.configure(stick_center, stick_radius, stick_area, bomb_area, board, bomb_center, bomb_radius)
 	touch.set_meta("controls", get_instance_id())
 	_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
 	_icon.position = (bomb_center - Vector2(0, bomb_radius * 0.05)).round()

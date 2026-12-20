@@ -18,17 +18,24 @@ var direction_sink: Callable
 ## func(event: StringName) -> void with &"down" or &"up".
 var bomb_sink: Callable
 
+var _board := Rect2()
+var _bomb_center := Vector2.ZERO
+var _bomb_radius := 0.0
 var _stick_finger := -1
 var _bomb_finger := -1
 var _direction := Vector2.ZERO
 var _knob_offset := Vector2.ZERO
 
 
-func configure(center: Vector2, radius: float, stick: Rect2, bomb: Rect2) -> void:
+func configure(center: Vector2, radius: float, stick: Rect2, bomb: Rect2,
+		board := Rect2(), bomb_center := Vector2.ZERO, bomb_radius := 0.0) -> void:
 	stick_center = center
 	stick_radius = radius
 	stick_area = stick
 	bomb_area = bomb
+	_board = board
+	_bomb_center = bomb_center
+	_bomb_radius = bomb_radius
 	reset()
 
 
@@ -77,13 +84,17 @@ func _configured() -> bool:
 
 func _handle_touch(event: InputEventScreenTouch) -> bool:
 	if event.pressed:
-		if stick_area.has_point(event.position):
+		# #95: only the visible discs can capture a board press. Off the board
+		# keep the full thumb reach. Drags and releases follow the captured finger.
+		var point := event.position
+		var on_board := _board.has_point(point)
+		if (point.distance_to(stick_center) <= stick_radius if on_board else stick_area.has_point(point)):
 			if _stick_finger != -1:
 				return true
 			_stick_finger = event.index
 			_update_stick(event.position)
 			return true
-		if bomb_area.has_point(event.position):
+		if (point.distance_to(_bomb_center) <= _bomb_radius if on_board else bomb_area.has_point(point)):
 			if _bomb_finger != -1:
 				return true
 			_bomb_finger = event.index

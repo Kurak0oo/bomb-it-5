@@ -30,6 +30,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_unit_checks()
+	_board_checks()
 	await _scene_checks()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 	if failures == 0:
@@ -37,6 +38,30 @@ func _run() -> void:
 	else:
 		printerr("FAIL: %d of %d touch input checks" % [failures, checks])
 	quit(0 if failures == 0 else 1)
+
+
+func _board_checks() -> void:
+	var board := Rect2(180, 350, 930, 300)
+	var above := CENTER + Vector2.UP * (RADIUS + 1.0)
+	var corner := BOMB_CENTER + Vector2(-55, -55)
+	emitted_directions.clear()
+	emitted_bombs.clear()
+	touch.configure(CENTER, RADIUS, STICK_AREA, BOMB_AREA, board, BOMB_CENTER, 60.0)
+	_expect(not _press(0, above) and not _drag(0, CENTER) and not _release(0, CENTER),
+		"a board press above the stick never captures")
+	_expect(not _press(1, corner) and not _release(1, BOMB_CENTER), "the bomb square corner falls through")
+	_expect(emitted_directions.is_empty() and emitted_bombs.is_empty(), "board misses emit nothing")
+	_expect(_press(0, CENTER + Vector2.RIGHT * RADIUS) and touch.direction() == Vector2.RIGHT,
+		"the stick rim on the board steers")
+	_expect(_press(1, BOMB_CENTER + Vector2.LEFT * 60.0) and emitted_bombs == [&"down"],
+		"the bomb rim on the board fires")
+	_expect(_drag(1, above) and _release(1, above) and emitted_bombs == [&"down", &"up"],
+		"the captured bomb releases anywhere on the board")
+	_expect(_release(0, corner) and touch.direction() == Vector2.ZERO, "the captured stick releases on the board")
+	_configure_valid()
+	_expect(_press(0, above) and _press(1, corner), "four-argument configure restores rectangular reach")
+	_release(0, above)
+	_release(1, corner)
 
 
 func _unit_checks() -> void:

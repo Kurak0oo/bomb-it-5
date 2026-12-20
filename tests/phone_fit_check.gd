@@ -245,11 +245,62 @@ func _check_reach(label: String, controls, touch, board: Rect2) -> void:
 		if not stick.has_point(cell):
 			_expect(not touch.stick_area.has_point(cell), "%s, size %s: a finger on the board's edge cell misses the stick (%s)"
 				% [label, size_id, cell])
-		_expect(touch.stick_area.grow(EPS).encloses(stick.intersection(touch.stick_area.grow(EPS)))
-			and touch.stick_area.has_point(controls.stick_center) and touch.bomb_area.has_point(controls.bomb_center),
-			"%s, size %s: each control is still touchable at its centre" % [label, size_id])
+		var case := "%s, size %s" % [label, size_id]
+		_check_disc(case + " stick", touch, board, stick, touch.stick_area, true)
+		_check_disc(case + " bomb", touch, board, button, touch.bomb_area, false)
+		if pg.viewport.size == Vector2i(960, 720) and size_id == &"l":
+			# Exact review probes from #95, C6-R3.
+			_check_miss(case + " review", touch, Vector2(209.33, 401.25))
+			_check_miss(case + " review", touch, Vector2(770.07, 464.06))
 	TouchControls.apply_settings(&"m", &"m", 100)
 	controls.layout()
+
+
+func _contact(touch, point: Vector2, pressed: bool) -> bool:
+	var event := InputEventScreenTouch.new()
+	event.position = point
+	event.pressed = pressed
+	return touch.handle(event)
+
+
+func _check_miss(label: String, touch, point: Vector2) -> void:
+	var used := _contact(touch, point, true)
+	_expect(not used and not touch.stick_held() and not touch.bomb_held() and touch.direction() == Vector2.ZERO,
+		"%s: board press %s must fall through (direction %s, bomb %s)" % [label, point, touch.direction(), touch.bomb_held()])
+	_contact(touch, point, false)
+
+
+func _check_disc(label: String, touch, board: Rect2, square: Rect2, area: Rect2, stick: bool) -> void:
+	var center := square.get_center()
+	var radius := square.size.x * 0.5
+	var inward := Vector2.RIGHT if stick else Vector2.LEFT
+	# On wide screens probe the nearest board edge when the whole square clears it.
+	var inside := board.grow(-1.0)
+	var edge := center + inward * (radius - 1.0)
+	for y in [-radius - 1.0, -radius + 1.0, radius - 1.0]:
+		var point := Vector2(edge.x, center.y + y).clamp(inside.position, inside.end)
+		_check_miss(label, touch, point)
+	var points := [center]
+	if board.has_point(edge):
+		points.append(edge)
+	# The outer side still grabs a thumb beyond the visible ring.
+	var reach := center - inward * (radius + 2.0)
+	_expect(area.has_point(reach) and not board.has_point(reach), label + ": off-board reach")
+	points.append(reach)
+	for point: Vector2 in points:
+		var used := _contact(touch, point, true)
+		var held: bool = touch.stick_held() if stick else touch.bomb_held()
+		_expect(used and held, "%s: press at %s captures" % [label, point])
+		if stick and point == edge:
+			_expect(touch.direction() == inward, label + ": board overlap steers")
+		if point == reach:
+			var drag := InputEventScreenDrag.new()
+			drag.position = Vector2(board.get_center().x, center.y)
+			_expect(touch.handle(drag) and (touch.direction() == inward if stick else touch.bomb_held()),
+				label + ": drag onto board stays captured")
+			point = drag.position
+		_expect(_contact(touch, point, false) and not touch.stick_held() and not touch.bomb_held()
+			and touch.direction() == Vector2.ZERO, label + ": release clears capture")
 
 
 ## On 16:9: a finger on the button holds it (the button lights up), a drag on the stick moves
