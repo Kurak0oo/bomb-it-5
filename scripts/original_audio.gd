@@ -78,6 +78,7 @@ func stream(sound: String, loop := false) -> AudioStream:
 		mp3.data = FileAccess.get_file_as_bytes(path)
 		mp3.loop = loop
 		result = mp3
+	if result == null and preload("res://scripts/web_packs.gd").enabled(): return null
 	_streams[key] = result
 	return result
 

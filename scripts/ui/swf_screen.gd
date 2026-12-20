@@ -1,4 +1,5 @@
 extends Node2D
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## One original screen built from its generated layout (scenes/swf/<screen>.json, from
 ## tools/convert/layout.py). Every layout node becomes a Node2D whose global transform is
 ## the node's stage matrix, so the screen sits in original stage units and reaches the
@@ -105,6 +106,11 @@ static var _pin_owner := 0
 static var _sources := {}
 static var _cache_lock := Mutex.new()
 static var _fonts := {}
+# No worker threads in the LAN template. Visible requests have priority over
+# speculative work. Drop unstarted work with its screen.
+static var _visible_jobs := []
+static var _background_jobs := {}
+static var _pump_frame := -1
 static var _warm_tasks: Array[int] = []
 ## The actors pack parsed once (`actor_art`); `_actors_task` is its background parse and
 ## `_actors_failed` records a missing or corrupt pack once, so it is not parsed again every
@@ -189,6 +195,7 @@ static func create(screen: StringName, delay := 0) -> Node2D:
 
 
 static func layout_of(screen: StringName) -> Dictionary:
+	if WebPacks.layouts.has(screen): return WebPacks.layouts[screen]
 	return JSON.parse_string(FileAccess.get_file_as_string("res://scenes/swf/%s.json" % screen))
 
 
@@ -573,6 +580,7 @@ func golden_path_of(instance: String) -> String:
 
 ## Another generated screen's manifest (the pack of `screen`), or {} without the local pack.
 static func _manifest_of(screen: StringName) -> Dictionary:
+	if WebPacks.manifests.has(screen): return WebPacks.manifests[screen]
 	var file := PACK % screen
 	if not FileAccess.file_exists(file): return {}
 	return JSON.parse_string(FileAccess.get_file_as_string(file))
@@ -1192,6 +1200,15 @@ func unpin() -> bool:
 
 
 func _exit_tree() -> void:
+	if WebPacks.enabled():
+		for key in _background_jobs.keys():
+			if _background_jobs[key].owner == get_instance_id():
+				_queued.erase(key)
+				_background_jobs.erase(key)
+		for i in range(_visible_jobs.size() - 1, -1, -1):
+			if _visible_jobs[i].owner == get_instance_id():
+				_queued.erase(_visible_jobs[i].key)
+				_visible_jobs.remove_at(i)
 	# The round's screen is gone: its pins stop protecting the cache, and only the failures
 	# it recorded (bounded while it ran) no longer mean anything.
 	unpin()
@@ -1217,8 +1234,10 @@ func _prefetch_job(art: Dictionary) -> Dictionary:
 	var size: Array = art.get("pixel_size", [])
 	var px := _px if _px > 0.0 else pixels_per_unit()
 	if frame_locked or size.size() != 2 or px <= 0.0: return {}
-	var file := ProjectSettings.globalize_path((PACK % screen_name).get_base_dir().path_join(art.file))
-	if not FileAccess.file_exists(file): return {}
+	var file := WebPacks.path((PACK % screen_name).get_base_dir().path_join(art.file))
+	if not FileAccess.file_exists(file):
+		if WebPacks.enabled(): WebPacks.missing[file] = true
+		return {}
 	var origin := Vector2(art.pixel_origin[0], art.pixel_origin[1])
 	var fit := _fit(file, origin, Vector2(size[0], size[1]), float(art.scale), px)
 	return {"file": file, "fit": fit, "key": fit.key, "owner": get_instance_id()}
@@ -1292,6 +1311,9 @@ func _dispatch_prefetch(batch: Array[Dictionary]) -> void:
 		send.append(job)
 	_cache_lock.unlock()
 	if send.is_empty(): return
+	if WebPacks.enabled():
+		for job in send: _background_jobs[job.key] = job
+		return
 	_warm_tasks.append(WorkerThreadPool.add_task(func(): _make_prefetch_batch(send), true))
 
 
@@ -1457,6 +1479,7 @@ func pack() -> Dictionary:
 ## for the frame-locked comparison (timing is not the player's there) and as a last resort
 ## when a round needs the pack before the parse finished.
 static func actor_art(wait := false) -> Dictionary:
+	if WebPacks.enabled(): return WebPacks.actors
 	_actors_lock.lock()
 	var art: Dictionary = _actors_art
 	var failed: bool = _actors_failed
@@ -1710,7 +1733,11 @@ static func _font(family: String, bold: bool) -> Font:
 		var loaded: Array[Font] = []
 		for file in files:
 			var ff := FontFile.new()
-			if ff.load_dynamic_font(ProjectSettings.globalize_path(FONTS.get_base_dir().path_join(file))) == OK: loaded.append(ff)
+			if WebPacks.enabled():
+				ff.data = FileAccess.get_file_as_bytes(FONTS.get_base_dir().path_join(file))
+				loaded.append(ff)
+			elif ff.load_dynamic_font(ProjectSettings.globalize_path(FONTS.get_base_dir().path_join(file))) == OK:
+				loaded.append(ff)
 		if not loaded.is_empty():
 			var primary: FontFile = loaded[0]
 			primary.fallbacks = loaded.slice(1)
@@ -1745,6 +1772,21 @@ func _emit_stage_down(press: int) -> void:
 func _process(delta: float) -> void:
 	_reap_tasks()
 	_pump_prefetch()
+	if WebPacks.enabled() and _pump_frame != Engine.get_process_frames():
+		_pump_frame = Engine.get_process_frames()
+		var until := Time.get_ticks_usec() + 5000
+		while Time.get_ticks_usec() < until:
+			var job: Dictionary
+			if not _visible_jobs.is_empty():
+				job = _visible_jobs.pop_front()
+			elif not _background_jobs.is_empty():
+				for key in _background_jobs:
+					job = _background_jobs[key]
+					break
+				_background_jobs.erase(job.key)
+			else:
+				break
+			_make(job.file, job.fit.w, job.fit.h, job.fit.pads, job.key, job.owner)
 	_show_ready()
 	# A screen made by input (a click) during this frame has not run a frame yet: in the
 	# original, input lands between frames and the next frame is the screen's first.
@@ -2178,7 +2220,7 @@ func _show_ready() -> void:
 func _manifest() -> Dictionary:
 	var file := PACK % screen_name
 	if not FileAccess.file_exists(file): return {}
-	var manifest: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(file))
+	var manifest := _manifest_of(screen_name)
 	if manifest.get("golden_sha256", "") != layout.source.golden_sha256:
 		push_warning("original pack for %s was rendered from another golden; re-run the converter" % screen_name)
 	return manifest
@@ -2229,8 +2271,8 @@ func _add_art(rec: Dictionary, piece: Dictionary, at: int, state: int) -> Dictio
 	# picked robot's head, rendered once on the score screen and placed on both end screens).
 	var base := (PACK % screen_name).get_base_dir()
 	if piece.get("pack") is String: base = "res://original/screens/" + String(piece.pack)
-	var file := ProjectSettings.globalize_path(base.path_join(piece.file))
-	if not FileAccess.file_exists(file): return {}
+	var file := WebPacks.path(base.path_join(piece.file))
+	if not WebPacks.enabled() and not FileAccess.file_exists(file): return {}
 	var size: Array = piece.get("pixel_size", [])
 	var art := {"file": file, "scale": float(piece.scale), "index": at,
 		"size": Vector2(size[0], size[1]) if size.size() == 2 else Vector2.ZERO,
@@ -2352,7 +2394,7 @@ static func _decode(file: String) -> Image:
 	stream.close()
 	if magic.size() < 8 or magic[0] != 0x89 or magic[1] != 0x50 or magic[2] != 0x4e or magic[3] != 0x47:
 		return null
-	var image := Image.load_from_file(file)
+	var image := WebPacks.image(file)
 	if image == null: return null
 	# Premultiplied alpha, so resampling does not bleed the black of transparent pixels
 	# into edges (dark fringes on thin lines).
@@ -2378,6 +2420,10 @@ static func _image(file: String) -> Image:
 ## Resample a piece file to w×h with its pads, into the cache (any thread). `owner` is the
 ## screen whose request made the resample, so a failure is cleared with that screen.
 static func _make(file: String, w: int, h: int, pads: Array, key: String, owner := 0) -> void:
+	if WebPacks.enabled() and not FileAccess.file_exists(file):
+		_queued.erase(key)
+		WebPacks.missing[file] = true
+		return
 	var source := _decode(file) if not _cancel_warm else null
 	if source != null:
 		var image: Image
@@ -2424,12 +2470,13 @@ static func _pinned_bytes_locked() -> int:
 static func _trim_pinned_locked() -> void:
 	# (The pinned set cannot exceed the whole cache, so below the pinned cap there is
 	# nothing to trim: a round pins its images before they are cached.)
-	if _resized_bytes <= PIN_BUDGET: return
+	var limit := 24 * 1024 * 1024 if WebPacks.enabled() else PIN_BUDGET
+	if _resized_bytes <= limit: return
 	var pinned_bytes := _pinned_bytes_locked()
-	if pinned_bytes <= PIN_BUDGET: return
+	if pinned_bytes <= limit: return
 	for priority in [PIN_PRIORITY_NORMAL, PIN_PRIORITY_LAST]:
 		var i := 0
-		while pinned_bytes > PIN_BUDGET and i < _resized_order.size():
+		while pinned_bytes > limit and i < _resized_order.size():
 			var key: String = _resized_order[i]
 			if not _pinned.has(key) or int(_pinned[key]) != priority:
 				i += 1
@@ -2455,7 +2502,7 @@ static func _cache_put(key: String, image: Image) -> void:
 		# Least recently shown first, but never a pinned image (the round's prefetch): the
 		# clip a turn or ride change shows must stay ready.
 		var i := 0
-		while _resized_bytes > ART_BUDGET and i < _resized_order.size():
+		while _resized_bytes > (48 * 1024 * 1024 if WebPacks.enabled() else ART_BUDGET) and i < _resized_order.size():
 			var old: String = _resized_order[i]
 			if _pinned.has(old):
 				i += 1
@@ -2516,7 +2563,15 @@ static func _request(file: String, fit: Dictionary, urgent: bool, owner := 0) ->
 	var known: bool = _queued.has(fit.key) or _resized.has(fit.key)
 	if not known: _queued[fit.key] = true
 	_cache_lock.unlock()
+	if WebPacks.enabled() and urgent and _background_jobs.has(fit.key):
+		_background_jobs.erase(fit.key)
+		known = false
 	if known: return
+	if WebPacks.enabled():
+		var job := {"file": file, "fit": fit, "key": fit.key, "owner": owner}
+		if urgent: _visible_jobs.append(job)
+		else: _background_jobs[fit.key] = job
+		return
 	var w: int = fit.w
 	var h: int = fit.h
 	var pads: Array = fit.pads
@@ -2531,8 +2586,8 @@ static func _request(file: String, fit: Dictionary, urgent: bool, owner := 0) ->
 static func warm(screen: StringName, px: float, owner := 0) -> void:
 	var file := PACK % screen
 	if not FileAccess.file_exists(file) or px <= 0.0: return
-	var manifest: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(file))
-	var base := ProjectSettings.globalize_path(file.get_base_dir())
+	var manifest := _manifest_of(screen)
+	var base := WebPacks.path(file.get_base_dir())
 	var jobs := []
 	for piece in manifest.get("pieces", {}).values(): jobs.append([int(piece.get("index", 0)), piece])
 	for source in ["states", "frames"]:
@@ -2544,6 +2599,16 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 		for seq in by_frame.values():
 			for at in seq.frames: jobs.append([int(at), seq.frames[at]])
 	jobs.sort_custom(func(a, b): return a[0] < b[0])
+	if WebPacks.enabled():
+		for job in jobs:
+			var piece: Dictionary = job[1]
+			var size: Array = piece.get("pixel_size", [])
+			var path := base.path_join(piece.file).simplify_path()
+			if size.size() != 2 or not FileAccess.file_exists(path): continue
+			var fit := _fit(path, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]),
+				Vector2(size[0], size[1]), float(piece.scale), px)
+			_request(path, fit, false, owner)
+		return
 	_warm_tasks.append(WorkerThreadPool.add_task(func():
 		for job in jobs:
 			if _cancel_warm: return
@@ -2709,6 +2774,11 @@ func _hit_released(node: Node2D, hover, hit: Control) -> void:
 
 ## A controller screen's mouse event on instance `instance` (see SwfEvents).
 func _hit_event(instance: String, kind: StringName) -> void:
+	if WebPacks.enabled() and screen_name == &"character" and kind == &"click":
+		var icon := instance.get_file()
+		if icon.begins_with("robotIcon") and icon != "robotIcon0" and not WebPacks.mounted.has(icon):
+			if not await WebPacks.active.prepare([icon]): return
+			if not is_inside_tree(): return
 	mouse_event.emit(instance, kind)
 
 

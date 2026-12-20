@@ -1,4 +1,4 @@
-"""Build the LAN base without touching the working project's imports or presets."""
+"""Build the LAN game without touching the working project's imports or presets."""
 import argparse
 import hashlib
 import json
@@ -55,7 +55,7 @@ def templates(cache):
     return cache
 
 
-def build(out=OUT, cache=CACHE):
+def build(out=OUT, cache=CACHE, original=ROOT / "original"):
     out = local(out)
     folder = templates(local(cache))
     release, debug = [json.dumps(str(folder / n), ensure_ascii=False) for n in NAMES]
@@ -113,23 +113,25 @@ html/canvas_resize_policy=2
                       *(project / "scenes/swf").glob("*.json")]:
             if asset.read_bytes() not in pck:
                 raise ValueError(f"Missing raw data: {asset}")
+        subprocess.run(["python3", ROOT / "tools/web/pack_inventory.py", original,
+                        dist / "packs", "--godot", engine, "--log", work / "godot.log"],
+                       cwd=ROOT, check=True)
         out.mkdir(parents=True, exist_ok=True)
-        for file in sorted(dist.iterdir()):
-            print(file.name, file.stat().st_size, "bytes")
-            file.replace(out / file.name)
         packs = out / "packs"
-        if packs.is_symlink() or (packs / "README.md").is_symlink():
+        if packs.is_symlink():
             raise ValueError("packs must be a local directory")
         packs.mkdir(exist_ok=True)
-        (packs / "README.md").write_text(
-            "Place generated art packs here. Fetch /packs/<name>.pck from this origin, "
-            "save to user:// and mount with ProjectSettings.load_resource_pack before use. "
-            "Base exports preserve existing packs. Never serve the raw original tree.\n")
+        for file in (dist / "packs").iterdir():
+            file.replace(packs / file.name)
+        for file in sorted(dist.glob("index.*")):
+            print(file.name, file.stat().st_size, "bytes")
+            file.replace(out / file.name)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--templates-cache", type=Path, default=CACHE)
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--original", type=Path, default=ROOT / "original")
     args = parser.parse_args()
-    build(args.out, args.templates_cache)
+    build(args.out, args.templates_cache, args.original)

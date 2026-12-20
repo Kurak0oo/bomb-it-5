@@ -24,6 +24,7 @@ extends Node2D
 ## stage that draws nothing, so it receives frames.
 
 const AvmRandom = preload("res://scripts/simulation/avm_random.gd")
+const WebPacks = preload("res://scripts/web_packs.gd")
 const PACK := "res://original/screens/%s/manifest.json"
 const FPS := 35.0
 ## Ruffle `Timers::TIMER_SCALE`: timer times are kept in microseconds.
@@ -207,10 +208,10 @@ func _fall_snow_frames() -> Array:
 	var file := PACK % screen_name
 	var entry: Dictionary = {}
 	if FileAccess.file_exists(file):
-		var manifest = JSON.parse_string(FileAccess.get_file_as_string(file))
+		var manifest = WebPacks.manifest(file)
 		if manifest is Dictionary: entry = manifest.get("effects", {}).get("FallSnow", {})
 	for frame_file in entry.get("frames", []):
-		var image := Image.load_from_file(file.get_base_dir().path_join(frame_file))
+		var image := WebPacks.image(file.get_base_dir().path_join(frame_file))
 		if image != null: frames.append(image)
 	if frames.is_empty():
 		# No pack: one outlined 25x25 frame, so the effect still shows where it runs.

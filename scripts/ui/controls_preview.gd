@@ -1,4 +1,5 @@
 extends Control
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The Controls tab's TRY IT HERE box (checkpoint 6, C6-S2, #95; owner's decision 2026-12-16:
 ## preview only). A window onto the real Candy Factory map: its recorded arcade round's top
 ## rows (`board.rounds["candy_factory/arcade"]`), every wall, prop and box where the original
@@ -335,13 +336,13 @@ func _draw_frame() -> void:
 func _texture(file: String) -> Texture2D:
 	if file == "": return null
 	if _textures.has(file): return _textures[file]
-	var path := ProjectSettings.globalize_path(GAME_PACK + file)
-	var image := Image.load_from_file(path) if FileAccess.file_exists(path) else null
+	var path := WebPacks.path(GAME_PACK + file)
+	var image := WebPacks.image(path) if FileAccess.file_exists(path) else null
 	var tex: Texture2D = null
 	if image != null:
 		image.convert(Image.FORMAT_RGBA8)
 		image.premultiply_alpha()
 		image.generate_mipmaps()
 		tex = ImageTexture.create_from_image(image)
-	_textures[file] = tex
+	if tex != null or not WebPacks.enabled(): _textures[file] = tex
 	return tex

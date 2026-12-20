@@ -39,6 +39,7 @@ func restore_draft() -> void:
 
 
 func import_image(id: String, path: String) -> String:
+	if OS.has_feature("web"): return "Unavailable on web."
 	if Catalog.find(id).is_empty(): return "Unknown component."
 	var resolved := ProjectSettings.globalize_path(path).replace("\\", "/")
 	var research := ProjectSettings.globalize_path("res://.scratch/edition-5-research").replace("\\", "/")
@@ -240,6 +241,7 @@ func _notify() -> void:
 
 
 func _write(path: String) -> Error:
+	if OS.has_feature("web"): return ERR_UNAVAILABLE
 	var absolute := ProjectSettings.globalize_path(path)
 	var error := DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
 	if error != OK: return error

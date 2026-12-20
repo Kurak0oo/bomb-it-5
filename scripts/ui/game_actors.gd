@@ -1,4 +1,5 @@
 extends RefCounted
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The round's moving actors on the generated gameplay screen (checkpoint 4, slice b): each
 ## robot, bomb and blast drawn with the original's library clips (original/screens/game/
 ## actors/, record_screen.py actors) at their registration points, on the row layers of the
@@ -190,11 +191,11 @@ func _init(screen: Node2D, board: RefCounted, looks: Array = []) -> void:
 	_art = board.actor_art
 	_looks = looks
 	_refresh_art_tables()
-	var items := ProjectSettings.globalize_path("res://original/screens/game/items/items.json")
+	var items := WebPacks.path("res://original/screens/game/items/items.json")
 	if FileAccess.file_exists(items):
 		_item_art = JSON.parse_string(FileAccess.get_file_as_string(items)).get("items", {})
 	# The modes' own pickups (record_screen.py modes: Pac-Man's CoinProp, from its round).
-	var modes := ProjectSettings.globalize_path("res://original/screens/game/modes/manifest.json")
+	var modes := WebPacks.path("res://original/screens/game/modes/manifest.json")
 	if FileAccess.file_exists(modes):
 		_item_art.merge(JSON.parse_string(FileAccess.get_file_as_string(modes)).get("items", {}), true)
 

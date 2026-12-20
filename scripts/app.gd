@@ -6,6 +6,7 @@ extends Control
 ## score screen with a recorded capture's points; `--screen game_over` / `game_win`: the end
 ## screens with their recorded final score).
 
+const WebPacks = preload("res://scripts/web_packs.gd")
 const Game = preload("res://scripts/game.gd")
 const Session = preload("res://scripts/session.gd")
 const StageSets = preload("res://scripts/simulation/stage_sets.gd")
@@ -111,6 +112,7 @@ var _robots_made := {"done": true}
 
 
 func _ready() -> void:
+	if WebPacks.enabled(): add_child(WebPacks.new())
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	skin = VisualSkin.new()
 	store = SaveStore.new(save_path)
@@ -183,12 +185,14 @@ func _draw() -> void:
 ## `UILoading` after loading: PLAY opens the main menu. Both screens open as many frames
 ## late as the original (recorded with their timelines).
 func show_title() -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["title"]): return
 	_end_game()
 	var timeline = SwfScreen.layout_of(&"title").get("timeline")
 	var swf := _swf_page(&"title", int(timeline.opened_frame) if timeline is Dictionary else 0)
 	swf.action.connect(func(name: StringName): if name == &"play": show_main_menu(true))
 	# Decode the menu's art in the background now, so PLAY (and every later return to the
 	# menu) does not wait on disk.
+	if WebPacks.enabled(): return
 	(func(): SwfScreen.warm(&"menu", swf.pixels_per_unit())).call_deferred()
 
 
@@ -196,6 +200,7 @@ func show_title() -> void:
 ## music switches. The portal's MORE GAMES, promo strip, "Add to your site" and language
 ## bar are removed by owner edits (tools/convert/owner_edits.json).
 func show_main_menu(from_title := false) -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["menu"]): return
 	_end_game()
 	var timeline = SwfScreen.layout_of(&"menu").get("timeline")
 	var delay: int = int(timeline.opened_after_input) if from_title and timeline is Dictionary else 0
@@ -298,6 +303,7 @@ func show_how_to_play(page_name: StringName = &"controls") -> void:
 	if page_name == &"power_ups":
 		show_power_ups()
 		return
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["controls"]): return
 	_end_game()
 	store.load_file()
 	var swf := _swf_page(&"controls", _open_delay(&"controls"))
@@ -307,6 +313,10 @@ func show_how_to_play(page_name: StringName = &"controls") -> void:
 ## The phone Settings hub (C6-S1, scripts/ui/settings_hub.gd) over the controls page's own
 ## background, covering the window (C6-M1); the page's own panel and buttons are hidden.
 func show_settings_hub(tab: StringName = &"controls", guide_part: StringName = &"basics") -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(
+			["controls", "settings", "powerups", "menu", "candy_factory", "actors"],
+			[{"robot": session.robot, "body": session.body, "hat": session.hat}],
+			GameActors.resolve_look_key): return
 	_end_game()
 	store.load_file()
 	var swf := _swf_page(&"controls", _open_delay(&"controls"))
@@ -332,6 +342,7 @@ func show_settings_hub(tab: StringName = &"controls", guide_part: StringName = &
 
 
 func show_power_ups() -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["powerups"]): return
 	_end_game()
 	var swf := _swf_page(&"powerups", _open_delay(&"powerups"))
 	swf.set_meta("controller", PowerUpsUI.new(swf, self))
@@ -446,6 +457,7 @@ func _leave_guide() -> void:
 
 
 func show_settings() -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["settings"]): return
 	_end_game()
 	var swf := _swf_page(&"settings", _open_delay(&"settings"))
 	# `GameSettingsUI`, ported: it drives the screen's clips and writes the session.
@@ -460,6 +472,7 @@ func _set_mode(mode: StringName) -> void:
 ## `CharacterSelectUI` + `ClothesPanel`, ported: robots, outfits and hats on the original
 ## screen; START begins the session, BACK returns to Game Settings.
 func show_character_select() -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["character"]): return
 	_end_game()
 	var swf := _swf_page(&"character", _open_delay(&"character"))
 	swf.set_meta("controller", CharacterSelectUI.new(swf, self))
@@ -528,6 +541,11 @@ func _start_level() -> void:
 	game.recorded_board = recorded_round
 	recorded_round = {}
 	game.play_level()
+	if WebPacks.enabled():
+		var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
+		if game.stage_set != &"cinema": packs.append(String(game.stage_set))
+		if not await WebPacks.active.prepare(packs, game.get_snapshot().actors.values(),
+				GameActors.resolve_look_key): return
 	_game_screen(recorded)
 	current = &"playing"
 	queue_redraw()
@@ -725,7 +743,7 @@ func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:
 	# (`onePScore`, which also unlocks the looks the total reached); after the last heart
 	# `gameOver(GAME_OVER)` replaces it at once, so the Game Over screen takes the delay.
 	if result == Session.Result.GAME_OVER:
-		show_score(snapshot)
+		await show_score(snapshot)
 		show_end(false, delay)
 	else:
 		show_score(snapshot, delay)
@@ -735,6 +753,7 @@ func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:
 ## (and Space), DRESS UP, and the unlock tip when the total unlocks looks, on the
 ## generated original screen. The round stays loaded, hidden, for RESTART and NEXT.
 func show_score(snapshot: Dictionary, delay := 0) -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["score"]): return
 	if is_instance_valid(game): game.visible = false
 	var swf := _swf_page(&"score", delay)
 	var round_state := {"personalPlayers": [OnePScoreUI.personal_player(snapshot, session)]}
@@ -862,6 +881,7 @@ func _continue() -> void:
 ## controller destroyed. TRY AGAIN (`backHandle`) returns to Game Settings. Without a score
 ## screen (a development launch) the session total stands in for `total`.
 func show_end(won: bool, delay := -1) -> void:
+	if WebPacks.enabled() and not await WebPacks.active.prepare(["game_win" if won else "game_over", "score"]): return
 	_end_game()  # this.game.dispose()
 	var swf_score = screen.get_child(0) if is_instance_valid(screen) and screen.get_child_count() > 0 else null
 	var score_ui = swf_score.get_meta("controller") if swf_score is SwfScreen and current == &"score" and swf_score.has_meta("controller") else null

@@ -1,4 +1,5 @@
 extends Node2D
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The fixed stick and the bomb button drawn over the gameplay screen in the phone layout
 ## (checkpoint 6, C6-T2, #95; owner's pick 2026-12-16: option A of
 ## .scratch/c6/design/C6-T2-options.png). Not in the original, which is played by keyboard.
@@ -95,10 +96,10 @@ static func bomb_image() -> Image:
 		_bomb_image_missing = SwfScreen.actor_art_failed()
 		return null
 	var first: Dictionary = actors.get("played", {}).get("bomb0", {}).get("0", {})
-	var path := ProjectSettings.globalize_path(SwfScreen.ACTORS_PACK.get_base_dir().get_base_dir().path_join(String(first.get("file", ""))))
-	var image := Image.load_from_file(path) if first.has("file") and FileAccess.file_exists(path) else null
+	var path := WebPacks.path(SwfScreen.ACTORS_PACK.get_base_dir().get_base_dir().path_join(String(first.get("file", ""))))
+	var image := WebPacks.image(path) if first.has("file") and FileAccess.file_exists(path) else null
 	if image == null:
-		_bomb_image_missing = true
+		_bomb_image_missing = not WebPacks.enabled()
 		return null
 	image.convert(Image.FORMAT_RGBA8)
 	# Premultiplied before resampling, so transparent black does not bleed into the edge.

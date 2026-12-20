@@ -1,4 +1,5 @@
 extends Control
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The Settings hub's GUIDE tab (checkpoint 6, C6-S4, #95; the owner's mockup 03-Guide), in
 ## three parts:
 ## - BASICS: DRAG TO MOVE and TAP TO DROP, each a card showing a window of the real Candy
@@ -151,13 +152,13 @@ func _wrapped(value: String, box: Rect2, font_size: int) -> void:
 ## "pieces" (the piece itself) or "frames" (its frame `frame`).
 static func _pack_texture(pack: String, kind: String, path: String, frame: String) -> Texture2D:
 	if not FileAccess.file_exists(pack): return null
-	var manifest = JSON.parse_string(FileAccess.get_file_as_string(pack))
+	var manifest = WebPacks.manifest(pack)
 	if not manifest is Dictionary: return null
 	var art = manifest.get(kind, {}).get(path)
 	if art is Dictionary and frame != "": art = art.get(frame)
 	if not art is Dictionary: return null
-	var file := ProjectSettings.globalize_path(pack.get_base_dir().path_join(String(art.file)))
-	var image := Image.load_from_file(file) if FileAccess.file_exists(file) else null
+	var file := WebPacks.path(pack.get_base_dir().path_join(String(art.file)))
+	var image := WebPacks.image(file) if FileAccess.file_exists(file) else null
 	if image == null: return null
 	image.convert(Image.FORMAT_RGBA8)
 	image.generate_mipmaps()

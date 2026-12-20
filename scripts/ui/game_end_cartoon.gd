@@ -1,4 +1,5 @@
 extends RefCounted
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The round's end cartoon on the generated gameplay screen: a port of
 ## `zlong.bombit5.ui.GameEndCartoon`, driven by the simulation's ending (display side only).
 ##
@@ -35,7 +36,7 @@ func _init(screen: Node2D, hud_path: String) -> void:
 	_screen = screen
 	_hud_path = hud_path
 	_host = hud_path.get_base_dir()
-	var file := ProjectSettings.globalize_path(CARTOONS)
+	var file := WebPacks.path(CARTOONS)
 	if FileAccess.file_exists(file):
 		_art = JSON.parse_string(FileAccess.get_file_as_string(file)).get("cartoons", {})
 

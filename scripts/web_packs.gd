@@ -1,0 +1,148 @@
+extends CanvasLayer
+## One serial transition at a time. Keep the pack files for the lifetime of the VFS.
+static var test_root := ""
+static var active: Node
+static var actors := {}
+static var layouts := {}
+static var manifests := {}
+static var mounted := {}
+static var missing := {}
+var busy := false
+var label := Label.new()
+
+
+static func enabled() -> bool:
+	return OS.has_feature("web") or not test_root.is_empty()
+
+
+static func path(file: String) -> String:
+	return file.simplify_path() if enabled() else ProjectSettings.globalize_path(file)
+
+
+static func manifest(file: String) -> Variant:
+	var screen := StringName(file.get_base_dir().get_file())
+	if manifests.has(screen): return manifests[screen]
+	return JSON.parse_string(FileAccess.get_file_as_string(file))
+
+
+static func image(file: String) -> Image:
+	if not enabled(): return Image.load_from_file(file)
+	var result := Image.new()
+	if result.load_png_from_buffer(FileAccess.get_file_as_bytes(file)) == OK: return result
+	return null
+
+
+func _ready() -> void:
+	active = self
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	layer = 100
+	var cover := ColorRect.new()
+	cover.color = Color(0, 0, 0, 0.7)
+	add_child(cover)
+	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cover.add_child(label)
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hide()
+
+
+func _exit_tree() -> void:
+	if busy: get_tree().paused = false
+	layouts.clear()
+	manifests.clear()
+	active = null
+
+
+func _download(name: String, dest: String) -> bool:
+	var http := HTTPRequest.new()
+	add_child(http)
+	http.timeout = 90
+	http.download_file = dest
+	var origin: String = JavaScriptBridge.eval("location.origin")
+	var ok := false
+	if http.request(origin + "/packs/" + name + ".pck") == OK:
+		var reply: Array = await http.request_completed
+		ok = reply[0] == HTTPRequest.RESULT_SUCCESS and reply[1] == 200
+	http.queue_free()
+	return ok
+
+
+func _mount(name: String) -> bool:
+	if mounted.has(name): return true
+	var local := not test_root.is_empty()
+	var file := (test_root if local else "user://").path_join(name + ".pck")
+	while true:
+		var fetched := FileAccess.file_exists(file) if local else await _download(name, file)
+		if fetched and ProjectSettings.load_resource_pack(file): break
+		if local:
+			missing[name] = true
+			return false
+		label.text = "Retrying " + name + "…"
+		await get_tree().create_timer(2.0).timeout
+	label.text = "Loading…"
+	mounted[name] = true
+	await get_tree().process_frame
+	if name == "actors" or name.begins_with("look_"):
+		var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+			"res://original/screens/game/actors/%s.json" % ("index" if name == "actors" else name)))
+		if name == "actors":
+			actors = data
+		else:
+			for cls in data:
+				actors.robots[cls].looks.merge(data[cls], true)
+		await get_tree().process_frame
+	return true
+
+
+## Resolve against the complete key index, including clips with no body or hat.
+static func looks_for(seats: Array, resolve: Callable) -> Array:
+	var names := {}
+	for seat in seats:
+		var robot := "r%d" % int(seat.robot)
+		for cls: String in actors.robots:
+			if not cls.begins_with("_" + robot + "_"): continue
+			var clip: Dictionary = actors.robots[cls]
+			var body := int(seat.get("body", 0))
+			var hat := int(seat.get("hat", 0))
+			for key: String in [resolve.call(clip, body, hat),
+					resolve.call(clip, body if clip.body else -1, hat if clip.hat else -1)]:
+				if clip.looks.has(key):
+					names["look_" + robot + "_" + key.replace("|", "_")] = true
+	return names.keys()
+
+
+func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
+	if busy: return false
+	busy = true
+	label.text = "Loading…"
+	show()
+	get_tree().paused = true
+	await get_tree().process_frame
+	var ok := true
+	for name in ["common"] + names:
+		if not await _mount(name):
+			ok = false
+			break
+	if ok and not seats.is_empty():
+		for name in looks_for(seats, resolve):
+			if not await _mount(name):
+				ok = false
+				break
+	# Parse each screen once before synchronous constructors, yielding between tables.
+	if ok and not String(names[0]).begins_with("robotIcon"):
+		layouts.clear()
+		manifests.clear()
+		for name in names:
+			var layout := "res://scenes/swf/%s.json" % name
+			if not FileAccess.file_exists(layout): continue
+			layouts[StringName(name)] = JSON.parse_string(FileAccess.get_file_as_string(layout))
+			await get_tree().process_frame
+			var manifest := "res://original/screens/%s/manifest.json" % name
+			if not FileAccess.file_exists(manifest): continue
+			manifests[StringName(name)] = JSON.parse_string(FileAccess.get_file_as_string(manifest))
+			await get_tree().process_frame
+	get_tree().paused = false
+	hide()
+	busy = false
+	return ok

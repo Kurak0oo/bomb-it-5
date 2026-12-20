@@ -1,4 +1,5 @@
 extends RefCounted
+const WebPacks = preload("res://scripts/web_packs.gd")
 ## The map's display on the generated gameplay screen (scenes/swf/game.json, `board`):
 ## every box and board feature of the round, laid out as the original does, on the row
 ## layers the layout keeps as groups (`Game.displayReInit`).
@@ -515,7 +516,7 @@ var _mode_tick := 0
 func _flags(snapshot: Dictionary, step := true) -> void:
 	if StringName(snapshot.get("mode", &"")) != &"green_zone": return
 	if _mode_art.is_empty():
-		var file := ProjectSettings.globalize_path(MODES_PACK)
+		var file := WebPacks.path(MODES_PACK)
 		if FileAccess.file_exists(file): _mode_art = JSON.parse_string(FileAccess.get_file_as_string(file))
 	var state: Dictionary = snapshot.get("mode_state", {})
 	var cell = state.get("flag")
