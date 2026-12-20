@@ -1,0 +1,52 @@
+#!/usr/bin/python3 -I
+"""Start an isolated Codex App Server for the DevSpace codex-ds provider only."""
+import os, secrets, runpy, sys
+from pathlib import Path
+
+BIN='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+args=sys.argv[1:]
+if args in (['--version'],['app-server','--help']):os.execv(BIN,[BIN]+args)
+if args!=['app-server']:sys.exit('Use DevSpace ds-explorer')
+os.umask(0o077)
+sys.path.append(str(Path.home()/'Library/Python/3.9/lib/python/site-packages'))
+import yaml
+
+def api_key():
+    def lookup(d):
+        if isinstance(d,dict):
+            if 'OPENCODE_GO_API_KEY' in d:return d['OPENCODE_GO_API_KEY']
+            for v in d.values():
+                found=lookup(v)
+                if found:return found
+    k=lookup(yaml.safe_load((Path.home()/'.dsh/.credentials.yaml').read_bytes()))
+    if not isinstance(k,str) or not k:sys.exit('Missing local OpenCode Go credential')
+    return k
+
+worker=runpy.run_path(str(Path(__file__).resolve().with_name('codex-worker')))
+home,env=worker['isolated']('codex-ds')
+config=home/'config.toml'
+settings='''model = "deepseek-v4.1-flash"
+model_provider = "opencode-go"
+sandbox_mode = "read-only"
+approval_policy = "never"
+web_search = "disabled"
+[features]
+multi_agent = false
+shell_snapshot = false
+[shell_environment_policy]
+inherit = "none"
+set = {PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"}
+[model_providers.opencode-go]
+name = "OpenCode Go"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+env_key = "OPENCODE_GO_API_KEY"
+wire_api = "responses"
+'''
+if not config.exists():
+    tmp=home/('config-'+secrets.token_hex(8))
+    tmp.write_text(settings)
+    os.replace(tmp,config)
+if config.is_symlink() or config.read_text()!=settings:
+    sys.exit('Unexpected DeepSeek provider configuration')
+env['OPENCODE_GO_API_KEY']=api_key()
+os.execve(BIN,[BIN]+args,env)

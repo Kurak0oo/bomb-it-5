@@ -1,0 +1,9 @@
+{
+  "implementation": "codex",
+  "ui": "codex",
+  "test": "codex",
+  "diagnosis": "codex",
+  "optimization": "codex",
+  "support": "ds-explorer",
+  "language": "codex"
+}

@@ -1,0 +1,7 @@
+{
+  "candidate": "COPY_FROM_REVIEW",
+  "reviewer": "actual different reviewer model",
+  "evidence": "REPLACE_WITH_REVIEW_EVIDENCE",
+  "gate": "pass",
+  "objective": "pass"
+}

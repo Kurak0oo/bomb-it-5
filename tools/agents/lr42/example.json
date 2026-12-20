@@ -1,0 +1,14 @@
+{
+  "id": "EXAMPLE-1",
+  "family": "example",
+  "role": "implementation",
+  "objective": "Reject whitespace-only inputs. Preserve valid values and add the focused regression.",
+  "files": ["src/parser.py", "tests/test_blank.py"],
+  "scratch": [],
+  "protected": ["tests/test_valid.py"],
+  "gate": {
+    "commands": ["python3 -B -m unittest tests.test_blank tests.test_valid"],
+    "pass": "Blank input is rejected and existing valid input tests pass.",
+    "produces": []
+  }
+}

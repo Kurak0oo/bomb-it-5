@@ -1,0 +1,769 @@
+#!/usr/bin/python3
+"""Projectstar LR4.2 local coordinator. No implicit agent calls, merges or gate execution."""
+import secrets, argparse, datetime, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+from contextlib import contextmanager
+from pathlib import Path
+os.umask(0o077)
+HERE=Path(__file__).resolve().parent
+ROOT=Path.cwd().resolve()
+STORE=ROOT/'.scratch/lr4'
+ROLES=json.loads((HERE/'roles.json').read_text())
+RULES=['AGENTS.md','docs/agents/orchestration.md','docs/agents/worker.md']
+def need(ok,why):
+    if not ok: raise ValueError(why)
+def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+def js(obj): return json.dumps(obj,ensure_ascii=False,sort_keys=True)
+def output(obj): print(json.dumps(obj,ensure_ascii=False,indent=2))
+def git(*args,at=ROOT):
+    return subprocess.check_output(['git',*args],cwd=at,text=True).strip()
+def read(p): return p.read_text() if p.is_file() else ''
+def digest(s): return hashlib.sha256(s.encode()).hexdigest()
+def safeid(s):
+    need(isinstance(s,str) and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}',s),'invalid ID')
+    return s
+def folder(id): return STORE/safeid(id)
+def inbox(id): return ROOT/'.scratch/inbox'/(safeid(id)+'.md')
+def atomic(p,obj):
+    with tempfile.NamedTemporaryFile('w',dir=p.parent,delete=False) as f: f.write(js(obj)+'\n')
+    os.replace(f.name,p)
+def local_file(p,mode='a'):
+    fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_APPEND if mode=='a' else os.O_EXCL),0o600)
+    if not p.is_file() or os.fstat(fd).st_nlink!=1:
+        os.close(fd)
+        raise ValueError('unsafe local file')
+    return os.fdopen(fd,mode)
+def append(p,line):
+    need(not p.is_symlink(),'refusing symbolic link')
+    with local_file(p) as f: f.write(line+'\n')
+@contextmanager
+def locked():
+    for p in (ROOT/'.scratch',STORE,ROOT/'.scratch/inbox'):
+        need(not p.is_symlink(),'refusing symbolic link')
+        p.mkdir(exist_ok=True)
+    with local_file(STORE/'.lock') as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        yield
+def load(id):
+    p=folder(id)
+    need(not p.is_symlink() and not (p/'state.json').is_symlink() and p.resolve()==p,'invalid state path')
+    d=json.loads((p/'state.json').read_text())
+    need(d['id']==id,'state mismatch')
+    return d
+def tasks(): return [load(p.parent.name) for p in sorted(STORE.glob('*/state.json'))]
+METRICS=('model_calls','tool_calls','input_tokens','cached_input_tokens','output_tokens','duration_s')
+def measure(t,e):
+    u=t.setdefault('usage',{})
+    if e.get('type')=='tool_started':u['tool_calls']=u.get('tool_calls',0)+1
+    payload=e.get('usage') or e.get('tokenUsage') or {}
+    if isinstance(payload,dict):
+        for k in ('model_calls','input_tokens','cached_input_tokens','output_tokens'):
+            v=payload.get(k)
+            if type(v)==int and v>=0:u[k]=v;u['source']='provider'
+    if e.get('type')=='turn_completed' and e.get('at') and t.get('started'):
+        try:u['duration_s']=max(0,round((timestamp(e['at'])-timestamp(t['started'])).total_seconds(),3))
+        except (AttributeError,ValueError,TypeError):pass
+    if e.get('type')=='turn_completed' and not e.get('droppedEvents'):
+        u.setdefault('tool_calls',0)
+def timestamp(s):
+    return datetime.datetime.fromisoformat(s.replace('Z','+00:00'))
+def finish_usage(t):
+    u=t.setdefault('usage',{})
+    for k in METRICS:u.setdefault(k,None)
+    if u['duration_s'] is None and t.get('started'):
+        try:u['duration_s']=max(0,(timestamp(now())-timestamp(t['started'])).total_seconds())
+        except (ValueError,TypeError,AttributeError):pass
+def metered(rows,events):
+    # A new native LR4.2 assignment owns a single session. Count distinct increments.
+    calls={}
+    for x in rows:
+        p=x.get('payload',{})
+        if x.get('type')!='event_msg' or p.get('type')!='token_count':continue
+        info=p.get('info') or {}
+        total=info.get('total_token_usage') or {}
+        if total.get('total_tokens') and info.get('last_token_usage'):
+            calls[total['total_tokens']]=info['last_token_usage']
+    u={'tool_calls':sum(e['type']=='tool_started' for e in events),'model_calls':len(calls) or None}
+    for k in ('input_tokens','cached_input_tokens','output_tokens'):
+        u[k]=sum(v[k] for v in calls.values()) if calls and all(type(v.get(k))==int for v in calls.values()) else None
+    return u
+def local_usage(t):
+    import sqlite3
+    need(managed(t),'Mac import only for DevSpace tasks')
+    def connect(name):return sqlite3.connect((Path.home()/name).as_uri()+'?mode=ro',uri=True)
+    db=connect('.local/share/devspace/devspace.sqlite')
+    rows=db.execute('SELECT t.id,t.turn_id,t.created_at,t.completed_at,s.provider_session_id FROM local_agent_turns t JOIN local_agent_sessions s ON s.id=t.agent_id WHERE s.workspace_root=? AND s.id=?',(str(ROOT),t['agent'])).fetchall()
+    need(len(rows)==1 and rows[0][1]==t['turn'],'single-turn session required')
+    row,_,start,end,sid=rows[0]
+    ev=db.execute('select type from local_agent_turn_events where turn_row_id=?',(row,))
+    home=Path.home()
+    provider='codex' if native(t) else 'codex-ds'
+    roots=[home/'.devspace/worker-homes'/provider]
+    if native(t):roots.append(home/'.codex')
+    for root in roots:
+        index=root/'state_5.sqlite'
+        if not index.is_file():continue
+        c=connect(index)
+        path=c.execute('select rollout_path from threads where id=?',(sid,)).fetchone()
+        c.close()
+        if not path:continue
+        rollout=Path(path[0])
+        need(rollout.resolve()==rollout and any(rollout.is_relative_to(root/d) for d in ('sessions','archived_sessions')),'invalid worker rollout path')
+        with rollout.open() as f:u=metered((json.loads(line) for line in f),({'type':r[0]} for r in ev))
+        break
+    else:raise ValueError('missing local session')
+    u.update(source='mac-single-turn',duration_s=round((timestamp(end)-timestamp(start)).total_seconds(),3))
+    t['usage']=u
+
+def save(t,state):
+    if state in ('delivered','failed') and t.get('protocol')=='LR4.2':finish_usage(t)
+    t['state']=state
+    t['updated']=now()
+    p=folder(t['id'])
+    atomic(p/'state.json',t)
+    append(p/'history.jsonl',js(t))
+def revision():
+    return digest(''.join(digest((ROOT/x).read_text()) for x in RULES)+digest(js(ROLES))+digest(Path(__file__).read_text()))
+def dirty():
+    return [r for r in RULES if git('status','--porcelain','--',r) or '## LR4.2 routing override' not in read(ROOT/r)]
+def verify(t):
+    need(not dirty(),'uncommitted or missing LR4.2 rules: '+', '.join(dirty()))
+    need(t['rules']==revision(),'rule version changed, re-plan')
+    need(t['base']==git('rev-parse','HEAD'),'HEAD changed, re-plan against current base')
+    need(t.get('transport')==t['plan'].get('transport','devspace' if t['provider']=='ds-explorer' else 'native'),'transport mismatch')
+    need(t['seal']==seal(t) and t['prompt']==render(t),'assignment changed')
+    need(t['plan']['id']==t['id'] and t['plan']['family']==t['family'],'plan identity mismatch')
+def seal(t): return digest(js([t[k] for k in ['plan','base','rules','prompt','provider','id','attempt']]))
+def validate(d):
+    transport=d.get('transport','devspace' if d.get('role')=='support' else 'native')
+    need(transport in (['devspace'] if d.get('role')=='support' else ['native','cli']),'invalid transport')
+    if transport=='native':
+        need(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',d.get('model','gpt-6.3-astra')),'invalid model')
+        need(d.get('effort','medium') in ['low','medium','high','xhigh','max','ultra','persistent'],'invalid effort')
+    else:need('model' not in d and 'effort' not in d,'model and effort apply to native plans only')
+    for k in ['id','family','role']: safeid(d[k])
+    need(d['role'] in ROLES,'unknown role')
+    need(not set(d).intersection(('prior_attempts','plan')),'remove prior_attempts and plan, use objective')
+    need(text_value(d['objective']),'missing objective')
+    need(type(d.get('smoke',False)) is bool,'invalid smoke')
+    need(not d.get('smoke') or d['files'],'post-merge smoke needs source changes')
+    for key in ('files','scratch','protected'):
+        paths=d[key]
+        need(isinstance(paths,list),'expected path list')
+        for x in paths:
+            need(valid_path(x),'use exact safe relative paths: '+repr(x))
+        need(len({x.casefold() for x in paths})==len(paths),'duplicate paths')
+    for x in d['files']:
+        need(not any(overlap(x,p) for p in d['protected']+RULES),'protected path '+x)
+        if x.casefold().startswith(('scripts/ui/','scripts/art/','scenes/','tests/goldens/','tools/convert/record_screen.py')):
+            need(d['role']=='ui','UI role required')
+        if x.casefold().startswith('tests/goldens/'):need(text_value(d.get('reference_decision')),'explicit golden decision required')
+        if d['role']=='diagnosis':need(x.startswith('tests/') and not (ROOT/x).exists(),'diagnosis permits a new check only')
+        if d['role']=='language':need(x.endswith(('.md','.txt','.po','.csv')),'language files only')
+    if d['role']=='support':
+        need(ROLES[d['role']]=='ds-explorer' and not d['files'] and not d['scratch'],'support must be read-only')
+    else:need(ROLES[d['role']]=='codex','engineering requires Codex')
+    allowed=set(d['files'])|scratch_names(d)
+    for x in allowed:
+        need(not any(overlap(x,y) for y in allowed if y!=x),'output path conflict')
+    units=d.get('units',[])
+    need(isinstance(units,list),'units must be a list')
+    ids=set()
+    for u in units:
+        need(isinstance(u,dict) and set(u)=={'id','outcome','gate'},'unit needs id, outcome, gate')
+        need(safeid(u['id']) not in ids and text_value(u['outcome']),'invalid unit')
+        ids.add(u['id'])
+    for item in [d]+units:
+        if d['role']=='support' and 'gate' not in item:continue
+        gate=item['gate']
+        need(isinstance(gate,dict),'structured gate required')
+        need(isinstance(gate.get('commands'),list) and gate['commands'] and all(map(text_value,gate['commands'])),'missing gate commands')
+        need(text_value(gate.get('pass')) and isinstance(gate.get('produces'),list),'gate requires pass and produces')
+        for path in gate['produces']:
+            need(path in allowed,'undeclared deliverable '+str(path))
+
+def text_value(v):return isinstance(v,str) and bool(v.strip())
+def valid_path(x):
+    return (text_value(x) and str(Path(x))==x and not Path(x).is_absolute()
+            and not any(p.startswith('.') for p in Path(x).parts)
+            and x!='.' and not re.search(r'[\\\x00-\x1f*?\[\]]',x))
+def overlap(a,b):
+    a,b=a.casefold(),b.casefold()
+    return a==b or a.startswith(b+'/') or b.startswith(a+'/')
+def scratch_names(d):return {'.scratch/'+d['id']+'/'+x for x in d['scratch']}
+def writable(d):return bool(d['files'] or d['scratch'])
+def preflight(d,current=None):
+    validate(d)
+    other=[t for t in tasks() if t['id']!=d['id'] and t['state']!='cancelled']
+    for t in other:
+        if t['state'] in ('starting','queued','running'):
+            need(not any(overlap(x,y) for x in d['files'] for y in t['plan']['files']),'overlapping writes')
+    family=[t for t in other if t['family']==d['family']]
+    old=[row for row in legacy() if row.get('family')==d['family']]
+    # Historical attempt ordinals include earlier rounds with no surviving task directory.
+    floor=max([0]+[int(n) for r in old for n in [r.get('attempt',r.get('attempts',''))] if n.isdigit()]
+              +[t['attempt'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2')])
+    old_ids={r['id'] for r in old}|{t['id'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2')}
+    fresh=[t for t in family if t['id'] not in old_ids]
+    count=max(len(old_ids),floor)+len(fresh)
+    need(count<3,'family limit reached')
+    earlier=[t for t in family if not current or t['attempt']<current['attempt']]
+    if d['role']!='support' and any(t['provider']=='codex' for t in earlier):
+        need(text_value(d.get('split_reason')),'second Codex assignment needs split_reason')
+    return count+1
+def legacy():
+    lines=read(ROOT/'.devspace/ledger.md').splitlines()
+    rows=[]
+    for line in lines:
+        if not line.startswith('|'): continue
+        cells=[x.strip() for x in line.strip('|').split('|')]
+        if cells[0].lower()=='id': columns=[x.lower() for x in cells]
+        elif 'columns' in locals() and len(columns)==len(cells): rows.append(dict(zip(columns,cells)))
+    return rows
+def plan(d):
+    safeid(d['id'])
+    id=d['id']; family=d['family']
+    need(not folder(id).exists() and not inbox(id).exists() and not (ROOT/'.devspace/briefs'/(id+'.md')).exists(),'ID already exists')
+    rows=legacy()
+    need(not any(r['id'].lower()==id.lower() for r in rows),'legacy ID collision')
+    n=preflight(d)
+    t=dict(protocol='LR4.2',id=id,family=family,attempt=n,plan=d,provider=ROLES[d['role']],base=git('rev-parse','HEAD'),rules=revision(),created=now())
+    t['transport']=d.get('transport','devspace' if t['provider']=='ds-explorer' else 'native')
+    t['environment']=read(ROOT/'docs/agents/env-facts.md')
+    t['prompt']=render(t)
+    t['seal']=seal(t)
+    folder(id).mkdir()
+    save(t,'planned')
+    result=dict(id=id,provider=t['provider'],transport=t['transport'],attempt=t['attempt'],rules_blocked=dirty(),brief=str(folder(id)/'state.json'))
+    if d['role']=='diagnosis' and not d['files']:
+        if all(x.lower().endswith(('.md','.json','.txt')) for x in d['scratch']):
+            result['hint']='no source edits and no runnable probes: consider role support'
+        elif any(x.lower().endswith(('.md','.json','.txt')) for x in d['scratch']):
+            result['collection_hint']='For substantial independent inventories or log filtering consider support. Keep research, probes and conclusions with Codex.'
+    output(result)
+def render(t):
+    id=t['id']; d=t['plan']
+    mode='allowed' if writable(d) else 'read_only'
+    return (f'Protocol: LR4.2\nID: {id}\n{js(d)}\nBase: {t["base"]}\nInbox: {inbox(id)}\n'
+            f'Write mode: {mode}. Scratch: .scratch/{id}/ relative to your worktree root. '
+            'Create needed directories only for declared outputs.\n'+read(ROOT/RULES[2])
+            +'\nKnown environment:\n'+t['environment']
+            +f'\nUse separate plain messages. Finish with DELIVERY {id} none.\n')
+def signals(t):
+    id=t['id']; p=folder(id)
+    items=[]
+    for src in ([p/'messages.jsonl'] if managed(t) or t.get('protocol') in ('LR4.1','LR4.2') else [p/'messages.jsonl',p/'checkout/.scratch/lr4-signals.jsonl']):
+        if src.is_symlink() or not src.resolve().is_relative_to(p.resolve()): continue
+        for line in read(src).splitlines():
+            try: m=json.loads(line)['message'].strip()
+            except (KeyError,ValueError,AttributeError,TypeError): continue
+            if re.match(r'^(FINDING|DECISION|DELIVERY) '+re.escape(id)+r'(?:\s|$)',m) and m not in items: items.append(m)
+    return items
+def pending(t): return [m for m in signals(t) if m.startswith('DECISION ') and digest(m) not in t.get('answers',{})]
+def executable():
+    candidate=HERE/'codex-worker'
+    return str(candidate) if candidate.is_file() else None
+def readiness():
+    exe=executable()
+    signed_in=False
+    if exe:
+        try:
+            signed_in=subprocess.run([exe,'login','status'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode==0
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+    return dict(codex_binary=exe,codex_login_available_here=signed_in,blocked_rules=dirty(),devspace_cli=shutil.which('devspace'),runner=runner_status())
+def runner_status():
+    try:
+        with (STORE/'.runner.lock').open('rb') as handle:
+            try:fcntl.flock(handle,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            except BlockingIOError:
+                r=json.loads((STORE/'.runner.json').read_text())
+                if r['expires']<=time.time():r['accepting']=False
+                return r
+    except (OSError,KeyError,ValueError):
+        pass
+    return None
+def can_pick(t,r):
+    return bool(not native(t) and r and r['accepting'] and r['expires']>time.time() and t['provider']=='codex'
+        and t['family']==r['family'] and t['base']==r['head'] and t['rules']==r['rules'])
+def next_job(r):
+    all_tasks=tasks()
+    if any(x['state'] in ('running','delivered') and pending(x) for x in all_tasks):return None
+    queue=[t for t in all_tasks if t['state']=='queued' and t.get('runner_session')==r['session'] and can_pick(t,r)]
+    return min(queue,key=lambda t:t['updated']) if queue else None
+def serve(family,minutes,jobs):
+    safeid(family)
+    need(1<=minutes<=480 and 1<=jobs<=3,'use 1–480 minutes and 1–3 jobs')
+    need(not dirty(),'commit the routing rules before starting a runner')
+    need(readiness()['codex_login_available_here'],'run serve in the signed-in local Mac terminal')
+    with locked():
+        lease=local_file(STORE/'.runner.lock')
+        try:fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            lease.close()
+            raise ValueError('another runner owns this checkout')
+        r=dict(family=family,session=secrets.token_hex(12),head=git('rev-parse','HEAD'),rules=revision(),
+               accepting=True,expires=int(time.time())+minutes*60,jobs_left=jobs,busy=None)
+        atomic(STORE/'.runner.json',r)
+    try:
+        print('Ready for new Codex dispatches',js(r),flush=True)
+        while r['jobs_left'] and time.time()<r['expires']:
+            with locked():
+                need(git('rev-parse','HEAD')==r['head'] and revision()==r['rules'] and not dirty(),'base or rules changed, stopped pickup')
+                t=next_job(r)
+                if t:
+                    r.update(busy=t['id'],accepting=False)
+                    atomic(STORE/'.runner.json',r)
+            if not t:
+                time.sleep(4)
+                continue
+            print('Starting',t['id'],flush=True)
+            run(t['id'],t['seal'],session=r['session'])
+            print('Delivered',t['id'],flush=True)
+            r.update(busy=None,accepting=r['jobs_left']>1,jobs_left=r['jobs_left']-1)
+            atomic(STORE/'.runner.json',r)
+    finally:
+        lease.close()
+# Native Codex uses daemon-owned worktrees. Only dispatch may submit work.
+def ds_json(*args):
+    r=subprocess.run(['devspace','agents',*args,'--json'],capture_output=True,text=True,timeout=60)
+    need(r.returncode==0,'DevSpace '+args[0]+' failed. Reconcile via show before retrying.')
+    return json.loads(r.stdout)
+def native(t): return t.get('transport')=='native'
+def managed(t): return t.get('transport') in ('native','devspace')
+def checkout(t):
+    if not native(t): return folder(t['id'])/'checkout'
+    w=Path(t['worktree'])
+    home=(Path.home()/'.devspace/worktrees').resolve()
+    need(w.is_absolute() and w.parent==home and w.resolve()==w and w.is_dir(),'unexpected DevSpace checkout')
+    need(git('rev-parse','--show-toplevel',at=w)==str(w),'wrong worktree root')
+    need(git('rev-parse','--path-format=absolute','--git-common-dir',at=w)==git('rev-parse','--path-format=absolute','--git-common-dir'),'different repository')
+    need(git('branch','--show-current',at=w)==t['branch'] and t['branch']=='lr4-'+t['seal'][:24],'wrong branch')
+    need(git('rev-parse','HEAD',at=w)==t['base'],'unexpected worker HEAD')
+    return w
+def attach(t,a):
+    need(a['id']==t['agent'] and a.get('turnId'),'wrong native session')
+    need(t.get('turn',a['turnId'])==a['turnId'],'unexpected continuation')
+    if not native(t):
+        need(not a.get('worktree') and not a.get('branch'),'unexpected support worktree')
+        t['turn']=safeid(a['turnId'])
+        if a.get('model'):t['model']=a['model']
+        return
+    need(t.get('worktree',a.get('worktree'))==a.get('worktree') and a.get('branch')==t['branch'],'worktree mismatch')
+    t.update(turn=safeid(a['turnId']),worktree=a['worktree'])
+    t['scratch_path']=str(checkout(t)/'.scratch'/t['id'])
+def launch(t):
+    d=t['plan']
+    if not native(t):
+        need(t['transport']=='devspace' and t['provider']=='ds-explorer' and not writable(d),'invalid support route')
+        profiles=[x for x in ds_json('targets')['targets'] if x['name']=='ds-explorer']
+        need(len(profiles)==1 and profiles[0].get('provider')=='codex-ds' and profiles[0].get('model')=='deepseek-v4.1-flash','read-only Codex DeepSeek profile unavailable')
+        t.update(agent='lr4-'+t['seal'][:32],started=now(),model=profiles[0].get('model') or 'ds-explorer')
+        save(t,'starting')
+        a=ds_json('run','ds-explorer','--write-mode','read_only','--request-id',t['agent'],t['prompt'])
+        attach(t,a)
+        save(t,'running')
+        return output({k:t[k] for k in ('state','transport','agent','turn','model')})
+    t.update(agent='lr4-'+t['seal'][:32],branch='lr4-'+t['seal'][:24],started=now(),
+             model=d.get('model','gpt-6.3-astra'),effort=d.get('effort','medium'))
+    save(t,'starting')
+    # Persist identity before the RPC. Never resubmit on an ambiguous outcome.
+    a=ds_json('run','codex','--model',t['model'],'--effort',t['effort'],'--write-mode',
+              'allowed' if writable(d) else 'read_only','--worktree','--branch',t['branch'],
+              '--request-id',t['agent'],t['prompt'])
+    attach(t,a)
+    save(t,'running')
+    output({k:t[k] for k in ('state','transport','agent','turn','worktree','model','effort')})
+def sync_native():
+    if not any(managed(t) and t['state'] in ('starting','running') for t in tasks()): return
+    with locked():
+        for t in tasks():
+            if not managed(t) or t['state'] not in ('starting','running'): continue
+            try:
+                a=ds_json('show',t['agent'])
+                attach(t,a)
+                page=ds_json('events',t['agent'],'--turn',t['turn'])
+                need(page['agentId']==t['agent'] and page['turnId']==t['turn'],'unexpected events')
+                previous=t.get('seq',0)
+                terminal=None
+                for e in page['events']:
+                    if e['seq']<=t.get('seq',0):continue
+                    need(e['seq']==t.get('seq',0)+1,'event gap, reconcile manually')
+                    measure(t,e)
+                    if e['type']=='message':message(t,e.get('text'))
+                    if e['type']=='turn_completed': terminal=e
+                    t['seq']=e['seq']
+                changed=t.pop('warning',None) or t['state']=='starting' or previous!=t.get('seq',0)
+                if terminal:
+                    t['terminal']=terminal.get('status')
+                    if t['terminal']!='completed' or terminal.get('droppedEvents'):
+                        t['error']='terminal '+str(t['terminal'])+' or dropped events, inspect raw events'
+                    elif not any(m.startswith('DELIVERY ') for m in signals(t)):
+                        t['error']='missing typed DELIVERY'
+                    save(t,'failed' if t.get('error') else 'delivered')
+                elif a.get('status') in ('failed','completed','stopped'):
+                    raise ValueError('missing terminal event')
+                elif changed:save(t,'running')
+            except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError) as e:
+                # Preserve the last durable cursor, including after a partial page.
+                t=load(t['id'])
+                if t.get('warning')!=str(e):
+                    t['warning']=str(e); save(t,t['state'])
+
+def overview(boot=False):
+    rows=[]
+    for t in tasks():
+        r={k:t[k] for k in ['id','family','state','provider','updated','attempt','base']}
+        for k in ('error','agent','turn','model','merge','pid','owner_status','transport','effort','worktree','warning','seq','terminal'):
+            if k in t:r[k]=t[k]
+        r['protocol']=t.get('protocol','LR4')
+        r['usage']=t.get('usage',{})
+        if t.get('scratch_path'):r['scratch_path']=t['scratch_path']
+        if t['state']=='running' and not managed(t):
+            try: os.kill(t['pid'],0)
+            except ProcessLookupError:r['warning']='runner absent, inspect before retry'
+            except PermissionError:r['warning']='runner state unknown'
+        if t['state']=='queued':
+            live=runner_status()
+            r['local_pickup']=bool(live and t.get('runner_session')==live['session'])
+            if not r['local_pickup']:r['run']=[str(HERE/'ds-loop'),'run',t['id'],t['seal']]
+        r['pending']=pending(t)
+        r['findings']=[x for x in signals(t) if x.startswith('FINDING ')][-3:]
+        if t.get('transport')=='devspace':
+            r['delivery']=next((m for m in reversed(signals(t)) if m.startswith('DELIVERY ')),None)
+        for k in ('integration','onto','gate_override','smoke_head'):
+            if k in t:r[k]=t[k]
+        if grandfathered(t) and t['id']=='C6-WS1':r['gate_override']=WS1_NOTE
+        rows.append(r)
+    data=dict(protocol='LR4.2',runner=runner_status(),checkout=str(ROOT),branch=git('branch','--show-current'),head=git('rev-parse','HEAD'),rules=revision(),blocked_rules=dirty(),tasks=rows)
+    data['unresolved']=[r['id'] for r in rows if r['state'] in ('failed','reopened') or r.get('warning') or r['pending']]
+    if boot:
+        data.update(routes=ROLES,read_first=RULES,legacy_unverified=[r['id'] for r in legacy() if re.search('running|pending|awaiting',r.get('status',''),re.I)],legacy_sources=['.devspace/ledger.md','.devspace/briefs','.devspace/loop-outcomes.jsonl','.devspace/loop-audits.jsonl'],instructions=read(HERE/'WEB.md'),example=json.loads(read(HERE/'example.json')))
+    output(data)
+def message(t,m):
+    if isinstance(m,str) and m.strip().startswith(('FINDING ','DECISION ','DELIVERY ')):
+        append(folder(t['id'])/'messages.jsonl',js(dict(at=now(),message=m.strip())))
+def record(t,**kw):
+    with locked():
+        x=load(t['id'])
+        need(x['state']=='running','no longer running')
+        x.update(kw);save(x,'running')
+def codex_event(t,e):
+    if e.get('type')=='thread.started': record(t,agent=e.get('thread_id'),turn=t['id'])
+    if e.get('type')=='turn.completed':
+        measure(t,e)
+        record(t,usage=t.get('usage',{}))
+    if e.get('type')=='item.started' and e.get('item',{}).get('type')=='command_execution':
+        measure(t,{'type':'tool_started'})
+    item=e.get('item',{})
+    if e.get('type')=='item.completed' and item.get('type')=='agent_message': message(t,item.get('text'))
+    if e.get('type')=='turn.failed': raise ValueError('Codex turn failed, inspect runner log')
+def run_codex(t):
+    p=folder(t['id']); work=p/'checkout'
+    exe=executable()
+    need(exe and not work.exists() and not work.is_symlink(),'need Codex CLI and a fresh checkout path')
+    subprocess.run(['git','clone','--quiet','--no-local','--no-checkout',str(ROOT),str(work)],check=True)
+    git('checkout','-q','--detach',t['base'],at=work)
+    git('remote','remove','origin',at=work)
+    (work/'.scratch').mkdir(exist_ok=True)
+    record(t,scratch_path=str(work/'.scratch'/t['id']))
+    cmd=[exe,'exec','--no-subagents','--model',t['model'],'--sandbox','workspace-write' if writable(t['plan']) else 'read-only','--json','--color','never','-o',str(p/'last.txt'),'-']
+    need(not (p/'last.txt').is_symlink() and not (p/'last.txt').exists(),'unsafe output path')
+    with local_file(p/'runner.log','w') as log:
+        with subprocess.Popen(cmd,cwd=work,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log) as proc:
+            proc.stdin.write(t['prompt']);proc.stdin.close()
+            try:
+                for line in proc.stdout:
+                    try:e=json.loads(line)
+                    except ValueError:continue
+                    codex_event(t,e)
+                need(proc.wait()==0,'Codex exited unsuccessfully, inspect runner.log')
+            except BaseException:
+                if proc.poll() is None: proc.terminate()
+                raise
+    message(t,read(p/'last.txt'))
+def run(id,token,session=None):
+    with locked():
+        t=load(id)
+        need(t.get('transport')=='cli' and t['provider']=='codex','run only accepts explicit Codex CLI fallback')
+        need(t['state']=='queued' and token==t['seal'],'check queue and full approval digest')
+        verify(t);preflight(t['plan'],t)
+        if session:
+            need(not any(x['state'] in ('running','delivered') and pending(x) for x in tasks()),'resolve open decisions')
+            need(session==t.get('runner_session') and t['provider']=='codex','runner session mismatch')
+            need(0<t['attempt']<=3,'invalid attempt')
+            need(not any(x['id']!=id and x['family']==t['family'] and x['state']=='running' for x in tasks()),'busy family')
+        else:
+            r=runner_status()
+            need(not (r and t.get('runner_session')==r['session']),'claimed by local runner')
+        need(inbox(id).is_file() and not inbox(id).is_symlink(),'invalid inbox')
+        need(t['provider']==ROLES[t['plan']['role']],'provider changed')
+        if t['provider']=='codex':t['model']='gpt-6.3-astra'
+        t.update(pid=os.getpid(),started=now())
+        save(t,'running')
+    try:
+        run_codex(t)
+        need(any(m.startswith('DELIVERY ') for m in signals(t)),'missing typed DELIVERY')
+    except BaseException as exc:
+        with locked():
+            t=load(id); t['error']=str(exc) or type(exc).__name__;save(t,'failed')
+        raise
+    with locked():save(load(id),'delivered')
+def plain_file(path):
+    return (not path.is_symlink() and path.is_file() and path.stat().st_nlink==1)
+def tree_files(root):
+    if root.is_symlink():raise ValueError('symlink directory')
+    if not root.exists():return {}
+    need(root.is_dir(),'invalid evidence directory')
+    entries={}
+    for p in root.rglob('*'):
+        need(not p.is_symlink(),'symlink in evidence')
+        if p.is_dir():continue
+        need(plain_file(p),'unsafe evidence')
+        entries[p.relative_to(root).as_posix()]=p
+    return entries
+def snapshot_hashes(root):
+    return {x:hashlib.sha256(p.read_bytes()).hexdigest() for x,p in tree_files(root).items()}
+def changed_files(work,*args):
+    raw=subprocess.check_output(['git',*args],cwd=work)
+    return {os.fsdecode(x) for x in raw.split(b'\0') if x}
+def inspect(t,capture=False):
+    p=folder(t['id']); work=checkout(t);d=t['plan']
+    changed=[];diff='';violations=set();hashes={}
+    evidence=p/'scratch'
+    scratch=work/'.scratch'/t['id']
+    if t['provider']=='codex':
+        need(work.is_dir() and not work.is_symlink(),'checkout unavailable')
+        need(git('rev-parse','HEAD',at=work)==t['base'],'worker committed changes, inspect manually')
+        tracked=changed_files(work,'diff','--name-only','--no-renames','-z',t['base'])
+        new=changed_files(work,'ls-files','-z','--others','--exclude-standard')
+        ignored=changed_files(work,'ls-files','-z','--others','--ignored','--exclude-standard')
+        allowed=scratch_names(d)
+        changed=sorted(tracked | (new-allowed))
+        violations.update(set(changed)-set(d['files']))
+        violations.update(ignored-allowed)
+        violations.update(tracked & allowed)
+        for x in changed:
+            path=work/x
+            if path.is_symlink() or path.resolve()!=path or (path.exists() and not plain_file(path)):
+                violations.add(x)
+        diff=subprocess.check_output(['git','diff','--binary','--no-ext-diff',t['base']],cwd=work,text=True)
+        for x in sorted(new-allowed-violations):
+            r=subprocess.run(['git','diff','--binary','--no-index','--','/dev/null',x],cwd=work,text=True,stdout=subprocess.PIPE)
+            need(r.returncode==1,'untracked diff unavailable')
+            diff+=r.stdout
+        need(not (work/'.scratch').is_symlink(),'symlink scratch root')
+        outputs=tree_files(scratch)
+        for x,f in outputs.items():
+            if x not in d.get('scratch',[]):
+                violations.add(str(f.relative_to(work)));continue
+            hashes[x]=hashlib.sha256(f.read_bytes()).hexdigest()
+        for unit in [d]+d.get('units',[]):
+            if isinstance(unit.get('gate'),dict):
+                for x in unit['gate']['produces']:
+                    path=work/x
+                    if path.resolve()!=path or not plain_file(path):violations.add('missing or unsafe: '+x)
+        if capture and (hashes or evidence.exists() or evidence.is_symlink()):
+            # Keep earlier snapshots, including a failed worker's partial report.
+            with tempfile.TemporaryDirectory(dir=p) as tmp:
+                staged=Path(tmp)/'scratch'
+                staged.mkdir()
+                for x in hashes:
+                    dst=staged/x;dst.parent.mkdir(exist_ok=True,parents=True)
+                    with os.fdopen(os.open(outputs[x],os.O_RDONLY|os.O_NOFOLLOW),'rb') as inp,dst.open('xb') as out:
+                        shutil.copyfileobj(inp,out)
+                need(snapshot_hashes(staged)==hashes,'scratch changed during review')
+                if snapshot_hashes(evidence)!=hashes:
+                    if evidence.exists():evidence.rename(p/('scratch-prev-'+secrets.token_hex(6)))
+                    staged.rename(evidence)
+    msgs=signals(t)
+    return dict(checkout=str(work) if t['provider']=='codex' else None,
+                scratch_path=str(scratch) if t['provider']=='codex' else None,
+                snapshot=str(evidence) if hashes else None,scratch=hashes,units=d.get('units',[]),
+                candidate=digest(js([t['seal'],diff,msgs,t.get('answers'),hashes])),
+                changed=changed,violations=sorted(violations),patch=diff,messages=msgs,pending=pending(t))
+def approve(t,d):
+    verify(t)
+    need(t['state']=='delivered','need a delivery')
+    view=inspect(t)
+    need(not view['violations'] and not view['pending'],'out-of-scope edits or pending decisions')
+    need(view['candidate']==d['candidate'],'reviewed candidate changed')
+    need(snapshot_hashes(folder(t['id'])/'scratch')==view['scratch'],'scratch evidence changed, refresh review')
+    for k in ['reviewer','evidence']:need(text_value(d.get(k)),'missing '+k)
+    need(text_value(t.get('model')),'identify the actual author model first')
+    need(d.get('author',t['model'])==t['model'],'author differs from dispatched model')
+    d['author']=t['model']
+    need(d['reviewer'].strip().casefold()!=d['author'].strip().casefold(),'different-model review required')
+    need(d['reviewer']!='actual different reviewer model' and d['evidence']!='REPLACE_WITH_REVIEW_EVIDENCE','replace sample fields')
+    has_gate='gate' in t['plan']
+    need(d.get('objective')=='pass' and (d.get('gate')=='pass' if has_gate else d.get('gate','pass')=='pass'),'acceptance incomplete')
+    failed=any(re.search(r'(?im)^gate:\s*FAIL\b',m) for m in view['messages'] if m.startswith('DELIVERY '))
+    if failed and (has_gate or 'gate' in d):
+        reason=d.get('gate_override')
+        need(text_value(reason) and len(reason.split())>=3 and reason.strip().casefold() not in ('no reason given','not applicable here'),'gate_override must explain the failed delivery')
+        t['gate_override']=reason.strip()
+    if t.get('answers'):need(text_value(d.get('answer_evidence')),'verify answers were applied')
+    if t['plan']['role']=='ui':need(text_value(d.get('visual_evidence')),'visual evidence missing')
+    for u in view['units']:
+        result=d.get('units',{}).get(u['id'],{})
+        need(result.get('objective')=='pass' and ('gate' not in u or result.get('gate')=='pass'),'unresolved unit '+u['id'])
+
+    # Compute the tree from the patch using a disposable index in the isolated clone.
+    if view['changed']:
+        work=checkout(t)
+        with tempfile.TemporaryDirectory() as tmp:
+            env=dict(os.environ,GIT_INDEX_FILE=tmp+'/index')
+            def ix(*args,data=None):
+                return subprocess.check_output(['git',*args],input=data,text=True,cwd=work,env=env).strip()
+            ix('read-tree',t['base'])
+            ix('apply','--cached','-',data=view['patch'])
+            t['tree']=ix('write-tree')
+        patch=folder(t['id'])/'candidate.patch'
+        need(read(patch)==view['patch'],'refresh the review patch')
+    t['review']=d;t['evidence_hashes']=view['scratch'];save(t,'approved')
+# Only the two exact, independently reviewed LR4.1 records survive this upgrade.
+# Preserve their seals, candidate identities, snapshot manifests and original rules.
+PREVIOUS={'C6-R3b':'a36d6382044187bb15c9079c9187d78d1dbeab6a016f432a922efa7b35e8b440',
+          'C6-WS1':'83c791ec76bae6ae72bbc320947ca08aa435247444cbc9d85ee955b476f44027'}
+WS1_NOTE='Review reran with the pack and got 624 on f7a1e82 without C6-R3b. Rerun the merged gate after R3b for at least 845 checks.'
+def grandfathered(t):
+    return (t.get('protocol')=='LR4.1' and t['state']=='approved' and t['id'] in PREVIOUS
+            and digest(read(folder(t['id'])/'state.json'))==PREVIOUS[t['id']])
+def patch_id(patch):
+    result=subprocess.check_output(['git','patch-id','--stable'],input=patch,text=True).splitlines()
+    need(len(result)==1,'expected one reviewed patch')
+    return result[0].split()[0]
+def applied_tree(base,patch):
+    with tempfile.TemporaryDirectory() as tmp:
+        env=dict(os.environ,GIT_INDEX_FILE=tmp+'/index')
+        def ix(*args,data=None):
+            return subprocess.check_output(['git',*args],env=env,input=data,text=True,stderr=subprocess.PIPE).strip()
+        ix('read-tree',base)
+        ix('apply','--cached','--whitespace=nowarn','-',data=patch)
+        return ix('write-tree')
+def accept(t,sha):
+    need(t['state']=='approved','review required first')
+    old=grandfathered(t)
+    need(not dirty() and (t['rules']==revision() or old),'rule change')
+    need(snapshot_hashes(folder(t['id'])/'scratch')==t.get('evidence_hashes',{}),'reviewed snapshot changed')
+    if old and t['id']=='C6-WS1':t['gate_override']=WS1_NOTE
+    if 'tree' in t:
+        need(re.fullmatch('[0-9a-f]{7,40}',sha),'supply integration SHA')
+        sha=git('rev-parse','--verify',sha+'^{commit}')
+        git('merge-base','--is-ancestor',sha,'HEAD')
+        parent=git('rev-parse',sha+'^1')
+        tree=git('rev-parse',sha+'^{tree}')
+        if parent==t['base']:
+            need(tree==t['tree'],'integrated tree differs from approved candidate')
+        else:
+            reject='patch changed during integration: review the resolved diff as a new attempt'
+            need(subprocess.run(['git','merge-base','--is-ancestor',t['base'],parent]).returncode==0,reject)
+            path=folder(t['id'])/'candidate.patch'
+            need(plain_file(path),reject)
+            reviewed=read(path)
+            actual=subprocess.check_output(['git','diff','--binary','--no-ext-diff','--no-renames',parent,sha],text=True)
+            # patch-id ignores whitespace. Recreate both trees to catch indentation changes too.
+            try:
+                need(patch_id(reviewed)==patch_id(actual) and applied_tree(t['base'],reviewed)==t['tree']
+                     and applied_tree(parent,reviewed)==tree,reject)
+            except (ValueError,subprocess.CalledProcessError):raise ValueError(reject)
+            t.update(integration='rebased',onto=parent)
+    else: need(sha=='none' and git('rev-parse','HEAD')==t['base'],'no-code assignment needs unchanged base and none')
+    t['merge']=sha
+    if t['plan']['role']=='ui':t['owner_status']='awaiting owner'
+    save(t,'integrated' if sha!='none' and (t['plan'].get('smoke') or t.get('integration')=='rebased') else 'verified')
+def data(path): return json.loads(sys.stdin.read() if path=='-' else Path(path).read_text())
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest='action',required=True)
+    for name,fields in [('bootstrap',''),('status',''),('pending',''),('plan','json'),('dispatch','id'),('show','id'),('cancel','id reason'),('run','id digest'),('answer','id number text'),('review','id'),('approve','id json'),('accept','id sha'),('smoke','id result evidence'),('audit','id json'),('usage','id'),('identify','id model evidence')]:
+        p=sub.add_parser(name)
+        for field in fields.split():p.add_argument(field)
+    sub.add_parser('doctor')
+    q=sub.add_parser('serve',help='Local foreground Codex pickup for one family and current HEAD')
+    q.add_argument('family');q.add_argument('--minutes',type=int,default=60);q.add_argument('--jobs',type=int,default=1)
+    a=parser.parse_args(); action=a.action
+    need(Path(git('rev-parse','--show-toplevel')).resolve()==ROOT,'cd to main checkout root')
+    if action=='dispatch':
+        # Reject a bad contract before any provider I/O. Check again under the launch lock.
+        t=load(a.id)
+        need(t['state']=='planned','already dispatched')
+        verify(t)
+        preflight(t['plan'],t)
+    if action in ('status','bootstrap','pending','show','answer','review','approve','dispatch'):sync_native()
+    if action=='doctor':return output(readiness())
+    if action=='serve':return serve(a.family,a.minutes,a.jobs)
+    if action in ('bootstrap','status'): return overview(action=='bootstrap')
+    if action=='pending':return output({t['id']:dict(enumerate(pending(t),1)) for t in tasks() if pending(t)})
+    if action=='run':
+        t=load(a.id)
+        if t['provider']=='codex' and t['state']=='queued' and t['seal']==a.digest:
+            need(readiness()['codex_login_available_here'],'Codex login unavailable here. Queue unchanged. Use the Mac terminal.')
+        return run(a.id,a.digest)
+    if action=='show':return output(load(a.id))
+    if action=='review':
+        t=load(a.id)
+        need(t['state'] in ('failed','delivered','approved','integrated','verified','reopened'),'wait for terminal state before review')
+        view=inspect(t,capture=t['state'] in ('failed','delivered'))
+        if t['state']=='delivered' and view['patch']:
+            path=folder(a.id)/'candidate.patch'
+            need(not path.is_symlink(),'unsafe patch path')
+            with tempfile.NamedTemporaryFile('w',dir=path.parent,delete=False) as h:h.write(view['patch'])
+            os.replace(h.name,path)
+            view['patch_file']=str(path)
+        return output(view)
+    with locked():
+        if action=='plan':return plan(data(a.json))
+        t=load(a.id)
+        if action=='dispatch':
+            verify(t)
+            need(t['state']=='planned','already dispatched')
+            preflight(t['plan'],t)
+            need(not any(x['state']=='starting' or (x['state']=='running' and x.get('warning')) for x in tasks()),'reconcile ambiguous launch first')
+            need(not any(pending(x) for x in tasks() if x['state'] in ('running','delivered')),'resolve open decisions')
+            with inbox(a.id).open('x') as f:f.write('Task '+a.id+'\n')
+            if managed(t):return launch(t)
+            r=runner_status()
+            reserved=sum(1 for x in tasks() if r and x['state']=='queued' and x.get('runner_session')==r['session'])
+            if can_pick(t,r) and reserved<r['jobs_left']:
+                t['runner_session']=r['session']
+            save(t,'queued')
+            output(dict(state='queued',local_pickup=bool(t.get('runner_session')),run_from_main_checkout=None if t.get('runner_session') else [str(HERE/'ds-loop'),'run',a.id,t['seal']]))
+        elif action=='cancel':
+            need(t['state'] in ('queued','planned'),'only unstarted tasks may be cancelled')
+            t['reason']=a.reason;save(t,'cancelled')
+        elif action=='answer':
+            need(t['state'] in ('running','delivered'),'no current decision')
+            q=pending(t);i=int(a.number)-1
+            need(0<=i<len(q) and a.text.strip() and '\n' not in a.text,'use pending number and one-line answer')
+            key=digest(q[i])
+            append(inbox(a.id),'ANSWER '+a.id+': '+a.text+' [question '+key[:12]+']')
+            t.setdefault('answers',{})[key]=a.text;save(t,t['state'])
+        elif action=='usage':
+            need(t['state'] not in ('planned','queued','running','starting'),'wait for terminal state')
+            try:local_usage(t)
+            except Exception as exc:
+                return output(dict(available=False,reason=type(exc).__name__,usage=t.get('usage',{})))
+            if t.get('protocol')=='LR4.2':save(t,t['state'])
+            return output(t['usage'])
+        elif action=='identify':
+            need(t['state']=='delivered' and not t.get('model') and text_value(a.evidence) and text_value(a.model),'identify only an unknown model with evidence')
+            t.update(model=a.model.strip(),model_evidence=a.evidence);save(t,t['state'])
+        elif action=='approve': approve(t,data(a.json))
+        elif action=='accept': accept(t,a.sha)
+        elif action=='smoke':
+            need(t['state']=='integrated' and a.result in ['pass','fail'] and a.evidence.strip(),'need integrated task, pass/fail and evidence')
+            if t.get('integration')=='rebased':
+                need(git('rev-parse','HEAD')==t['merge'],'rerun the gate on merged HEAD')
+                t['smoke_head']=t['merge']
+            t['smoke']=a.evidence;save(t,'verified' if a.result=='pass' else 'reopened')
+        elif action=='audit':
+            d=data(a.json)
+            need(t['state'] in ('verified','failed','reopened'),'task still open')
+            need(d['reviewer'].strip() and d['evidence'].strip() and type(d['delegable'])==bool and d.get('worth') in [True,False,None],'incomplete audit')
+            row=dict(key=t.get('protocol','LR4')+':'+a.id,revision=t.get('merge',t['base']),id=safeid(d['id']),reviewer=d['reviewer'],delegable=d['delegable'],worth=d.get('worth'),evidence=d['evidence'])
+            (ROOT/'.devspace').mkdir(exist_ok=True)
+            append(ROOT/'.devspace/loop-audits.jsonl',js(row))
+        if action!='dispatch': output(dict(id=a.id,state=t['state']))
+if __name__=='__main__':
+    try:main()
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as e:sys.exit('ds-loop: '+str(e))
