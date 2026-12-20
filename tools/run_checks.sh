@@ -41,6 +41,7 @@ suites=(
 	"res://tests/art_catalog_check.gd|^PASS: [0-9]+ art catalogue checks"
 	"res://tests/hitmove_check.gd|^PASS: [0-9]+ hitmove checks$"
 	"res://tests/audio_check.gd|^PASS: [0-9]+ audio checks$"
+	"res://tests/audio_exit_check.gd|^PASS: audio exit checks$"
 	"res://tests/settings_data_check.gd|^PASS: [0-9]+ settings data checks$"
 	"res://tests/quality_check.gd|^PASS: [0-9]+ quality checks$"
 	"res://tests/ai_trace_check.gd|^PASS: [0-9]+ ai trace checks$"

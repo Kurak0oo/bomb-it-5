@@ -41,6 +41,7 @@ $suites = @(
     @{ Script = 'res://tests/art_catalog_check.gd'; Success = '^PASS: \d+ art catalogue checks' }
     @{ Script = 'res://tests/hitmove_check.gd'; Success = '^PASS: \d+ hitmove checks$' }
     @{ Script = 'res://tests/audio_check.gd'; Success = '^PASS: \d+ audio checks$' }
+    @{ Script = 'res://tests/audio_exit_check.gd'; Success = '^PASS: audio exit checks$' }
     @{ Script = 'res://tests/web_phone_check.gd'; Success = '^PASS: web phone checks$' }
     @{ Script = 'res://tests/web_pack_check.gd'; Success = '^PASS: web pack checks$' }
     @{ Script = 'res://tests/settings_data_check.gd'; Success = '^PASS: \d+ settings data checks$' }

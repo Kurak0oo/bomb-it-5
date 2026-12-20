@@ -96,7 +96,10 @@ func play_sound(sound: StringName) -> void:
 	var player := AudioStreamPlayer.new()
 	player.stream = source
 	player.volume_db = volume_db(sound_level)
-	player.finished.connect(func(): Retire.node(player))
+	# History skips audio children. Retiring through history can detach a
+	# finished player after clear() has forgotten it. Keep it parented until
+	# deletion so owner teardown also frees it, just like the music players.
+	player.finished.connect(player.queue_free)
 	add_child(player)
 	player.play()
 
