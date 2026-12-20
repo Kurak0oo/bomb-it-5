@@ -30,6 +30,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_unit_checks()
+	_stability_checks()
 	_board_checks()
 	await _scene_checks()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
@@ -38,6 +39,69 @@ func _run() -> void:
 	else:
 		printerr("FAIL: %d of %d touch input checks" % [failures, checks])
 	quit(0 if failures == 0 else 1)
+
+
+func _sample(degrees: float) -> Vector2:
+	return CENTER + Vector2.from_angle(deg_to_rad(degrees)) * (0.8 * RADIUS)
+
+
+func _stability_checks() -> void:
+	for i in SECTORS.size():
+		var boundary := 45.0 * i + 22.5
+		for sign_dir: int in [1, -1]:
+			var start := SECTORS[i if sign_dir > 0 else (i + 1) % 8]
+			var target := SECTORS[(i + 1) % 8 if sign_dir > 0 else i]
+			var label := "%s to %s" % [start, target]
+			for jitter: float in [0.5, 3.0]:
+				_configure_valid()
+				var first := _sample(boundary - sign_dir * jitter)
+				var second := _sample(boundary + sign_dir * jitter)
+				_press(0, first)
+				for n in range(1, 60):
+					_drag(0, second if n % 2 else first)
+				_expect(emitted_directions == [start],
+					"%s jitter ±%s° sent %d directions" % [label, jitter, emitted_directions.size()])
+				_release(0, CENTER)
+
+			_configure_valid()
+			_press(0, _at(start))
+			for step in range(-12, 11):
+				_drag(0, _sample(boundary + sign_dir * step * 0.5))
+			_expect(emitted_directions == [start], label + " holds through the 5° margin")
+			_drag(0, _sample(boundary + sign_dir * 5.5))
+			_expect(emitted_directions == [start, target], label + " switches immediately past 5°")
+			_release(0, CENTER)
+
+	_configure_valid()
+	_press(0, _sample(0))
+	_drag(0, _sample(179))
+	_expect(emitted_directions == [Vector2.RIGHT, Vector2.LEFT], "first reversal sample turns LEFT")
+	_drag(0, _sample(-179))
+	_drag(0, _sample(-156))
+	_expect(emitted_directions == [Vector2.RIGHT, Vector2.LEFT], "LEFT holds across the angle wrap")
+	_release(0, CENTER)
+
+	_configure_valid()
+	_press(0, _sample(22))
+	_drag(0, _sample(23))
+	_expect(touch.knob_offset().is_equal_approx(_sample(23) - CENTER), "knob follows jitter")
+	_drag(0, CENTER + Vector2.RIGHT * (0.22 * RADIUS))
+	_expect(touch.direction() == Vector2.RIGHT, "0.22R keeps movement")
+	_drag(0, CENTER + Vector2.RIGHT * (0.20 * RADIUS))
+	_expect(touch.direction() == Vector2.RIGHT, "0.20R still keeps movement")
+	_drag(0, CENTER + Vector2.RIGHT * (0.19 * RADIUS))
+	_expect(touch.direction() == Vector2.ZERO, "0.19R stops movement")
+	_drag(0, _sample(23))
+	_expect(touch.direction() == Vector2(1, 1), "neutral clears angular memory")
+	_release(0, CENTER)
+	_press(0, _sample(22))
+	_expect(touch.direction() == Vector2.RIGHT, "release clears angular memory")
+	_drag(0, CENTER)
+	_drag(0, CENTER + Vector2.LEFT * (0.24 * RADIUS))
+	_expect(touch.direction() == Vector2.ZERO, "0.24R cannot restart movement")
+	_drag(0, CENTER + Vector2.LEFT * (0.25 * RADIUS))
+	_expect(touch.direction() == Vector2.LEFT, "first sample at 0.25R turns LEFT")
+	_release(0, CENTER)
 
 
 func _board_checks() -> void:
@@ -113,7 +177,8 @@ func _unit_checks() -> void:
 	emitted_directions.clear()
 	_press(0, CENTER + Vector2(cos(deg_to_rad(22.0)), -sin(deg_to_rad(22.0))) * RADIUS)
 	_expect(touch.direction() == Vector2.RIGHT, "22 degrees above +x is still RIGHT")
-	_drag(0, CENTER + Vector2(cos(deg_to_rad(23.0)), -sin(deg_to_rad(23.0))) * RADIUS)
+	_release(0, CENTER)
+	_press(0, CENTER + Vector2(cos(deg_to_rad(23.0)), -sin(deg_to_rad(23.0))) * RADIUS)
 	_expect(touch.direction() == Vector2(1, -1), "23 degrees above +x crosses into the (1, -1) sector")
 	_release(0, CENTER)
 	_press(0, CENTER + Vector2(0, -0.5) * RADIUS)

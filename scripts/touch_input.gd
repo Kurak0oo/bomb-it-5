@@ -6,6 +6,8 @@ extends RefCounted
 ## nothing and owns no node. The caller configures the fixed stick and the button areas.
 
 const DEAD_ZONE := 0.25
+const DEAD_ZONE_EXIT := 0.20
+const SECTOR_HYSTERESIS_DEG := 5.0
 
 ## Screen pixels: the fixed base's centre and the knob's full travel.
 var stick_center := Vector2.ZERO
@@ -125,9 +127,17 @@ func _handle_drag(event: InputEventScreenDrag) -> bool:
 func _update_stick(position: Vector2) -> void:
 	var offset := position - stick_center
 	_knob_offset = offset.limit_length(stick_radius)
-	if offset.length() < DEAD_ZONE * stick_radius:
+	var moving := _direction != Vector2.ZERO
+	var threshold := DEAD_ZONE_EXIT if moving else DEAD_ZONE
+	if offset.length() < threshold * stick_radius:
 		_set_direction(Vector2.ZERO)
 		return
+	# Keep the acquired sector across small drags, including around LEFT at ±180°.
+	if moving:
+		var turn := absf(_direction.angle_to(offset))
+		var limit := deg_to_rad(22.5 + SECTOR_HYSTERESIS_DEG)
+		if turn <= limit or is_equal_approx(turn, limit):
+			return
 	# Eight 45-degree sectors centred on the eight directions; screen y grows downward, so a
 	# finger above the centre is UP (0, -1). The sectors are not dominant-axis.
 	var sectors: Array[Vector2] = [Vector2.RIGHT, Vector2(1, 1), Vector2.DOWN, Vector2(-1, 1),
