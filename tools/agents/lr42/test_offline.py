@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     git('init','-q');git('config','user.name','LR Fixture');git('config','user.email','lr@invalid.test')
     for s in ['docs/agents','tests','src']:P(s).mkdir(parents=True)
-    for s in ['docs/agents/orchestration.md','AGENTS.md','docs/agents/worker.md']:P(s).write_text('## LR4.2 routing override\n')
+    for s in ['docs/agents/orchestration.md','AGENTS.md','docs/agents/worker.md']:P(s).write_text('## LR4.3 routing override\n')
     P('.gitignore').write_text('.scratch/\n')
     P('src/parser.py').write_text('original\n')
     P('tests/test_valid.py').write_text('protected\n')

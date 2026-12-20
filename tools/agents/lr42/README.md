@@ -1,4 +1,4 @@
-# Projectstar · LR4.2 local controller
+# Projectstar · LR4.3 local controller
 
 This is a separate local implementation of the supplied design. It does not replace any cloud ds-loop or supervise old LR3 turns. It is a foreground CLI. There is no daemon or automatic web scheduler. State files are for trusted project participants and are not an authentication boundary.
 
@@ -14,18 +14,54 @@ The web session uses the full absolute path in each separate tunnel command. WEB
 
 ## Readiness
 
-- Review and commit the project policy updates through the normal project workflow before dispatch. No automatic git commits. Missing LR4.2 headings and dirty policy files both block dispatch. The hash includes the CLI and roles.
-- LR3 ledger matches are historical hints. Reconcile active turns and family attempts manually. Do not supply prior counts. The controller counts family records, preserving historical attempt numbers. Do not start an LR4.2 duplicate of existing work. Use fresh follow-up IDs in the same family. A planned record reserves its attempt until cancelled.
+- Review and commit the project policy updates through the normal project workflow before dispatch. No automatic git commits. Missing LR4.3 headings and dirty policy files both block dispatch. The hash includes the CLI and roles.
+- LR3 ledger matches are historical hints. Reconcile active turns and family attempts manually. Do not supply prior counts. The controller counts family records, preserving historical attempt numbers. Do not start an LR4.3 duplicate of existing work. Use fresh follow-up IDs in the same family. A planned record reserves its attempt until cancelled.
 - The controller reads the current checkout. Keep .scratch ignored and private. Back it up before cleanup. This tool never launches jobs from status or bootstrap.
 - Native jobs require the authenticated Mac DevSpace daemon. CLI model discovery can use a snapshot. A catalog alone proves no runtime capability. Keep credentials on the Mac. Keep the existing confinement.
 - Ignored assets are not copied into worktrees. Report inaccessible packs as blockers.
-- New Codex plans default to native for implementation, ui, diagnosis, optimization, test and language. Optional model and effort default to gpt-6.3-astra and medium. The controller runs devspace agents run codex with a unique request ID and branch, --worktree, and allowed for writes or read_only when both lists are empty. It never requests full_access. Support requires empty files and scratch. Native write access is enabled when either list is nonempty. The native no-delegation rule is in the worker instructions. Check events for compliance. File scope is checked at review, not an OS per-file write sandbox.
+- New Codex plans default to native for implementation, ui, diagnosis, optimization, test and language. Optional model and effort default to gpt-6.3-astra and medium. The controller runs devspace agents run codex with a unique request ID and branch, --worktree, and allowed for writes or read_only when both lists are empty. It never requests full_access. Support requires empty files and scratch. Native write access is enabled when either list is nonempty. Native workers may only delegate using the two scoped assistance tools. Check events for compliance. File scope is checked at review, not an OS per-file write sandbox.
 - Native dispatch starts immediately. Before sending inspect the rendered plan via show. The controller persists starting before contacting the daemon. Repeated bootstrap, status, show, pending and review poll the existing turn. They never reissue a launch. Check at each decision checkpoint and at least every 300 seconds. A terminal event with dropped events, a failed turn or missing delivery cannot pass. A warning or unresolved starting state needs manual reconciliation with devspace agents show AGENT --json and the exact turn events. Never manually continue a controller-owned session. Keep the original worktree until reviewed. For follow-ups, account for the prior attempt and use a fresh plan after resolving existing work.
 - Use the exact checkout in review for gate verification. Confirm the diff, scope and gate evidence. Codex executes tests. The controller does not execute arbitrary plan strings. The workflow verifies the branch, common repository, base and integration tree. Use another model for independent review.
 
+## Parallel DeepSeek help
+
+Native Codex may autonomously call ds_assist ask with a batch of independent
+local evidence questions and collect them with results. Use this for work
+that can overlap. A simple count or one-command scan is usually faster locally.
+Only this one level of read-only delegation is allowed. The parent verifies
+evidence and keeps ownership of engineering and delivery. Internal assistants
+do not consume family attempts. Omit assist for autonomy or set it to false
+on a native plan for a solo comparison. Inspect children in status and use
+assistants ID for evidence. Keep the checkout available while they run.
+
+The installed controller directory retains its original name. The versioned
+source remains in tools/agents/lr42. Install assist.py alongside ds-loop and
+codex-worker and restart the idle DevSpace daemon after launcher changes.
+The engineering App Server registers the two stdio tools. The CLI fallback
+and DeepSeek do not get them. No general agent runner is exposed by this tool.
+The service checks the parent worktree, live DevSpace session and LR4.3 plan.
+
+Example ask arguments for a native worker
+
+    {"jobs":[{"key":"map","paths":["scripts/ui"],"question":"Cite touch handlers with lines."},{"key":"coverage","paths":["tests"],"question":"Which tests exercise joystick releases?"}]}
+
+Use results with {"wait_seconds":20} after independent work. A repeated key
+with identical arguments reuses its record. A changed question needs a new key.
+A timeout never authorizes blind relaunch. Jobs run with ds-explorer read_only
+from the main workspace and are directed to named paths in the parent checkout.
+These paths scope the brief. Read-only enforcement is provided by DevSpace,
+not a per-path read sandbox. Avoid secrets, links and files being rewritten.
+
+Run ds-loop assistants ID to see the child replies. Records live under
+.scratch/lr4/ID/assistants. The existing ds-watch observes each DevSpace turn
+in the main workspace. Mac-side usage shows parent counters at the top level
+and child counters under assistants. Cached input is included in input.
+Use elapsed parent duration for critical path timing when all jobs finish
+before the parent. Child time overlaps. Never add it to parent duration.
+
 ## DeepSeek support for web and Herdr
 
-Use LR4.2 for new plans. Keep research, web search, source evaluation,
+Use LR4.3 for new plans. Keep research, web search, source evaluation,
 synthesis and recommendations with Codex even for text-only tasks. Use
 DeepSeek support for substantial independent local inventories, log filtering,
 file maps and bounded fact extraction. Pass checked facts to Codex. Skip
@@ -178,17 +214,9 @@ Model calls are estimated from distinct metered usage increments. The tunnel
 cannot read private Codex logs. Never copy them into the project. Usage is
 informational and never changes effort, scheduling or admission.
 
-Old LR4 tasks keep their original protocol. The two outstanding LR4.1
-approvals are pinned to the exact state file hashes for C6-R3b and C6-WS1.
-Do not edit those records. Integrate only with separate authorization,
-R3b first. The LR4.2 docs commit moves the base, so each integration
-requires its own gate rerun and smoke evidence before the next merge.
-For WS1 rerun phone_fit_check with the pack and R3b, expecting at least
-845 assertions. The earlier 624 is the baseline without R3b.
-
-Inspect failed C6-R3 and C6-UX1
-records and partial evidence before allocating another attempt. Never resubmit
-an existing ID. Use bootstrap after migration. Run python3 test_lr42.py, python3 test_lr41.py,
-python3 test_native.py and python3 test_offline.py in this package. They use
-temporary Git repositories and simulated providers. test_usage.json contains
-only event types, token count tuples and the old UX1 gate for replay.
+Historical turns keep their original protocol. The delivered C6-NX3 at
+the LR4.3 upgrade boundary is pinned by assignment seal. Require normal
+review on its original worktree and a gate rerun on moved-base integration.
+Do not redispatch earlier jobs. Stale planned work needs fresh planning.
+Run python3 -B test_lr43.py, test_lr42.py, test_lr41.py, test_native.py,
+test_storage.py and test_offline.py for simulated regression coverage.

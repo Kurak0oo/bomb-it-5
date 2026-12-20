@@ -24,7 +24,7 @@ def launch(args):
     if args in (['--version'],['app-server','--help']):
         os.execv(BIN,[BIN]+args)
     if args[:1] not in (['app-server'],['exec']) and args!=['login','status']:
-        raise SystemExit('Use the worker launcher only for DevSpace and LR4.2')
+        raise SystemExit('Use the worker launcher only for DevSpace and LR4.3')
     home,env=isolated('codex')
     # Share the Mac sign-in and its coordination locks, never the desktop session DB.
     for name in ('auth.json','auth.json.lock','auth.lock'):
@@ -36,6 +36,14 @@ def launch(args):
         except FileExistsError:pass
         if not link.is_symlink() or os.readlink(link)!=str(src):
             raise SystemExit('Worker auth link changed. Reconcile the Mac login before launch.')
+    if args==['app-server']:
+        import json
+        server=Path(__file__).resolve().with_name('assist.py')
+        args=['-c','mcp_servers.ds_assist.command="/usr/bin/python3"',
+              '-c','mcp_servers.ds_assist.args='+json.dumps(['-I',str(server)]),
+              '-c','mcp_servers.ds_assist.tools.ask.approval_mode="approve"',
+              '-c','mcp_servers.ds_assist.tools.results.approval_mode="approve"',
+              '-c','mcp_servers.ds_assist.tool_timeout_sec=120']+args
     os.execve(BIN,[BIN]+args,env)
 
 if __name__=='__main__':

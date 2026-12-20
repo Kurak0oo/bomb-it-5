@@ -1,8 +1,8 @@
 # Orchestration rules
 
-## LR4.2 routing override
+## LR4.3 routing override
 
-Use LR4.2 for new assignments. These rules override conflicting skill instructions.
+Use LR4.3 for new assignments. These rules override conflicting skill instructions.
 Keep existing turns on their original protocol and preserve their ledger and outcomes.
 One controller owns each family. Keep its state local under `.scratch/lr4/`.
 
@@ -28,7 +28,12 @@ launches before dispatch. Uncommitted rules block dispatch.
   external search, source evaluation and conclusions, even for text-only work.
   For mixed tasks pass checked facts to Codex for analysis and measurement.
   Use the language role for writing and translation, currently via Codex.
-  Workers never delegate.
+  Native Codex may independently use ds_assist to parallelize read-only
+  evidence gathering. Only the parent may use these tools. A separate
+  support assignment still counts as an attempt. Internal assistants have
+  no worktree, write access, downstream delegation or independent approval.
+  Keep the parent accountable for the evidence, decisions and final gate.
+  Omit `assist` for autonomy. Set `"assist":false` for a solo native run.
 - Bundle a change and its test, a reproduction and its measurement, or related
   edits to one interface. Use optional `units` for separate outcomes, each
   with an ID, outcome and gate. Select low effort for routine probes or edits
@@ -60,7 +65,7 @@ three attempts and re-plan with the owner. Usage never blocks dispatch.
   improvement and absolute compliance separately. For tooling, test real inputs
   alongside fixtures.
 
-Run `plan FILE`, then `show ID`. Inspect the rendered LR4.2 prompt, full worker
+Run `plan FILE`, then `show ID`. Inspect the rendered LR4.3 prompt, full worker
 contract, role, base, scope, absolute inbox and gate. Run `dispatch ID` once.
 
 - Omit `transport` for native Codex. Dispatch starts the worker directly.
@@ -71,6 +76,11 @@ contract, role, base, scope, absolute inbox and gate. Run `dispatch ID` once.
   Reconcile the original task before fallback. Never change providers silently.
 
 ### While workers run
+
+`status` groups assistants under their parent. `assistants ID` shows evidence
+and individual run IDs. Use `usage ID` on the Mac for separate token counters
+after completion. Inspect warnings and keep the parent checkout until child
+turns finish. Assistance never adds a mandatory review or budget step.
 
 Run `status` and `pending` each working turn, at checkpoints and at least every
 300 seconds during active supervision. Reconcile missing events, warnings or

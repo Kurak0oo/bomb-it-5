@@ -22,7 +22,7 @@ class Tests(unittest.TestCase):
         git('init','-q');git('config','user.name','Test');git('config','user.email','fixture@example.invalid')
         Path('docs/agents').mkdir(parents=True)
         for f in ['AGENTS.md','docs/agents/worker.md','docs/agents/orchestration.md']:
-            Path(f).write_text('## LR4.2 routing override\n')
+            Path(f).write_text('## LR4.3 routing override\n')
         Path('protected.txt').write_text('fixed')
         Path('.gitignore').write_text('.scratch/\n*.ignored\n')
         git('add','.');git('commit','-qm','base')
@@ -63,7 +63,7 @@ class Tests(unittest.TestCase):
             gate='pass',objective='pass',evidence='checked result'),**extra))
     def test_01_minimal(self):
         self.assertEqual(self.cmd('plan','-',obj=plan('P'))['attempt'],1)
-        self.assertIn('Protocol: LR4.2',self.cmd('show','P')['prompt'])
+        self.assertIn('Protocol: LR4.3',self.cmd('show','P')['prompt'])
         self.cmd('cancel','P','fixture')
         unit=dict(id='measure',outcome='measured',gate=plan()['gate'])
         self.start(plan(units=[unit,dict(unit,id='other')]))

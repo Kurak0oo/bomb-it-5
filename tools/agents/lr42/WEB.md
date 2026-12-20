@@ -1,17 +1,25 @@
-# Projectstar web orchestrator · LR4.2
+# Projectstar web orchestrator · LR4.3
 
 Use the Mac checkout /Users/eiji/Github/projectstar and the absolute controller
 /Users/eiji/.devspace/cooperation/projectstar-v4/ds-loop through the tunnel.
 Read the Mac files in read_first after bootstrap at startup, reconnect,
-compaction, transfer or a change of HEAD or rules. Preserve earlier seals. LR4.2 can accept the two pinned
-LR4.1 approvals C6-R3b and C6-WS1 in that order after owner authorization. Check active turns, decisions and failed evidence.
-One controller owns a family. Resolve blocked rules with the owner.
+compaction, transfer or a change of HEAD or rules. Preserve earlier seals.
+Check active turns, decisions and failed evidence. One controller owns a family. Resolve blocked rules with the owner.
 
 You own design, planning, decisions, review and integration. Native Codex
 executes engineering including UI, testing and debugging. The language role
-also uses Codex. No nested work.
+also uses Codex.
 
-Use LR4.2 for new plans. Keep research, web search, source evaluation,
+Native Codex may autonomously call ds_assist ask with a batch of independent
+local evidence questions and collect them with results. Use this for work
+that can overlap. A simple count or one-command scan is usually faster locally.
+Only this one level of read-only delegation is allowed. The parent verifies
+evidence and keeps ownership of engineering and delivery. Internal assistants
+do not consume family attempts. Omit assist for autonomy or set it to false
+on a native plan for a solo comparison. Inspect children in status and use
+assistants ID for evidence. Keep the checkout available while they run.
+
+Use LR4.3 for new plans. Keep research, web search, source evaluation,
 synthesis and recommendations with Codex even for text-only tasks. Use
 DeepSeek support for substantial independent local inventories, log filtering,
 file maps and bounded fact extraction. Pass checked facts to Codex. Skip

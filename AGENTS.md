@@ -40,10 +40,10 @@ Status there): it is the handoff between sessions. Work only on the current chec
 
 Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
 
-## LR4.2 routing override
+## LR4.3 routing override
 
-Use LR4.2 for all new Projectstar assignments on the web and in Herdr.
-[Orchestration rules](docs/agents/orchestration.md) and the LR4.2 section of
+Use LR4.3 for all new Projectstar assignments on the web and in Herdr.
+[Orchestration rules](docs/agents/orchestration.md) and the LR4.3 section of
 [worker instructions](docs/agents/worker.md) take precedence over conflicting
 skill or legacy instructions. Keep earlier assignments on their original protocol.
 Use the controller's short JSON plan. Bundle related work and declare required
@@ -57,7 +57,9 @@ artifacts in the gate. Usage statistics never limit dispatch.
   DeepSeek collects bounded read-only facts. The language role uses Codex
   for writing and translation.
 - Workers read [worker.md](docs/agents/worker.md), follow the assigned scope,
-  use the supplied inbox and never delegate or approve their own work.
+  use the supplied inbox and never approve their own work. Native Codex workers
+  may use only the LR4.3 ds_assist tools for parallel read-only DeepSeek help.
+  No other worker delegation is allowed.
 
 ## Test environment
 

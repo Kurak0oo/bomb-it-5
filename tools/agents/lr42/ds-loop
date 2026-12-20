@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""Projectstar LR4.2 local coordinator. No implicit agent calls, merges or gate execution."""
-import secrets, argparse, datetime, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+"""Projectstar LR4.3 local coordinator. No implicit agent calls, merges or gate execution."""
+import secrets, argparse, datetime, fcntl, hashlib, json, os, re, runpy, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager
 from pathlib import Path
 os.umask(0o077)
 HERE=Path(__file__).resolve().parent
+assist=runpy.run_path(str(HERE/'assist.py'))
 ROOT=Path.cwd().resolve()
 STORE=ROOT/'.scratch/lr4'
 ROLES=json.loads((HERE/'roles.json').read_text())
@@ -73,7 +74,7 @@ def finish_usage(t):
         try:u['duration_s']=max(0,(timestamp(now())-timestamp(t['started'])).total_seconds())
         except (ValueError,TypeError,AttributeError):pass
 def metered(rows,events):
-    # A new native LR4.2 assignment owns a single session. Count distinct increments.
+    # A new native LR4.3 assignment owns a single session. Count distinct increments.
     calls={}
     for x in rows:
         p=x.get('payload',{})
@@ -115,18 +116,18 @@ def local_usage(t):
     t['usage']=u
 
 def save(t,state):
-    if state in ('delivered','failed') and t.get('protocol')=='LR4.2':finish_usage(t)
+    if state in ('delivered','failed') and t.get('protocol')=='LR4.3':finish_usage(t)
     t['state']=state
     t['updated']=now()
     p=folder(t['id'])
     atomic(p/'state.json',t)
     append(p/'history.jsonl',js(t))
 def revision():
-    return digest(''.join(digest((ROOT/x).read_text()) for x in RULES)+digest(js(ROLES))+digest(Path(__file__).read_text()))
+    return digest(''.join(digest((ROOT/x).read_text()) for x in RULES)+digest(js(ROLES))+digest(Path(__file__).read_text())+digest(read(HERE/'assist.py')))
 def dirty():
-    return [r for r in RULES if git('status','--porcelain','--',r) or '## LR4.2 routing override' not in read(ROOT/r)]
+    return [r for r in RULES if git('status','--porcelain','--',r) or '## LR4.3 routing override' not in read(ROOT/r)]
 def verify(t):
-    need(not dirty(),'uncommitted or missing LR4.2 rules: '+', '.join(dirty()))
+    need(not dirty(),'uncommitted or missing LR4.3 rules: '+', '.join(dirty()))
     need(t['rules']==revision(),'rule version changed, re-plan')
     need(t['base']==git('rev-parse','HEAD'),'HEAD changed, re-plan against current base')
     need(t.get('transport')==t['plan'].get('transport','devspace' if t['provider']=='ds-explorer' else 'native'),'transport mismatch')
@@ -136,6 +137,7 @@ def seal(t): return digest(js([t[k] for k in ['plan','base','rules','prompt','pr
 def validate(d):
     transport=d.get('transport','devspace' if d.get('role')=='support' else 'native')
     need(transport in (['devspace'] if d.get('role')=='support' else ['native','cli']),'invalid transport')
+    need(type(d.get('assist',True)) is bool and (transport=='native' or 'assist' not in d),'assist is an optional native boolean')
     if transport=='native':
         need(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',d.get('model','gpt-6.3-astra')),'invalid model')
         need(d.get('effort','medium') in ['low','medium','high','xhigh','max','ultra','persistent'],'invalid effort')
@@ -201,8 +203,8 @@ def preflight(d,current=None):
     old=[row for row in legacy() if row.get('family')==d['family']]
     # Historical attempt ordinals include earlier rounds with no surviving task directory.
     floor=max([0]+[int(n) for r in old for n in [r.get('attempt',r.get('attempts',''))] if n.isdigit()]
-              +[t['attempt'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2')])
-    old_ids={r['id'] for r in old}|{t['id'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2')}
+              +[t['attempt'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2','LR4.3')])
+    old_ids={r['id'] for r in old}|{t['id'] for t in family if t.get('protocol') not in ('LR4.1','LR4.2','LR4.3')}
     fresh=[t for t in family if t['id'] not in old_ids]
     count=max(len(old_ids),floor)+len(fresh)
     need(count<3,'family limit reached')
@@ -226,7 +228,7 @@ def plan(d):
     rows=legacy()
     need(not any(r['id'].lower()==id.lower() for r in rows),'legacy ID collision')
     n=preflight(d)
-    t=dict(protocol='LR4.2',id=id,family=family,attempt=n,plan=d,provider=ROLES[d['role']],base=git('rev-parse','HEAD'),rules=revision(),created=now())
+    t=dict(protocol='LR4.3',id=id,family=family,attempt=n,plan=d,provider=ROLES[d['role']],base=git('rev-parse','HEAD'),rules=revision(),created=now())
     t['transport']=d.get('transport','devspace' if t['provider']=='ds-explorer' else 'native')
     t['environment']=read(ROOT/'docs/agents/env-facts.md')
     t['prompt']=render(t)
@@ -243,15 +245,19 @@ def plan(d):
 def render(t):
     id=t['id']; d=t['plan']
     mode='allowed' if writable(d) else 'read_only'
-    return (f'Protocol: LR4.2\nID: {id}\n{js(d)}\nBase: {t["base"]}\nInbox: {inbox(id)}\n'
+    help_text=('Optional ds_assist MCP tools: ask(jobs=[{key,paths,question},...]) starts independent read-only DeepSeek assistants in parallel. '
+               'Use them autonomously for substantial separate evidence questions. Continue other work, then call results(wait_seconds=20). '
+               'Use existing files or directories relative to this worktree. Check citations. Never rely on missing results or dispatch via shell.'
+               if native(t) and d.get('assist',True) else 'No delegation. No assistance tools for this assignment.')
+    return (f'Protocol: LR4.3\nID: {id}\n{js(d)}\nBase: {t["base"]}\nInbox: {inbox(id)}\n'
             f'Write mode: {mode}. Scratch: .scratch/{id}/ relative to your worktree root. '
             'Create needed directories only for declared outputs.\n'+read(ROOT/RULES[2])
             +'\nKnown environment:\n'+t['environment']
-            +f'\nUse separate plain messages. Finish with DELIVERY {id} none.\n')
+            +'\n'+help_text+f'\nUse separate plain messages. Finish with DELIVERY {id} none.\n')
 def signals(t):
     id=t['id']; p=folder(id)
     items=[]
-    for src in ([p/'messages.jsonl'] if managed(t) or t.get('protocol') in ('LR4.1','LR4.2') else [p/'messages.jsonl',p/'checkout/.scratch/lr4-signals.jsonl']):
+    for src in ([p/'messages.jsonl'] if managed(t) or t.get('protocol') in ('LR4.1','LR4.2','LR4.3') else [p/'messages.jsonl',p/'checkout/.scratch/lr4-signals.jsonl']):
         if src.is_symlink() or not src.resolve().is_relative_to(p.resolve()): continue
         for line in read(src).splitlines():
             try: m=json.loads(line)['message'].strip()
@@ -433,8 +439,10 @@ def overview(boot=False):
         for k in ('integration','onto','gate_override','smoke_head'):
             if k in t:r[k]=t[k]
         if grandfathered(t) and t['id']=='C6-WS1':r['gate_override']=WS1_NOTE
+        children=assist['sync'](globals(),t)
+        if children:r['assistants']=assist['brief'](children)
         rows.append(r)
-    data=dict(protocol='LR4.2',runner=runner_status(),checkout=str(ROOT),branch=git('branch','--show-current'),head=git('rev-parse','HEAD'),rules=revision(),blocked_rules=dirty(),tasks=rows)
+    data=dict(protocol='LR4.3',runner=runner_status(),checkout=str(ROOT),branch=git('branch','--show-current'),head=git('rev-parse','HEAD'),rules=revision(),blocked_rules=dirty(),tasks=rows)
     data['unresolved']=[r['id'] for r in rows if r['state'] in ('failed','reopened') or r.get('warning') or r['pending']]
     if boot:
         data.update(routes=ROLES,read_first=RULES,legacy_unverified=[r['id'] for r in legacy() if re.search('running|pending|awaiting',r.get('status',''),re.I)],legacy_sources=['.devspace/ledger.md','.devspace/briefs','.devspace/loop-outcomes.jsonl','.devspace/loop-audits.jsonl'],instructions=read(HERE/'WEB.md'),example=json.loads(read(HERE/'example.json')))
@@ -620,13 +628,14 @@ def approve(t,d):
         patch=folder(t['id'])/'candidate.patch'
         need(read(patch)==view['patch'],'refresh the review patch')
     t['review']=d;t['evidence_hashes']=view['scratch'];save(t,'approved')
-# Only the two exact, independently reviewed LR4.1 records survive this upgrade.
+# Preserve the exact approved records across upgrades, never all tasks from an old version.
 # Preserve their seals, candidate identities, snapshot manifests and original rules.
-PREVIOUS={'C6-R3b':'a36d6382044187bb15c9079c9187d78d1dbeab6a016f432a922efa7b35e8b440',
+PREVIOUS={'C6-NX3':'51b837733727318b40c046d81e061ee03d1960257056b4ac14670cfb91013996',
+          'C6-R3b':'a36d6382044187bb15c9079c9187d78d1dbeab6a016f432a922efa7b35e8b440',
           'C6-WS1':'83c791ec76bae6ae72bbc320947ca08aa435247444cbc9d85ee955b476f44027'}
 WS1_NOTE='Review reran with the pack and got 624 on f7a1e82 without C6-R3b. Rerun the merged gate after R3b for at least 845 checks.'
 def grandfathered(t):
-    return (t.get('protocol')=='LR4.1' and t['state']=='approved' and t['id'] in PREVIOUS
+    return (t.get('protocol') in ('LR4.1','LR4.2') and t['state']=='approved' and t['id'] in PREVIOUS
             and digest(read(folder(t['id'])/'state.json'))==PREVIOUS[t['id']])
 def patch_id(patch):
     result=subprocess.check_output(['git','patch-id','--stable'],input=patch,text=True).splitlines()
@@ -675,7 +684,7 @@ def data(path): return json.loads(sys.stdin.read() if path=='-' else Path(path).
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='action',required=True)
-    for name,fields in [('bootstrap',''),('status',''),('pending',''),('plan','json'),('dispatch','id'),('show','id'),('cancel','id reason'),('run','id digest'),('answer','id number text'),('review','id'),('approve','id json'),('accept','id sha'),('smoke','id result evidence'),('audit','id json'),('usage','id'),('identify','id model evidence')]:
+    for name,fields in [('bootstrap',''),('status',''),('pending',''),('plan','json'),('dispatch','id'),('show','id'),('cancel','id reason'),('run','id digest'),('answer','id number text'),('review','id'),('approve','id json'),('accept','id sha'),('smoke','id result evidence'),('audit','id json'),('usage','id'),('assistants','id'),('identify','id model evidence')]:
         p=sub.add_parser(name)
         for field in fields.split():p.add_argument(field)
     sub.add_parser('doctor')
@@ -699,6 +708,9 @@ def main():
         if t['provider']=='codex' and t['state']=='queued' and t['seal']==a.digest:
             need(readiness()['codex_login_available_here'],'Codex login unavailable here. Queue unchanged. Use the Mac terminal.')
         return run(a.id,a.digest)
+    if action in ('assistants','usage'):
+        children=assist['sync'](globals(),load(a.id),True)
+        if action=='assistants':return output(assist['brief'](children,True))
     if action=='show':return output(load(a.id))
     if action=='review':
         t=load(a.id)
@@ -742,9 +754,13 @@ def main():
             need(t['state'] not in ('planned','queued','running','starting'),'wait for terminal state')
             try:local_usage(t)
             except Exception as exc:
-                return output(dict(available=False,reason=type(exc).__name__,usage=t.get('usage',{})))
-            if t.get('protocol')=='LR4.2':save(t,t['state'])
-            return output(t['usage'])
+                report=dict(available=False,reason=type(exc).__name__,usage=t.get('usage',{}))
+                if children:report['assistants']=assist['brief'](children)
+                return output(report)
+            if t.get('protocol')=='LR4.3':save(t,t['state'])
+            report=dict(t['usage'])
+            if children:report['assistants']=assist['brief'](children)
+            return output(report)
         elif action=='identify':
             need(t['state']=='delivered' and not t.get('model') and text_value(a.evidence) and text_value(a.model),'identify only an unknown model with evidence')
             t.update(model=a.model.strip(),model_evidence=a.evidence);save(t,t['state'])

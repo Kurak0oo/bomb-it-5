@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
     Path('docs/agents').mkdir(parents=True)
     Path('.gitignore').write_text('.scratch/\n')
     for f in ['AGENTS.md','docs/agents/worker.md','docs/agents/orchestration.md']:
-        Path(f).write_text('## LR4.2 routing override\n')
+        Path(f).write_text('## LR4.3 routing override\n')
     git('add','.');git('commit','-qm','base')
     m=runpy.run_path(str(pkg/'ds-loop'))
     g=m['launch'].__globals__
