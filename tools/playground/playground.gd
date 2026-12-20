@@ -722,6 +722,9 @@ func _advance(frames: int) -> void:
 		if runner == active and not active.running and int(active.frame) < next:
 			# Past the case's last action: plain frames.
 			await active.step(next - int(active.frame))
+			if active.cancelled():
+				_stepping = false
+				return
 		if runner != active:
 			break
 		head_frame = maxi(head_frame, int(active.frame))

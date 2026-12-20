@@ -78,6 +78,7 @@ var _cancelled := false
 signal paused
 signal finished
 signal _resumed
+signal _step_frame
 
 
 func _init(p_tree: SceneTree, p_viewport: SubViewport) -> void:
@@ -122,12 +123,19 @@ func resume_to(target: int) -> void:
 		_resumed.emit()
 
 
-## End a paused `run` without the rest of the case (the playground's next load).
+## End a paused run or a pending free-play step.
 func cancel() -> void:
 	_cancelled = true
 	pause_frame = -1
 	if is_paused:
 		_resumed.emit()
+	if tree.process_frame.is_connected(_step_frame.emit):
+		tree.process_frame.disconnect(_step_frame.emit)
+		_step_frame.emit()
+
+
+func cancelled() -> bool:
+	return _cancelled
 
 
 func _maybe_pause() -> void:
@@ -251,8 +259,15 @@ func step(frames: int, done := 0) -> void:
 			# Keys pushed while paused (`key`) must not count as this frame's.
 			_between_frames = false
 		wants_frame = true
-		await tree.process_frame
+		# The playground may quit while _advance holds this runner awaiting step().
+		# Let cancel() finish the wait even when no more process frames will arrive.
+		if running:
+			await tree.process_frame
+		else:
+			tree.process_frame.connect(_step_frame.emit, CONNECT_ONE_SHOT)
+			await _step_frame
 		wants_frame = false
+		if _cancelled: return
 		frame += 1
 		tick_capture_frame()
 		_done += 1
