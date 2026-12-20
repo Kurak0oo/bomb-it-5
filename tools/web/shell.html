@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>$GODOT_PROJECT_NAME</title>
+$GODOT_HEAD_INCLUDE
+<style>
+html,body,#game,canvas { margin:0; width:100%; height:100%; overflow:hidden; background:#101932 }
+#game { position:fixed; inset:0; color:white; font:600 1.2rem system-ui,sans-serif }
+canvas { display:block; touch-action:none; outline:none }
+section { position:absolute; inset:0; display:grid; place-content:center; justify-items:center;
+  gap:1.4rem; text-align:center; background:radial-gradient(ellipse at top,#254379,#101932 80%) }
+[hidden] { display:none }
+button { font:inherit; background:#ffcf51; color:#101932; border:0; border-radius:2rem;
+  padding:.8rem 2rem; box-shadow:0 .2rem #cc8728; cursor:pointer }
+progress { accent-color:#ffcf51; width:min(70vw,22rem) }
+#safe { position:absolute; visibility:hidden; pointer-events:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right)
+          env(safe-area-inset-bottom) env(safe-area-inset-left) }
+</style>
+</head>
+<body>
+<main id="game">
+  <canvas id="canvas" tabindex="0"></canvas>
+  <div id="safe"></div>
+  <section id="startup">
+    <strong id="status" role="status">$GODOT_PROJECT_NAME</strong>
+    <button id="start">Tap to start</button>
+    <progress hidden aria-label="Loading game"></progress>
+  </section>
+  <section id="rotate" hidden>
+    Rotate your phone to play
+    <button id="continue">Continue</button>
+  </section>
+</main>
+<script src="$GODOT_URL"></script>
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  const canvas = byId('canvas');
+  const progress = document.querySelector('progress');
+  const engine = new Engine($GODOT_CONFIG);
+  let continued = false;
+  function refresh() {
+    const style = getComputedStyle(byId('safe'));
+    const padding = ['Left','Top','Right','Bottom'].map(side =>
+      parseFloat(style['padding' + side]) || 0);
+    window.phoneInsets = () => [...padding, canvas.clientWidth, canvas.clientHeight];
+    const portrait = innerHeight > innerWidth;
+    if (!portrait) continued = false;
+    byId('rotate').hidden = !window.phoneStarted || !portrait || continued;
+  }
+  window.addEventListener('resize', refresh);
+  window.visualViewport?.addEventListener('resize', refresh);
+  document.addEventListener('fullscreenchange', refresh);
+  refresh();
+  byId('continue').onclick = () => {
+    continued = true;
+    refresh();
+    canvas.focus();
+  };
+  async function landscape() {
+    try { await byId('game').requestFullscreen(); } catch {}
+    try { await screen.orientation.lock('landscape'); } catch {}
+    refresh();
+  }
+  byId('start').onclick = () => {
+    window.phoneStarted = true;
+    landscape();
+    refresh();
+    byId('start').hidden = true;
+    byId('status').textContent = 'Loading…';
+    progress.hidden = false;
+    engine.startGame({canvas, onProgress(done, total) {
+      if (total > 0) progress.value = done / total;
+    }}).then(() => {
+      byId('startup').hidden = true;
+      canvas.focus();
+      refresh();
+    }).catch(error => {
+      console.error(error);
+      progress.hidden = true;
+      byId('status').textContent = String(error);
+    });
+  };
+})();
+</script>
+</body>
+</html>

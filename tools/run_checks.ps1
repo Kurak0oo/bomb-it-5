@@ -40,6 +40,7 @@ $suites = @(
     @{ Script = 'res://tests/art_catalog_check.gd'; Success = '^PASS: \d+ art catalogue checks' }
     @{ Script = 'res://tests/hitmove_check.gd'; Success = '^PASS: \d+ hitmove checks$' }
     @{ Script = 'res://tests/audio_check.gd'; Success = '^PASS: \d+ audio checks$' }
+    @{ Script = 'res://tests/web_phone_check.gd'; Success = '^PASS: web phone checks$' }
     @{ Script = 'res://tests/settings_data_check.gd'; Success = '^PASS: \d+ settings data checks$' }
     @{ Script = 'res://tests/quality_check.gd'; Success = '^PASS: \d+ quality checks$' }
     @{ Script = 'res://tests/ai_trace_check.gd'; Success = '^PASS: \d+ ai trace checks$' }

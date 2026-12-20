@@ -49,6 +49,7 @@ suites=(
 	"res://tests/playground_plugins_check.gd|^PASS: [0-9]+ playground plugin checks$|--fixed-fps 35"
 	"res://tests/playground_tools_check.gd|^PASS: [0-9]+ playground tool checks$|--fixed-fps 35"
 	"res://tests/playground_screen_check.gd|^PASS: [0-9]+ playground screen checks$|--fixed-fps 35"
+	"res://tests/web_phone_check.gd|^PASS: web phone checks$"
 	"res://tests/phone_fit_check.gd|^PASS: [0-9]+ phone fit checks$|--fixed-fps 35"
 	"res://tests/settings_hub_check.gd|^PASS: [0-9]+ settings hub checks$|--fixed-fps 35"
 	"res://tests/playground_free_play_check.gd|^PASS: [0-9]+ playground free play checks$|--fixed-fps 35"
