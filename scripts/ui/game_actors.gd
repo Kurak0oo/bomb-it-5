@@ -327,6 +327,12 @@ func _create_robots(snapshot: Dictionary) -> bool:
 ## scan a round's 2,000 files in one frame.
 func prepare_round(snapshot: Dictionary) -> bool:
 	if _prefetched: return true
+	var set_id := &""
+	if _board != null:
+		var raw = _board.get("set_id")
+		if raw != null: set_id = StringName(raw)
+	if _screen is SwfScreen and not _screen.prepare_atlas(set_id): return false
+	if _screen is SwfScreen and _screen.atlas != null and not _prepare_gradients(_screen): return false
 	# The pack is parsed once in the background: retry until it is in (the loading screen
 	# calls this every frame), so the round does not start its art scan before it can.
 	if not _use_actor_art():
@@ -345,10 +351,6 @@ func prepare_round(snapshot: Dictionary) -> bool:
 	# released so the cache can evict them.
 	if _screen.has_method("take_pin_ownership"): _screen.take_pin_ownership()
 	var vehicles: Array = [&""]
-	var set_id := &""
-	if _board != null:
-		var raw = _board.get("set_id")
-		if raw != null: set_id = StringName(raw)
 	if set_id != &"" and StageSets.SETS.has(set_id): vehicles.append_array(StageSets.vehicles(set_id))
 	var seats := []
 	var seat := 0
@@ -357,6 +359,11 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		var look: Array = _looks[seat] if seat < _looks.size() else [int(actor.get("body", 0)), int(actor.get("hat", 0))]
 		seats.append({"look": look, "robot": int(actor.get("robot", seat))})
 		seat += 1
+	if _screen is SwfScreen and _screen.atlas != null and _screen.atlas.ready:
+		# RobotView.setRobotMc uses the default body and hat. Other looks
+		# still use the existing per-piece source fallback.
+		if seats.all(func(s): return s.robot in [0, 1, 6, 3] and s.look == [0, 0]):
+			return true
 	var seen := {}
 	# The four directions of each seat's look first: they are the images the first turn
 	# shows, and the last pinned images evicted.
@@ -381,6 +388,24 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		"effects": _art.get("effects", {}), "loop_art": _art.get("loop_art", {})}, seen, rest)
 	_queue_arts(rest, true, false)
 	return true
+
+
+## CountInvincibilityCommand.execute rotates the stops and alternates
+## the ratio offset. Prepare each immutable 256-pixel table once.
+static func _prepare_gradients(screen: SwfScreen) -> bool:
+	var atlas := screen.atlas
+	var i := atlas.gradients.size()
+	if i == 2 * FILER_COLOR.size(): return true
+	if not SwfScreen.Atlas.claim_upload(): return false
+	var colors := []
+	var ratios := []
+	var alphas := []
+	for k in FILER_COLOR.size():
+		colors.append(FILER_COLOR[(k + i / 2) % FILER_COLOR.size()])
+		ratios.append(FILER_STR[k] + (FILER_STEP if i % 2 else 0))
+		alphas.append(FILER_ALPHA)
+	atlas.gradients[[colors, alphas, ratios]] = SwfScreen._gradient_table(colors, alphas, ratios)
+	return atlas.gradients.size() == 2 * FILER_COLOR.size()
 
 
 ## RobotView starts facing down. A turn may add a fresh loop node,

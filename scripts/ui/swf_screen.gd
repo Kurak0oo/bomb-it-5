@@ -59,6 +59,14 @@ const BLEND_MODES := {"Multiply": 1, "Screen": 2, "Lighten": 3, "Darken": 4, "Di
 ## Set by the comparison loop (tools/compare/godot_capture.gd): advance one SWF frame per
 ## Godot frame instead of by elapsed time, as the reference player is stepped.
 static var frame_locked := false
+const Atlas = preload("res://scripts/ui/swf_atlas.gd")
+## Explicit experiment. Absolute HTTP directory plus the binary index SHA-256.
+static var atlas_url := ""
+var atlas: Atlas
+var _atlas_attempted := false
+var _premultiplied: CanvasItemMaterial
+## Optional functional probe for the synchronous and web source paths.
+static var image_probe: Callable
 ## Dev tools only (the playground's history turns it on): a sprite shows the one texture made
 ## for its cached image (`_texture_of`) instead of a new one per placement, so a keyframe that
 ## holds a sprite's texture holds nothing the cache does not. The game leaves it off: a texture
@@ -205,7 +213,58 @@ static func layout_of(screen: StringName) -> Dictionary:
 	return JSON.parse_string(FileAccess.get_file_as_string("res://scenes/swf/%s.json" % screen))
 
 
+## Explicit local opt-in, including frame-locked tests. Inject before build.
+func test_atlas(url: String, provider: Callable, format: String) -> void:
+	if OS.has_feature("web") or not provider.is_valid() or format not in ["rgba", "astc"]: return
+	release_atlas()
+	atlas = Atlas.new()
+	atlas.start(self, url, provider, format)
+	if not _records.is_empty():
+		for rec in _records:
+			rec.erase("still_placed")
+			rec.erase("placed")
+		_queue_apply()
+
+
+func release_atlas() -> void:
+	if atlas == null: return
+	for rec in _records:
+		if rec.has("atlas_id"):
+			Atlas.clear(rec)
+			rec.shown_art = -1
+		rec.erase("still_placed")
+	atlas.release()
+	atlas = null
+	_live_static = false
+
+
+## App._game_screen sets live_game after construction, before deferred fit.
+## Recorded rounds never set it. LoadingMapUI already polls prepare_round.
+func prepare_atlas(set_id: StringName) -> bool:
+	if screen_name != &"game" or set_id != &"cinema":
+		release_atlas()
+		return true
+	if atlas == null and not _atlas_attempted and live_game and not frame_locked and atlas_url != "":
+		_atlas_attempted = true
+		atlas = Atlas.new()
+		atlas.start(self, atlas_url)
+	if atlas == null: return true
+	atlas.pump()
+	if atlas.failure != "":
+		_atlas_attempted = true
+		release_atlas()
+		_queue_apply()
+		return true
+	return atlas.ready
+
+
+func _atlas_id(art: Dictionary) -> String:
+	if atlas == null or not atlas.ready or not art.has("source_piece"): return ""
+	return atlas.lookup(art.source_piece)
+
+
 func build(screen: StringName) -> void:
+	if screen != &"game" or not _records.is_empty(): release_atlas()
 	_created_frame = Engine.get_process_frames()
 	screen_name = screen
 	name = "Swf_" + String(screen)
@@ -1044,6 +1103,7 @@ func remove_node(path: String) -> void:
 	if rec.is_empty(): return
 	for r: Dictionary in _records.duplicate():
 		if r.path == path or String(r.path).begins_with(path + "/"):
+			if atlas != null: Atlas.clear(r)
 			_records.erase(r)
 			_by_path_rec.erase(r.path)
 			by_path.erase(r.path)
@@ -1081,8 +1141,12 @@ func rename_node(path: String, new_path: String) -> void:
 		var renamed := new_path + old.substr(path.length())
 		_by_path_rec.erase(old)
 		by_path.erase(old)
-		if live_game and _waiting.has(old): _waiting[renamed] = r
+		if (live_game or atlas != null) and _waiting.has(old): _waiting[renamed] = r
 		_waiting.erase(old)
+		if atlas != null and r.has("atlas_id"):
+			Atlas.clear(r)
+			r.shown_art = -1
+			_queue_apply(r)
 		r.path = renamed
 		# A copy, not an edit: the entry belongs to the cached layout (and history keeps it by
 		# reference), so editing it in place would rename the next screen built from it too.
@@ -1137,6 +1201,17 @@ func set_node_art(path: String, art: Dictionary, frame := 0) -> void:
 		rec.frame = frame
 		rec.node.set_meta("swf_frame", frame)
 	var key := "%s|%s" % [art.get("file", ""), art.get("at", "")]
+	if atlas != null:
+		key = var_to_bytes([art.get("file"), art.get("at"), art.get("pixel_origin"), art.get("scale"), art.get("pixel_size"), art.get("pack")]).hex_encode()
+		if rec.get("art_key", "") != key:
+			Atlas.clear(rec)
+			if rec.has("sprite"):
+				rec.sprite.texture = null
+				rec.sprite.visible = false
+			rec.shown_art = -1
+			rec.erase("placed")
+			_waiting.erase(path)
+			rec.erase("want_art")
 	if live_game:
 		# RobotView and GameBoard replace the whole sample, including its
 		# registration matrix. Finish the pending sample before taking the
@@ -1236,6 +1311,7 @@ func take_pin_ownership() -> void:
 		for rec in _records:
 			if not rec.entry.has("text") or not rec.has("live_text"): continue
 			for art in rec.art:
+				if _atlas_id(art) != "": continue
 				var fit := _fit_of(art, _px_of(rec))
 				_pinned[fit.key] = PIN_PRIORITY_NORMAL
 				_request(art.file, fit, true, get_instance_id())
@@ -1255,6 +1331,7 @@ func unpin() -> bool:
 
 
 func _exit_tree() -> void:
+	release_atlas()
 	_live_static = false
 	if WebPacks.enabled():
 		for key in _background_jobs.keys():
@@ -1296,6 +1373,7 @@ func prepare_opening(art: Dictionary) -> void:
 
 ## The source file, fit and cache key of `art`, or `{}` when it cannot be prefetched.
 func _prefetch_job(art: Dictionary) -> Dictionary:
+	if atlas != null and (not atlas.ready or (art.has("file") and atlas.lookup(art) != "")): return {}
 	var size: Array = art.get("pixel_size", [])
 	var px := _px if _px > 0.0 else pixels_per_unit()
 	if frame_locked or size.size() != 2 or px <= 0.0: return {}
@@ -1395,7 +1473,17 @@ func set_node_offset(path: String, offset: Color) -> void:
 	var rec: Dictionary = _by_path_rec.get(path, {})
 	if rec.is_empty(): return
 	rec.color_offset = offset
-	if rec.has("sprite"): _offset_material(rec)
+	if rec.has("sprite"):
+		_offset_material(rec)
+		for extra in rec.get("atlas_parts", []): extra.material = rec.sprite.material
+
+
+func _normal_material() -> CanvasItemMaterial:
+	if atlas != null and _premultiplied != null: return _premultiplied
+	var material := CanvasItemMaterial.new()
+	material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	if atlas != null: _premultiplied = material
+	return material
 
 
 func _offset_material(rec: Dictionary) -> void:
@@ -1403,9 +1491,7 @@ func _offset_material(rec: Dictionary) -> void:
 	var sprite: Sprite2D = rec.sprite
 	if offset == Color(0, 0, 0, 0):
 		if sprite.material is ShaderMaterial and (sprite.material as ShaderMaterial).shader == OFFSET_SHADER:
-			var material := CanvasItemMaterial.new()
-			material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-			sprite.material = material
+			sprite.material = _normal_material()
 		return
 	if not (sprite.material is ShaderMaterial and (sprite.material as ShaderMaterial).shader == OFFSET_SHADER):
 		var shader := ShaderMaterial.new()
@@ -1501,7 +1587,14 @@ func _fit_gradient_glow(group: CanvasGroup, filter: Dictionary, px: float) -> vo
 	material.set_shader_parameter("strength", float(filter.get("strength", 1)))
 	material.set_shader_parameter("inner", bool(filter.get("inner", false)))
 	material.set_shader_parameter("knockout", bool(filter.get("knockout", false)))
-	material.set_shader_parameter("gradient", _gradient_table(filter.get("colors", []), filter.get("alphas", []), filter.get("ratios", [])))
+	var stops := [filter.get("colors", []), filter.get("alphas", []), filter.get("ratios", [])]
+	var gradient: ImageTexture = atlas.gradients.get(stops) if atlas != null else null
+	if gradient == null:
+		if atlas != null: atlas.gradient_misses += 1
+		gradient = _gradient_table(stops[0], stops[1], stops[2])
+	elif atlas != null:
+		atlas.gradient_hits += 1
+	material.set_shader_parameter("gradient", gradient)
 	var reach := float(maxi(kx.size(), ky.size()) / 2 + 2) * stride + offset.length()
 	group.fit_margin = reach
 	group.clear_margin = reach * 2.0
@@ -1525,7 +1618,7 @@ static func _gradient_table(colors: Array, alphas: Array, ratios: Array) -> Imag
 				var r1 := clampi(int(ratios[k]), 0, 255)
 				c = _stop(colors, alphas, k - 1).lerp(_stop(colors, alphas, k), float(i - r0) / maxf(1.0, float(r1 - r0)))
 		image.set_pixel(i, 0, c)
-	return ImageTexture.create_from_image(image)
+	return _new_texture(image, "gradient")
 
 
 static func _stop(colors: Array, alphas: Array, k: int) -> Color:
@@ -1844,6 +1937,7 @@ func _coalesce_web_art() -> bool:
 
 
 func _process(delta: float) -> void:
+	if atlas != null and (atlas.loading or atlas.failure != ""): prepare_atlas(&"cinema")
 	_reap_tasks()
 	_pump_prefetch()
 	if WebPacks.enabled() and _pump_frame != Engine.get_process_frames():
@@ -2203,6 +2297,7 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	if coalesce: _waiting.erase(rec.path)
 	rec.want_art = pick
 	if pick < 0:
+		if atlas != null: Atlas.clear(rec)
 		if rec.get("shown_art", -1) >= 0:
 			rec.sprite.visible = false
 			rec.sprite.texture = null
@@ -2216,7 +2311,11 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	# decode budget is exhausted. Subsequent samples keep the previous texture.
 	if coalesce and rec.get("placed", -1) == pick and is_equal_approx(rec.placed_px, _px_of(rec)):
 		return
-	if rec.has("phone_px"):
+	if atlas != null and not atlas.ready:
+		_waiting[rec.path] = rec
+		return
+	if rec.has("atlas_id") and _atlas_id(art) != rec.atlas_id: Atlas.clear(rec)
+	if rec.has("phone_px") and _atlas_id(art) == "":
 		_place_phone_frame(rec, pick)
 		return
 	# Other transition screens also need a texture on the dispatch tick.
@@ -2228,7 +2327,7 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 		# The resample cannot be made: keep the image already up (Flash keeps the last
 		# bitmap), and with none show the source resampled on `_fit`'s grid.
 		if rec.has("sprite") and rec.sprite.texture != null: return
-		if String(rec.get("raw_key", "")) == String(rec.get("art_key", "")): return
+		if rec.get("raw_key", "") == rec.get("art_key", ""): return
 		rec.raw_key = rec.art_key
 		if _place_raw(rec, art):
 			rec.shown_art = pick
@@ -2262,7 +2361,7 @@ func _place_phone_frame(rec: Dictionary, pick: int) -> void:
 				or image.get_size() != Vector2i(fit.w, fit.h):
 			WebPacks.missing[art.file] = true
 			return
-		sprite.texture = ImageTexture.create_from_image(image)
+		sprite.texture = _new_texture(image, art.file)
 	sprite.transform = fit.transform
 	sprite.self_modulate = art.get("modulate", Color.WHITE)
 	sprite.visible = true
@@ -2295,9 +2394,7 @@ func _sprite(rec: Dictionary) -> Sprite2D:
 		shader.set_shader_parameter("mode", blend)
 		sprite.material = shader
 	else:
-		var material := CanvasItemMaterial.new()
-		material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-		sprite.material = material
+		sprite.material = _normal_material()
 	var content := _content(rec, rec.node)
 	content.add_child(sprite)
 	content.move_child(sprite, (1 if blend > 0 else 0) + _under_count(content))
@@ -2314,12 +2411,19 @@ func _place(rec: Dictionary, k: int) -> bool:
 		sprite.visible = true
 		return true
 	var art: Dictionary = rec.art[k]
+	var id := _atlas_id(art)
+	if id != "":
+		atlas.place(rec, art, id)
+		rec.placed = k
+		rec.placed_px = px
+		return true
+	if atlas != null: Atlas.clear(rec)
 	var fit := _fit_of(art, px)
 	var image := _cached(fit.key)
 	if image == null:
 		if not frame_locked: _request(art.file, fit, true, get_instance_id())
 		return false
-	sprite.texture = _texture_of(image) if share_textures else ImageTexture.create_from_image(image)
+	sprite.texture = _texture_of(image, art.file) if share_textures else _new_texture(image, art.file)
 	sprite.transform = fit.transform
 	sprite.self_modulate = art.get("modulate", Color.WHITE)
 	sprite.visible = true
@@ -2330,10 +2434,16 @@ func _place(rec: Dictionary, k: int) -> bool:
 
 ## `share_textures`: the texture made once for a cached image (kept in its metadata, so it
 ## goes when the cache drops the image).
-static func _texture_of(image: Image) -> ImageTexture:
+static func _new_texture(image: Image, file: String) -> ImageTexture:
+	if image_probe.is_valid(): image_probe.call("texture", file)
+	return ImageTexture.create_from_image(image)
+
+
+## Share one texture per cached image when the playground opts in.
+static func _texture_of(image: Image, file := "") -> ImageTexture:
 	if image.has_meta(&"shared_texture"):
 		return image.get_meta(&"shared_texture")
-	var texture := ImageTexture.create_from_image(image)
+	var texture := _new_texture(image, file)
 	image.set_meta(&"shared_texture", texture)
 	return texture
 
@@ -2355,9 +2465,10 @@ func _place_raw(rec: Dictionary, art: Dictionary) -> bool:
 		image = Image.create_empty(size.x, size.y, false, source.get_format())
 		image.blit_rect(source, Rect2i(Vector2i.ZERO, source.get_size()), Vector2i(pad_before))
 	if int(fit.w) != image.get_width() or int(fit.h) != image.get_height():
+		if image_probe.is_valid(): image_probe.call("resize", art.file)
 		image.resize(int(fit.w), int(fit.h), Image.INTERPOLATE_LANCZOS)
 	var sprite := _sprite(rec)
-	sprite.texture = ImageTexture.create_from_image(image)
+	sprite.texture = _new_texture(image, art.file)
 	sprite.transform = fit.transform
 	sprite.self_modulate = art.get("modulate", Color.WHITE)
 	sprite.visible = true
@@ -2366,6 +2477,7 @@ func _place_raw(rec: Dictionary, art: Dictionary) -> bool:
 
 ## Nodes waiting for an image: each shows its wanted art as soon as it is ready.
 func _show_ready() -> void:
+	if atlas != null and not atlas.ready: return
 	if _waiting.is_empty(): return
 	# The web pump runs on this thread. Once requested urgently, another
 	# waiter for that exact fit is pending too. Never cache a placement.
@@ -2385,7 +2497,7 @@ func _show_ready() -> void:
 		if share and art.has("fit") and is_equal_approx(art.fit_px, _px_of(rec)) and pending.has(art.fit.key):
 			continue
 		if _ensure_state(art, float(rec.get("px_scale", 1.0))) == &"pending":
-			if share: pending[art.fit.key] = true
+			if share and art.has("fit"): pending[art.fit.key] = true
 		else:
 			_waiting.erase(path)
 			_switch_art(rec, pick)
@@ -2452,7 +2564,7 @@ func _add_art(rec: Dictionary, piece: Dictionary, at: int, state: int) -> Dictio
 	var base := (PACK % screen_name).get_base_dir()
 	if piece.get("pack") is String: base = "res://original/screens/" + String(piece.pack)
 	var file := WebPacks.path(base.path_join(piece.file))
-	if not WebPacks.enabled() and not FileAccess.file_exists(file): return {}
+	if atlas == null and not WebPacks.enabled() and not FileAccess.file_exists(file): return {}
 	var size: Array = piece.get("pixel_size", [])
 	var art := {"file": file, "scale": float(piece.scale), "index": at,
 		"size": Vector2(size[0], size[1]) if size.size() == 2 else Vector2.ZERO,
@@ -2460,6 +2572,12 @@ func _add_art(rec: Dictionary, piece: Dictionary, at: int, state: int) -> Dictio
 		"at": _matrix(piece.at) if piece.get("at") is Array else _global_at(rec, at),
 		"origin": Vector2(piece.pixel_origin[0], piece.pixel_origin[1]) / float(piece.scale) + rec.offset,
 		"pixel_origin": Vector2(piece.pixel_origin[0], piece.pixel_origin[1])}
+	if screen_name == &"game" and not piece.has("pack") and (atlas != null or atlas_url != ""):
+		art.source_piece = piece.duplicate(true)
+		# GameSurround copies Cinema's stage floor and supplies its capture
+		# matrix. Keep that inverse on art.at, outside the source identity.
+		if rec.get("parent") == "/surround/floor" and piece.get("at") == layout.board.container_matrix:
+			art.source_piece.erase("at")
 	if state > 0: art["state"] = state
 	if state <= 0 and rec.entry.has("art_index"): art["modulate"] = _undo_art_alpha(rec, at)
 	rec.art.append(art)
@@ -2493,6 +2611,7 @@ func present_opening() -> void:
 
 
 func _refresh_art() -> void:
+	if live_game and atlas_url != "" and has_meta("board"): prepare_atlas(get_meta("board").set_id)
 	_px = pixels_per_unit()
 	for rec: Dictionary in _records:
 		if rec.has("label"): _fit_label(rec)
@@ -2500,7 +2619,7 @@ func _refresh_art() -> void:
 		if int(rec.get("want_art", -1)) >= 0: _switch_art(rec, rec.want_art)
 	# Resample the rest of this screen's art in the background, entrances first, so later
 	# frames and other robots show without waiting.
-	if not frame_locked and not _warm_started:
+	if atlas == null and not frame_locked and not _warm_started:
 		_warm_started = true
 		warm(screen_name, _px, get_instance_id())
 
@@ -2510,6 +2629,9 @@ func _refresh_art() -> void:
 ## be decoded: `_switch_art` falls back to it unscaled or to the image already shown). When
 ## frame-locked it resamples at once instead (the comparison loop needs every frame drawn).
 func _ensure_state(art: Dictionary, px_scale := 1.0, first := false) -> StringName:
+	if atlas != null:
+		if not atlas.ready: return &"pending"
+		if _atlas_id(art) != "": return &"ready"
 	var px := (_px if _px > 0.0 else pixels_per_unit()) * px_scale
 	if art.size == Vector2.ZERO:
 		# (no recorded pixel size: read it from the image)
@@ -2580,6 +2702,7 @@ static func _pads(pixel_origin: Vector2, size: Vector2, scale: float, px: float)
 
 ## The premultiplied 3× image of a piece file (not kept: see `_image`).
 static func _decode(file: String) -> Image:
+	if image_probe.is_valid(): image_probe.call("decode", file)
 	# (the pack's art is PNG: a missing or non-image file is refused before the loader logs)
 	var stream := FileAccess.open(file, FileAccess.READ)
 	if stream == null: return null
@@ -2611,7 +2734,7 @@ static func _image(file: String) -> Image:
 
 
 ## Shared by the offline phone export and the original runtime sampler.
-static func _resample(source: Image, w: int, h: int, pads: Array) -> Image:
+static func _resample(source: Image, w: int, h: int, pads: Array, file := "") -> Image:
 	var image: Image
 	if pads[0] != Vector2.ZERO or pads[1] != Vector2.ZERO:
 		var before: Vector2 = pads[0]
@@ -2621,6 +2744,7 @@ static func _resample(source: Image, w: int, h: int, pads: Array) -> Image:
 	else:
 		image = source
 	if w != image.get_width() or h != image.get_height():
+		if image_probe.is_valid(): image_probe.call("resize", file)
 		image.resize(w, h, Image.INTERPOLATE_LANCZOS)
 	return image
 
@@ -2634,7 +2758,7 @@ static func _make(file: String, w: int, h: int, pads: Array, key: String, owner 
 		return
 	var source := _decode(file) if not _cancel_warm else null
 	if source != null:
-		var image := _resample(source, w, h, pads)
+		var image := _resample(source, w, h, pads, file)
 		_cache_put(key, image)
 	elif not _cancel_warm:
 		# (a request that cannot be made: nodes waiting for it keep their image or show the
@@ -2892,8 +3016,6 @@ class HitArea extends Button:
 			for candidate: Dictionary in rec.art:
 				if int(candidate.get("state", -1)) == int(rec.entry.get("frame", 1)): art = candidate
 		if art.is_empty(): return true  # no art (outline placeholder): the bounds decide
-		var image: Image = screen._image(art.file)
-		if image == null: return true
 		var stage := position + point
 		# A phone layout moved the button and its area (C6-H1): back to where its art was drawn.
 		if rec.has("phone"): stage = (rec.phone as Transform2D).affine_inverse() * stage
@@ -2901,6 +3023,11 @@ class HitArea extends Button:
 		# imported node's art comes from another screen at another place (`hit_origin`).
 		var origin: Vector2 = art.get("hit_origin", art.origin)
 		var pixel: Vector2 = ((stage - origin) * float(art.scale)).floor()
+		var id: String = screen._atlas_id(art)
+		if id != "" and screen.atlas.store.data.index.masks.has(art.source_piece.file):
+			return screen.atlas.store.data.hit(id, Vector2i(pixel))
+		var image: Image = screen._image(art.file)
+		if image == null: return true
 		if pixel.x < 0 or pixel.y < 0 or pixel.x >= image.get_width() or pixel.y >= image.get_height():
 			return false
 		return image.get_pixelv(Vector2i(pixel)).a >= 0.5
