@@ -101,6 +101,8 @@ var start_delay := 0:
 		start_delay = frames
 		_delay_from = Engine.get_process_frames()
 var _delay_from := -1
+## Game.firstMapLoadOver / reMapLoadOver install input independently of the cover.
+var map_loading := false
 ## A recorded board for the next round (the comparison loop's `round` action).
 var recorded_board: Dictionary = {}
 ## The original's `Math.random` (scripts/simulation/avm_random.gd) the round draws from; the
@@ -451,6 +453,16 @@ func _clear_human_input() -> void:
 		queue.acknowledge(queue.capture().token, true)
 
 
+## GameInterFace.pauseHandle dispatches Game.gamePause, never gameResume.
+## A repeated down leaves the first doGamePause timeout in place (#81).
+func gamePause() -> void:
+	if paused or map_loading or pause_after >= 0 or state.get("outcome") != &"running": return
+	if replica:
+		pause_after = PAUSE_DELAY_STEPS
+	else:
+		toggle_pause()
+
+
 func toggle_pause() -> void:
 	if not state.is_empty() and state.outcome != &"running":
 		return
@@ -568,6 +580,9 @@ func _host_step(delta: float) -> void:
 		# snapshot before the clock moves again.
 		_clock_was_held = false
 		_refresh()
+	# LoadingMapUI advances at SWF rate, independent of the display refresh
+	# rate. Only gameStartHandler releases the live round (including on retry).
+	if not SwfScreen.frame_locked and (map_loading or clock_hold.is_valid()): return
 	if start_delay > 0:
 		# The frame the round was made in (by START's press) is not one of them: input lands
 		# between the original's frames, so its next frame is the first (as SwfScreen).
@@ -623,7 +638,15 @@ func attach_swf(parent: Node2D, transform_in_parent: Transform2D, present: Calla
 	_refresh()
 
 
+## Direct advance_time drives the simulation independently of the presentation
+## clock when the host is detached. Live play and capture_step both follow the map.
+func _waiting_for_map() -> bool:
+	return map_loading and (is_processing() or capture_clock or not SwfScreen.frame_locked)
+
+
 func _input(event: InputEvent) -> void:
+	# Before the listeners exist even a held finger must not latch a later move.
+	if _waiting_for_map(): return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		if touch.handle(event):
 			get_viewport().set_input_as_handled()
@@ -727,7 +750,7 @@ func _refresh() -> void:
 
 
 func _can_control() -> bool:
-	if paused or state.is_empty() or state.outcome != &"running" or state.get("round_stage") == &"ending":
+	if _waiting_for_map() or paused or state.is_empty() or state.outcome != &"running" or state.get("round_stage") == &"ending":
 		return false
 	var human: Dictionary = state.actors.get(&"human", {})
 	# `HorseProp.frog` calls `robotMoveStop` / `robotBombStop` while the jump runs, so the

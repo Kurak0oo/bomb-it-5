@@ -188,7 +188,7 @@ func initData() -> void:
 
 ## `pauseHandle`: `UIEvent.PAUSE` (`Game.gamePause`), and the menu press sound.
 func pauseHandle(_target: String) -> void:
-	if is_instance_valid(game): game.toggle_pause()
+	if is_instance_valid(game): game.gamePause()
 	_sound("menuPress")
 
 

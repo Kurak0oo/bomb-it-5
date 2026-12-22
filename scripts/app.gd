@@ -192,15 +192,48 @@ func show_title() -> void:
 	swf.action.connect(func(name: StringName): if name == &"play": show_main_menu(true))
 	# Decode the menu's art in the background now, so PLAY (and every later return to the
 	# menu) does not wait on disk.
-	if WebPacks.enabled(): return
+	if WebPacks.enabled():
+		_prime_tables.call_deferred(swf, [&"menu"])
+		return
 	(func(): SwfScreen.warm(&"menu", swf.pixels_per_unit())).call_deferred()
+
+
+## Parse mounted destinations while their predecessor is live. Only the fixed route's
+## screen tables are cached, never the controllers, their session data or the hit tree.
+## WebPacks owns downloads and clears these tables on a cold load or exit.
+func _prime_tables(source, names: Array) -> void:
+	if not WebPacks.enabled() or not is_instance_valid(source) or source.get_parent() != screen: return
+	for i in names.size():
+		var id: StringName = names[i]
+		if not WebPacks.mounted.has(id): continue
+		if WebPacks.layouts.has(id) and WebPacks.manifests.has(id): continue
+		WebPacks.layouts[id] = SwfScreen.layout_of(id)
+		WebPacks.manifests[id] = SwfScreen._manifest_of(id)
+		# One destination per frame. A bound connection goes away with App
+		# even if the viewport closes before the next frame.
+		if i + 1 < names.size():
+			get_tree().process_frame.connect(_prime_tables.bind(source, names.slice(i + 1)), CONNECT_ONE_SHOT)
+		return
+
+
+## MainMenuUI.startHandle, GameSettingsUI.confirmHandle and PauseUI.onMainClickHandler
+## dispatch synchronously. Only an actual fetch needs the web loading gate.
+func _prepare_page(id: StringName) -> bool:
+	if not WebPacks.enabled(): return true
+	if WebPacks.active.busy: return false
+	if WebPacks.mounted.has(id): return true
+	var outgoing := screen
+	if is_instance_valid(outgoing): outgoing.process_mode = Node.PROCESS_MODE_DISABLED
+	if await WebPacks.active.prepare([String(id)]): return true
+	if is_instance_valid(outgoing): outgoing.process_mode = Node.PROCESS_MODE_INHERIT
+	return false
 
 
 ## `MainMenuUI`: START → Game Settings, HOW TO PLAY → controls, and the quality, sound and
 ## music switches. The portal's MORE GAMES, promo strip, "Add to your site" and language
 ## bar are removed by owner edits (tools/convert/owner_edits.json).
 func show_main_menu(from_title := false) -> void:
-	if WebPacks.enabled() and not await WebPacks.active.prepare(["menu"]): return
+	if not await _prepare_page(&"menu"): return
 	_end_game()
 	var timeline = SwfScreen.layout_of(&"menu").get("timeline")
 	var delay: int = int(timeline.opened_after_input) if from_title and timeline is Dictionary else 0
@@ -216,6 +249,8 @@ func show_main_menu(from_title := false) -> void:
 	# (`mainMenu` drops the round's music first).
 	audio.null_game_music()
 	audio.create_ui_music()
+	swf.present_opening()
+	_prime_tables.call_deferred(swf, [&"settings"])
 
 
 ## On phones HOW TO PLAY opens the Settings hub, so it reads SETTINGS: the button rendered
@@ -234,6 +269,10 @@ func _relabel_settings(swf: SwfScreen) -> void:
 ## Frames between the input and a screen's opening, as the original (recorded timeline),
 ## unless an owner edit sets another delay for play.
 func _open_delay(id: StringName) -> int:
+	# Timeline dumps begin at the first post-input frame. The live UI already
+	# exists on down (UIManager.gamePlay / gameReStart and the page handlers).
+	if not SwfScreen.frame_locked and id in [&"settings", &"character", &"loading_map"]:
+		return 0
 	var screen_layout := SwfScreen.layout_of(id)
 	var timeline = screen_layout.get("timeline")
 	var delay: int = int(timeline.opened_after_input) if timeline is Dictionary else 0
@@ -457,11 +496,13 @@ func _leave_guide() -> void:
 
 
 func show_settings() -> void:
-	if WebPacks.enabled() and not await WebPacks.active.prepare(["settings"]): return
+	if not await _prepare_page(&"settings"): return
 	_end_game()
 	var swf := _swf_page(&"settings", _open_delay(&"settings"))
 	# `GameSettingsUI`, ported: it drives the screen's clips and writes the session.
 	swf.set_meta("controller", GameSettingsUI.new(swf, self))
+	swf.present_opening()
+	_prime_tables.call_deferred(swf, [&"character", &"menu"])
 	audio.null_game_music()
 
 func _set_mode(mode: StringName) -> void:
@@ -472,10 +513,12 @@ func _set_mode(mode: StringName) -> void:
 ## `CharacterSelectUI` + `ClothesPanel`, ported: robots, outfits and hats on the original
 ## screen; START begins the session, BACK returns to Game Settings.
 func show_character_select() -> void:
-	if WebPacks.enabled() and not await WebPacks.active.prepare(["character"]): return
+	if not await _prepare_page(&"character"): return
 	_end_game()
 	var swf := _swf_page(&"character", _open_delay(&"character"))
 	swf.set_meta("controller", CharacterSelectUI.new(swf, self))
+	swf.present_opening()
+	_prime_tables.call_deferred(swf, [&"loading_map", &"game", &"pause", &"settings"])
 
 
 func start_session() -> void:
@@ -548,13 +591,20 @@ func _start_level() -> void:
 	game.recorded_board = recorded_round
 	recorded_round = {}
 	game.play_level()
+	game.map_loading = true
+	game.touch.reset()
 	if WebPacks.enabled():
 		var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
 		if game.stage_set != &"cinema": packs.append(String(game.stage_set))
-		if not await WebPacks.active.prepare(packs, game.get_snapshot().actors.values(),
-				GameActors.resolve_look_key): return
+		var seats: Array = game.get_snapshot().actors.values()
+		# UIManager.gamePlay / gameReStart: a mounted round starts loading on
+		# the accepted press. Never construct a board with an absent look pack.
+		var mounted := func(id): return WebPacks.mounted.has(id)
+		if not packs.all(mounted) or not WebPacks.looks_for(seats, GameActors.resolve_look_key).all(mounted):
+			if not await WebPacks.active.prepare(packs, seats, GameActors.resolve_look_key): return
 	_game_screen(recorded)
 	current = &"playing"
+	_prime_tables.call_deferred(_game_swf, [&"menu", &"score"])
 	queue_redraw()
 
 
@@ -568,6 +618,7 @@ func _game_screen(recorded: bool) -> void:
 	var previous := screen
 	screen = null  # Keep the frozen page until UIManager.loadingMap opens.
 	var swf := _swf_page(&"game")
+	swf.live_game = WebPacks.enabled() and not SwfScreen.frame_locked and not recorded
 	var board_layout: Dictionary = swf.layout.board
 	if SafeArea.phone(): _phone_fit(swf)
 	var board := GameBoard.new(swf, board_layout, game.stage_set, _recorded_mode if recorded else &"")
@@ -608,6 +659,7 @@ func _game_screen(recorded: bool) -> void:
 	# Under the map-loading screen the robots and their counters wait for `firstMapLoadOver`.
 	_robots_made = {"done": loading == null}
 	if loading == null:
+		game.map_loading = false
 		board.map_load_over(game.get_snapshot())
 		actors.update(game.get_snapshot())
 	game.attach_swf(swf.node_for(board_layout.container), board.view_transform(GameView.ORIGIN, GameView.PITCH),
@@ -630,6 +682,8 @@ func _game_screen(recorded: bool) -> void:
 		var cover: RefCounted = loading.get_meta("controller")
 		loading.advanced.connect(func(t: int):
 			cover.tick()
+			if not SwfScreen.frame_locked:
+				game.start_delay = maxi(0, plan.closed - t)
 			for row in plan.rows:
 				if t >= int(plan.rows[row]) and not board.has_row(int(row)):
 					# `MapMaster.createRow`: `mapProgress(row / MAP_HEIGHT)`, then the row.
@@ -641,6 +695,9 @@ func _game_screen(recorded: bool) -> void:
 				board.map_load_over(game.get_snapshot())
 				actors.update(game.get_snapshot())
 				hud.present(game.get_snapshot())
+				# Game.firstMapLoadOver / reMapLoadOver create the controllers
+				# (startMoveListener and startBombHandler) before gameStartHandler.
+				game.map_loading = false
 			if t >= plan.closed:
 				# `gameStartHandler`: the loading screen is destroyed as the round starts.
 				loading.visible = false
@@ -659,6 +716,7 @@ func _loading_map(game_swf: Node2D) -> Node2D:
 	loading.fit(screen.size)
 	screen.resized.connect(func(): if is_instance_valid(loading): loading.fit(screen.size))
 	loading.set_meta("controller", LoadingMapUI.new(loading, self))
+	loading.present_opening()
 	# Its containers above UI_reading (the stage, GameMc, the UI container) are the gameplay
 	# screen's own: only that screen reports them.
 	var root: String = loading.layout.screen_root
@@ -685,6 +743,7 @@ func _pause_screen(is_paused: bool) -> void:
 		for path: String in pause.by_path:
 			if path != root and not path.begins_with(root + "/"): pause.by_path[path].remove_meta("swf_path")
 		pause.set_meta("controller", PauseUI.new(pause, self, game, game.round_random()))
+		pause.present_opening()
 		game_swf.set_meta("pause", pause)
 		game_swf.set_path_shown(board, false)
 		game_swf.add_ui_child(hud_path)
@@ -771,11 +830,14 @@ func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:
 ## (and Space), DRESS UP, and the unlock tip when the total unlocks looks, on the
 ## generated original screen. The round stays loaded, hidden, for RESTART and NEXT.
 func show_score(snapshot: Dictionary, delay := 0) -> void:
-	if WebPacks.enabled() and not await WebPacks.active.prepare(["score"]): return
+	# UIManager.onePScore runs on GameEndCartoon.animationComplete.
+	if not await _prepare_page(&"score"): return
 	if is_instance_valid(game): game.visible = false
 	var swf := _swf_page(&"score", delay)
 	var round_state := {"personalPlayers": [OnePScoreUI.personal_player(snapshot, session)]}
 	swf.set_meta("controller", OnePScoreUI.new(swf, self, OnePScoreUI.game_result(session.last_result), round_state))
+	swf.present_opening()
+	_prime_tables.call_deferred(swf, [&"loading_map", &"game", &"pause"])
 
 
 ## The comparison loop (tools/compare/godot_capture.gd `settle`) and `--screen score` only.

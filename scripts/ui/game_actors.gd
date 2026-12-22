@@ -1,4 +1,5 @@
 extends RefCounted
+const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 ## The round's moving actors on the generated gameplay screen (checkpoint 4, slice b): each
 ## robot, bomb and blast drawn with the original's library clips (original/screens/game/
@@ -363,6 +364,8 @@ func prepare_round(snapshot: Dictionary) -> bool:
 	for entry: Dictionary in seats:
 		for suffix in DIRECTIONS.values():
 			_collect_clip("_r%d%s" % [entry.robot, suffix], entry.look, seen, directions)
+	if _screen is SwfScreen and _screen.live_game:
+		_prepare_opening(seats, directions)
 	_queue_arts(directions, true, true)
 	# Then every ride's directions and the death clip.
 	var rest: Array = []
@@ -378,6 +381,25 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		"effects": _art.get("effects", {}), "loop_art": _art.get("loop_art", {})}, seen, rest)
 	_queue_arts(rest, true, false)
 	return true
+
+
+## RobotView starts facing down. A turn may add a fresh loop node,
+## so include the first loop sample as well as the round's opening one.
+func _prepare_opening(seats: Array, directions: Array) -> void:
+	for entry in seats:
+		var clip: Dictionary = _art.get("robots", {}).get("_r%d_Down" % entry.robot, {})
+		if clip.is_empty(): continue
+		var key := resolve_look_key(clip, entry.look[0], entry.look[1])
+		var first := _first_frame(clip, entry.look[0], entry.look[1])
+		_screen.prepare_opening(clip.looks.get(key, {}).get(str(first), {}))
+	var loops := {}
+	for art in directions:
+		for loop in art.get("loops", []): loops[loop.art] = true
+	for name in loops:
+		var frames: Dictionary = _art.get("loop_art", {}).get(name, {})
+		if frames.is_empty(): continue
+		for age in [1, ROUND_START_LOOP_AGE]:
+			_screen.prepare_opening(frames.get(str((age - 1) % frames.size() + 1), {}))
 
 
 ## One robot clip's current-look frames (`RobotView.setRobotMc`'s `bodyMc`/`hatMc` frames).
@@ -601,6 +623,14 @@ func _clip_class(view: Dictionary, suffix: String) -> String:
 	return "_r%d%s%s" % [view.robot, "" if suffix == "_Dead" else VEHICLE_CLIPS.get(view.vehicle, ""), suffix]
 
 
+## RobotView.setRobotMc uses the root frame for a missing look slot.
+static func _first_frame(clip: Dictionary, cloth: int, hat: int) -> int:
+	if clip.is_empty(): return 1
+	if not clip.hat: return clampi(hat + 1, 1, int(clip.frames))
+	if not clip.body: return clampi(cloth + 1, 1, int(clip.frames))
+	return 1
+
+
 ## `RobotView.setRobotMc`: the clip of this robot, ride and direction, with its look, stopped
 ## at its first frame and put at the bottom of the robot's container (`addChildAt(_mc, 0)`).
 ## The look is set by sending the innermost `bodyMc` to clothID + 1 and `hatMc` to hatID + 1;
@@ -610,11 +640,7 @@ func _set_robot_mc(view: Dictionary, suffix: String) -> void:
 	view.suffix = suffix
 	view.class = _clip_class(view, suffix)
 	var clip: Dictionary = _art.get("robots", {}).get(view.class, {})
-	view.frame = 1
-	if not clip.is_empty():
-		if not clip.hat: view.frame = view.hat + 1
-		elif not clip.body: view.frame = view.cloth + 1
-		view.frame = clampi(view.frame, 1, int(clip.frames))
+	view.frame = _first_frame(clip, view.cloth, view.hat)
 	view.playing = false
 	# Made during the frame's scripts, the clip shows its first frame on the next frame too
 	# (a ride's clip after the pickup, the robot after a swing; recorded).
@@ -1269,6 +1295,12 @@ func _reset_main_container(view: Dictionary) -> void:
 
 ## The robot's container (`_container`) on a row layer, with its children in their order.
 func _place(view: Dictionary, row: int, layer_index: int) -> void:
+	if view.layer != "" and _screen is SwfScreen and _screen.live_game:
+		var layer: String = _board.layer_of(row, layer_index)
+		_board.change_row(view.layer, layer, view.item)
+		view.row = row
+		view.layer = layer
+		return
 	if view.layer != "": _board.detach(view.layer, view.item)
 	view.row = row
 	view.layer = _board.layer_of(row, layer_index)

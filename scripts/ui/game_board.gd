@@ -242,6 +242,9 @@ func has_row(y: int) -> bool:
 func show_row(y: int) -> void:
 	if y in _built or y < 0 or y >= _rows.size(): return
 	sync_actor_art()
+	if _built.is_empty() and _screen is SwfScreen and _screen.live_game:
+		# Box.brickExp replaces the tile with a new clip on the first hit.
+		_screen.prepare_opening(actor_art.get("still", {}).get("brickExp", {}).get("1", {}))
 	_built.append(y)
 	var tiles: Dictionary = _art.get("tiles", {})
 	for box: Dictionary in _rows[y]:
@@ -680,6 +683,19 @@ func attach(layer: String, item: Dictionary, stage_matrix: Array, art: Dictionar
 		var size := float(_board.grid) * float(stage_matrix[0])
 		entry.render_bounds = [stage_matrix[4], stage_matrix[5], stage_matrix[4] + size, stage_matrix[5] + size]
 	_screen.add_node(entry, art)
+
+
+## RobotView.resetMainContainer: keep the active clip and nested loops.
+func change_row(old: String, layer: String, item: Dictionary) -> void:
+	if old == layer: return
+	var list: Array = _children.get_or_add(layer, [])
+	list.append(item)
+	var path := _child_path(layer, list.size() - 1, list.size())
+	_screen.change_row(item.path, layer, path)
+	_children[old].erase(item)
+	item.path = path
+	_repath(old)
+	_repath(layer)
 
 
 ## `removeChild`: the children after it move up one place.

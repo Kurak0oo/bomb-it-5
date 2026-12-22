@@ -41,6 +41,38 @@ progress { accent-color:#ffcf51; width:min(70vw,22rem) }
   const canvas = byId('canvas');
   const progress = document.querySelector('progress');
   const engine = new Engine($GODOT_CONFIG);
+  // Godot polls this small result object. Pack bytes stay on the browser side.
+  window.gamePacks = {
+    start(name, dest) {
+      const job = {done: false, ok: false};
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        job.done = true;
+        controller.abort();
+      }, 90000);
+      async function download() {
+        try {
+          const response = await fetch('packs/' + encodeURIComponent(name) + '.pck',
+            {signal: controller.signal});
+          if (response.status !== 200) {
+            controller.abort();
+            return;
+          }
+          const buffer = await response.arrayBuffer();
+          if (job.done) return;
+          engine.copyToFS(dest, buffer);
+          job.ok = true;
+        } catch {
+          // The foreground transition owns retry, including failed prefetches.
+        } finally {
+          clearTimeout(timer);
+          job.done = true;
+        }
+      }
+      download();
+      return job;
+    }
+  };
   let continued = false;
   function refresh() {
     const style = getComputedStyle(byId('safe'));

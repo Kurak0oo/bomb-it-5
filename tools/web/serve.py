@@ -1,5 +1,9 @@
 """Serve the exported game on a trusted LAN."""
 import argparse
+from collections import OrderedDict
+import gzip
+import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
@@ -11,6 +15,40 @@ from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
 from export import OUT, build, local
+
+
+def encoding(header, compressible):
+    weights = {}
+    for item in header.lower().split(","):
+        name, sep, param = item.partition(";")
+        match = re.fullmatch(r"q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", param.strip())
+        weights[name.strip()] = float(match[1]) if match else int(not sep)
+    quality = weights.get("gzip", weights.get("*", 0))
+    identity = weights.get("identity")
+    if compressible and quality and (identity is None or quality >= identity):
+        return "gzip"
+    if weights.get("identity", weights.get("*", 1)):
+        return "identity"
+    return None
+
+
+# Serialize misses so simultaneous requests for the same build share one result.
+_cache = OrderedDict()
+_lock = threading.Lock()
+_CACHE_BYTES = 32 * 1024 * 1024
+
+
+def compressed(stream, tag):
+    with _lock:
+        if tag in _cache:
+            _cache.move_to_end(tag)
+            return _cache[tag]
+        data = gzip.compress(stream.read(), compresslevel=4, mtime=0)
+        if len(data) <= _CACHE_BYTES:
+            while sum(map(len, _cache.values())) + len(data) > _CACHE_BYTES:
+                _cache.popitem(last=False)
+            _cache[tag] = data
+        return data
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -31,14 +69,39 @@ class Handler(BaseHTTPRequestHandler):
         file = (root / path[1:]).resolve()
         if root not in file.parents or not file.is_file():
             return self.send_error(404)
+        compressible = file.name in ("index.wasm", "index.pck") or file.suffix == ".js"
+        coding = encoding(",".join(self.headers.get_all("Accept-Encoding", [])), compressible)
+        if coding is None:
+            return self.send_error(406)
         with file.open("rb") as stream:
-            self.send_response(200)
-            self.send_header("Content-Type", self.types.get(file.suffix, "application/octet-stream"))
-            self.send_header("Content-Length", str(file.stat().st_size))
-            self.send_header("Cache-Control", "no-store")
+            stat = os.fstat(stream.fileno())
+            tag = None
+            unchanged = False
+            if file.suffix in (".wasm", ".pck", ".js"):
+                # Include inode for atomic replacement and ctime for preserved mtimes.
+                tag = (f'W/"{stat.st_dev}-{stat.st_ino}-{stat.st_size}-'
+                       f'{stat.st_mtime_ns}-{stat.st_ctime_ns}-{coding}"')
+                validators = ",".join(self.headers.get_all("If-None-Match", []))
+                unchanged = any(v.strip() in ("*", tag, tag[2:]) for v in validators.split(","))
+
+            data = compressed(stream, tag) if coding == "gzip" and not unchanged else None
+            self.send_response(304 if unchanged else 200)
+            self.send_header("Cache-Control", "no-cache" if tag else "no-store")
+            if tag:
+                self.send_header("ETag", tag)
+            if compressible:
+                self.send_header("Vary", "Accept-Encoding")
+            if not unchanged:
+                self.send_header("Content-Type", self.types.get(file.suffix, "application/octet-stream"))
+                self.send_header("Content-Length", str(len(data) if data is not None else stat.st_size))
+                if data is not None:
+                    self.send_header("Content-Encoding", "gzip")
             self.end_headers()
-            if self.command == "GET":
-                shutil.copyfileobj(stream, self.wfile)
+            if not unchanged and self.command == "GET":
+                if data is None:
+                    shutil.copyfileobj(stream, self.wfile)
+                else:
+                    self.wfile.write(data)
 
 
 def lan_ip():

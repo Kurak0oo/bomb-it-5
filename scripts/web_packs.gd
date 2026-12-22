@@ -7,6 +7,10 @@ static var layouts := {}
 static var manifests := {}
 static var mounted := {}
 static var missing := {}
+signal prefetch_finished
+var _pending := ""
+var _downloaded := {}
+var _wait_time := 0.0
 var busy := false
 var label := Label.new()
 
@@ -55,17 +59,55 @@ func _exit_tree() -> void:
 
 
 func _download(name: String, dest: String) -> bool:
+	var loader := JavaScriptBridge.get_interface("gamePacks")
+	if loader != null:
+		var job: JavaScriptObject = loader.start(name, ProjectSettings.globalize_path(dest))
+		while not job.done:
+			await get_tree().process_frame
+		return job.ok
+
 	var http := HTTPRequest.new()
 	add_child(http)
 	http.timeout = 90
 	http.download_file = dest
-	var origin: String = JavaScriptBridge.eval("location.origin")
+	var base: String = JavaScriptBridge.get_interface("document").baseURI
+	var url: JavaScriptObject = JavaScriptBridge.create_object("URL", "packs/" + name + ".pck", base)
 	var ok := false
-	if http.request(origin + "/packs/" + name + ".pck") == OK:
+	if http.request(url.href) == OK:
 		var reply: Array = await http.request_completed
 		ok = reply[0] == HTTPRequest.RESULT_SUCCESS and reply[1] == 200
 	http.queue_free()
 	return ok
+
+
+func _can_prefetch() -> bool:
+	return OS.has_feature("web") and test_root.is_empty()
+
+
+# Only stage bytes. The foreground transition owns mounting and retry.
+func _prefetch(name: String) -> void:
+	if not _pending.is_empty() or mounted.has(name) or _downloaded.has(name): return
+	_pending = name
+	if await _download(name, "user://" + name + ".pck"):
+		_downloaded[name] = true
+	_pending = ""
+	prefetch_finished.emit()
+
+
+func _fetch(name: String, file: String) -> bool:
+	if _pending == name: await prefetch_finished
+	if _downloaded.erase(name): return true
+	return await _download(name, file)
+
+
+func _load_pack(file: String) -> bool:
+	return ProjectSettings.load_resource_pack(file)
+
+
+func _process(delta: float) -> void:
+	if busy and not visible:
+		_wait_time += delta
+		if _wait_time >= 0.2: show()
 
 
 func _mount(name: String) -> bool:
@@ -73,8 +115,8 @@ func _mount(name: String) -> bool:
 	var local := not test_root.is_empty()
 	var file := (test_root if local else "user://").path_join(name + ".pck")
 	while true:
-		var fetched := FileAccess.file_exists(file) if local else await _download(name, file)
-		if fetched and ProjectSettings.load_resource_pack(file): break
+		var fetched := FileAccess.file_exists(file) if local else await _fetch(name, file)
+		if fetched and _load_pack(file): break
 		if local:
 			missing[name] = true
 			return false
@@ -116,7 +158,8 @@ func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	if busy: return false
 	busy = true
 	label.text = "Loading…"
-	show()
+	_wait_time = 0.0
+	if not _can_prefetch(): show()
 	get_tree().paused = true
 	await get_tree().process_frame
 	var ok := true
@@ -145,4 +188,8 @@ func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	get_tree().paused = false
 	hide()
 	busy = false
+	if ok and _can_prefetch():
+		match String(names[0]):
+			"title": _prefetch("menu")
+			"menu": _prefetch("settings")
 	return ok

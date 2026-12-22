@@ -133,6 +133,7 @@ static var _actors_started_msec := 0
 static var _actors_watchdog_passed := false
 static var _cancel_warm := false
 
+var live_game := false  # Web gameplay only, never a recorded round or frame-locked comparison.
 var screen_name: StringName
 var layout: Dictionary
 var by_path: Dictionary = {}
@@ -158,6 +159,11 @@ var _created_frame := -1
 var _waiting := {}
 var _warm_started := false
 var _apply_queued := false
+# Only a completed pass over a clockless live game can be reused. Some changes
+# (row and logical frame) take effect on the next step without a deferred flush.
+var _live_static := false
+var _live_pending := false
+var _applying := false
 ## Round prefetch jobs waiting for a frame's batch (`prefetch` / `pin`), so a round's 2,000
 ## images do not queue at once (`_pump_prefetch`).
 var _prefetch_queue: Array[Dictionary] = []
@@ -282,6 +288,7 @@ func build(screen: StringName) -> void:
 
 ## Scale the stage to fit `size` and centre it: the one scale factor of rule 5.
 func fit(size: Vector2) -> void:
+	_live_static = false
 	if focus.has_area():
 		_fit_focus(size)
 	else:
@@ -411,13 +418,17 @@ func _fit_cover() -> void:
 				RenderingServer.canvas_item_set_custom_rect(rid, true, (child as Node2D).transform.affine_inverse() * Rect2(Vector2.ZERO, STAGE))
 				RenderingServer.canvas_item_set_clip(rid, true)
 	# The least enlargement about the stage's centre that reaches every edge of the window.
-	var half := STAGE * 0.5
-	cover_scale = maxf(maxf(1.0, maxf((half.x - view_rect.position.x) / half.x, (view_rect.end.x - half.x) / half.x)),
-		maxf((half.y - view_rect.position.y) / half.y, (view_rect.end.y - half.y) / half.y))
+	cover_scale = _cover_factor(view_rect)
 	for path in background_paths():
 		for r: Dictionary in subtree_records(path):
 			r.px_scale = cover_scale
 	_place_cover()
+
+
+static func _cover_factor(rect: Rect2) -> float:
+	var half := STAGE * 0.5
+	return maxf(maxf(1.0, maxf((half.x - rect.position.x) / half.x, (rect.end.x - half.x) / half.x)),
+		maxf((half.y - rect.position.y) / half.y, (rect.end.y - half.y) / half.y))
 
 
 ## The cover layer's transform: where the background clips' parent (the screen root) sits,
@@ -454,7 +465,7 @@ func set_frame(instance: String, frame: int) -> void:
 	var rec: Dictionary = _by_name.get(instance, {})
 	if rec.is_empty(): return
 	rec.override = frame
-	_queue_apply()
+	_queue_apply(rec)
 
 
 ## `play()` on an instance stopped by `set_frame`: the clip runs on as the recording shows
@@ -469,6 +480,7 @@ func play(instance: String) -> void:
 ## `addFrameScript(frame - 1, script)`: `script` runs (deferred, after the frame is drawn
 ## up) each time the instance, on the display list, comes to `frame` (1-based).
 func add_frame_script(instance: String, frame: int, script: Callable) -> void:
+	_live_static = false
 	var rec: Dictionary = _by_name.get(instance, {})
 	if rec.is_empty(): return
 	rec.get_or_add("scripts", {})[frame] = script
@@ -495,7 +507,7 @@ func set_shown(instance: String, shown: bool) -> void:
 	if rec.is_empty(): return
 	rec.shown = shown
 	rec.made_visible = shown
-	_queue_apply()
+	_queue_apply(rec)
 
 
 ## `visible` of a node addressed by its path (a container the screen's controller hides).
@@ -504,7 +516,7 @@ func set_path_shown(path: String, shown: bool) -> void:
 	if rec.is_empty(): return
 	rec.shown = shown
 	rec.made_visible = shown
-	_queue_apply()
+	_queue_apply(rec)
 
 
 func is_shown(instance: String) -> bool:
@@ -1021,7 +1033,7 @@ func add_node(entry: Dictionary, art: Dictionary = {}) -> Dictionary:
 		if not added.is_empty(): added["at"] = _matrix(art.at)
 	elif entry.get("render_bounds") is Array:
 		_add_outline(rec, entry.render_bounds)
-	_queue_apply()
+	_queue_apply(rec)
 	return rec
 
 
@@ -1069,6 +1081,7 @@ func rename_node(path: String, new_path: String) -> void:
 		var renamed := new_path + old.substr(path.length())
 		_by_path_rec.erase(old)
 		by_path.erase(old)
+		if live_game and _waiting.has(old): _waiting[renamed] = r
 		_waiting.erase(old)
 		r.path = renamed
 		# A copy, not an edit: the entry belongs to the cached layout (and history keeps it by
@@ -1089,12 +1102,22 @@ func rename_node(path: String, new_path: String) -> void:
 			r.node.set_meta("swf_covers", covers)
 
 
+## RobotView.resetMainContainer moves the same Sprite between rows.
+func change_row(path: String, layer: String, new_path: String) -> void:
+	var rec: Dictionary = _by_path_rec[path]
+	rec.node.reparent(_content(_by_path_rec[layer], by_path[layer]), false)
+	rename_node(path, new_path)
+	rec.parent = layer
+	rec.entry.parent = layer
+	if _live_static: _dirty_live(rec)
+
+
 ## A run-time node moves (a robot walking): its stage matrix.
 func move_node(path: String, stage_matrix: Array) -> void:
 	var rec: Dictionary = _by_path_rec.get(path, {})
 	if rec.is_empty(): return
 	rec.static = _matrix(stage_matrix)
-	_queue_apply()
+	_queue_apply(rec)
 
 
 ## A run-time node shows another image (a robot's clip at another frame): `art` as for
@@ -1110,9 +1133,32 @@ func set_node_art(path: String, art: Dictionary, frame := 0) -> void:
 	var rec: Dictionary = _by_path_rec.get(path, {})
 	if rec.is_empty(): return
 	if frame > 0:
+		if _live_static and (frame != rec.frame or rec.override > 0): _dirty_live(rec)
 		rec.frame = frame
 		rec.node.set_meta("swf_frame", frame)
 	var key := "%s|%s" % [art.get("file", ""), art.get("at", "")]
+	if live_game:
+		# RobotView and GameBoard replace the whole sample, including its
+		# registration matrix. Finish the pending sample before taking the
+		# latest one. Never overwrite the slot the sprite still displays.
+		rec.erase("next_art")
+		if rec.get("art_key", "") == key: return
+		if not art.is_empty() and _waiting.has(path):
+			rec.next_art = art
+			return
+		if not art.is_empty():
+			rec.art_key = key
+			var shown := int(rec.get("shown_art", -1))
+			var previous: Dictionary = rec.art[shown] if shown >= 0 else {}
+			rec.art.clear()
+			rec.erase("art_table")
+			_add_art(rec, art, 0, -1)
+			if shown >= 0:
+				rec.art.append(previous)
+				rec.shown_art = 1
+				rec.placed = 1
+			_queue_apply(rec)
+			return
 	if rec.get("art_key", "") == key: return
 	rec.art_key = key
 	rec.art.clear()
@@ -1125,7 +1171,7 @@ func set_node_art(path: String, art: Dictionary, frame := 0) -> void:
 		if not added.is_empty():
 			added["at"] = _matrix(art.at)
 			# (the old image stays visible until the new one is placed by `_show_ready`)
-			_queue_apply()
+			_queue_apply(rec)
 			return
 	# (an empty replacement, or art the pack has no file for: hide the node)
 	_waiting.erase(path)
@@ -1133,7 +1179,7 @@ func set_node_art(path: String, art: Dictionary, frame := 0) -> void:
 	if rec.has("sprite"):
 		rec.sprite.visible = false
 		rec.sprite.texture = null
-	_queue_apply()
+	_queue_apply(rec)
 
 
 ## Resample a run-time node's art (`art` as for `add_node`) in the background, ahead of the
@@ -1184,6 +1230,15 @@ func take_pin_ownership() -> void:
 	_pinned.clear()
 	_pin_owner = get_instance_id()
 	_cache_lock.unlock()
+	if live_game:
+		# GameInterFace.initData keeps "--" until firstMapLoadOver. Load the
+		# recorded counter images at their final scale under the cover.
+		for rec in _records:
+			if not rec.entry.has("text") or not rec.has("live_text"): continue
+			for art in rec.art:
+				var fit := _fit_of(art, _px_of(rec))
+				_pinned[fit.key] = PIN_PRIORITY_NORMAL
+				_request(art.file, fit, true, get_instance_id())
 
 
 ## Stop exempting this screen's prefetched images (its round is over). Returns whether it
@@ -1200,6 +1255,7 @@ func unpin() -> bool:
 
 
 func _exit_tree() -> void:
+	_live_static = false
 	if WebPacks.enabled():
 		for key in _background_jobs.keys():
 			if _background_jobs[key].owner == get_instance_id():
@@ -1227,6 +1283,15 @@ static func clear_failed(owner: int) -> void:
 			_failed_owners.erase(key)
 			_failed_order.erase(key)
 	_cache_lock.unlock()
+
+
+## LoadingMapUI: submit opening samples to the same budgeted FIFO as
+## the visible rows, ahead of the speculative round and screen warmups.
+func prepare_opening(art: Dictionary) -> void:
+	var job := _prefetch_job(art)
+	if not job.is_empty():
+		_pinned[job.key] = PIN_PRIORITY_LAST
+		_request(job.file, job.fit, true, get_instance_id())
 
 
 ## The source file, fit and cache key of `art`, or `{}` when it cannot be prefetched.
@@ -1576,14 +1641,14 @@ func set_text(instance: String, text: String) -> void:
 			rec.erase("label")
 			rec.erase("live_text")
 			rec.node.set_meta("swf_text", text)
-			_queue_apply()
+			_queue_apply(rec)
 		return
 	rec["live_text"] = text
 	if not rec.has("label"): rec["label"] = _make_label(rec)
 	rec.label.text = text
 	rec.node.set_meta("swf_text", text)
 	_fit_label(rec)
-	_queue_apply()
+	_queue_apply(rec)
 
 
 ## `TextField.textColor = colour`: the field draws as live text in that colour.
@@ -1769,6 +1834,15 @@ func _emit_stage_down(press: int) -> void:
 	stage_down.emit(press)
 
 
+func _web_menu() -> bool:
+	return not frame_locked and WebPacks.enabled() and screen_name in [
+		&"title", &"menu", &"settings", &"controls", &"powerups"]
+
+
+func _coalesce_web_art() -> bool:
+	return live_game or _web_menu() or (screen_name == &"character" and not frame_locked and WebPacks.enabled())
+
+
 func _process(delta: float) -> void:
 	_reap_tasks()
 	_pump_prefetch()
@@ -1800,12 +1874,18 @@ func _process(delta: float) -> void:
 		var t := frames_since_created - open_delay
 		if t < 0: continue
 		if not is_open:
+			_live_static = false
 			is_open = true
 			visible = true
 			_hits.visible = true
 			opened.emit()
 		_t = t
-		_apply(_timeline_index(t))
+		# GameInterFace, GameBoard and GameActors drive this page through
+		# setters. Catch-up ticks still advance and signal individually.
+		if not _live_static or _live_pending or _apply_queued or not _clockless_game():
+			_apply(_timeline_index(t))
+		# A synchronous observer may modify nodes directly or re-enter.
+		if _live_static and advanced.has_connections(): _live_static = false
 		advanced.emit(t)
 
 
@@ -1909,9 +1989,23 @@ func _global_at(rec: Dictionary, i: int) -> Transform2D:
 	return rec.static
 
 
+func _clockless_game() -> bool:
+	return live_game and not frame_locked and screen_name == &"game" and WebPacks.enabled() \
+		and _timeline.is_empty() and layout.get("extra_timelines", {}).is_empty() \
+		and _extra_shown_at.is_empty() and not advance_gate.is_valid()
+
+
+func _dirty_live(rec: Dictionary) -> void:
+	rec.live_dirty = true
+	_live_pending = true
+
+
 ## Changes made by a controller (often dozens in one handler: a clothes panel sets every
 ## icon) are applied once, at the end of the frame, instead of once each.
-func _queue_apply() -> void:
+func _queue_apply(rec: Dictionary = {}) -> void:
+	if _live_static:
+		if rec.is_empty(): _live_static = false  # bulk edits, tracks and playback
+		else: _dirty_live(rec)
 	if _apply_queued: return
 	_apply_queued = true
 	_flush_apply.call_deferred()
@@ -1922,11 +2016,25 @@ func _flush_apply() -> void:
 
 
 func _apply(i_screen: int) -> void:
+	var nested := _applying
+	_applying = true
+	var reuse := _live_static and _live_pending
+	_live_static = not nested and i_screen == 0 and _clockless_game()
+	reuse = reuse and _live_static
+	_live_pending = false
 	_apply_queued = false
 	index = i_screen
 	var globals := {}
 	var shown := {}
 	for rec: Dictionary in _records:
+		# Preserve display-list order. A visited parent appears in globals,
+		# so all descendants inherit its new placement, frame and visibility.
+		if reuse and not rec.has("live_dirty") and not globals.has(rec.parent): continue
+		if _live_static:
+			rec.erase("live_dirty")
+			if not rec.track_index.is_empty() or rec.entry.has("timeline_of") \
+					or rec.has("restart") or rec.has("play_from") or rec.has("scripts"):
+				_live_static = false
 		# A run-time node that never moves, changes or hides (`still`, the phone surround's
 		# scenery) is placed once: it has no track, no frame and no input.
 		if rec.get("still", false):
@@ -1952,16 +2060,23 @@ func _apply(i_screen: int) -> void:
 			vis = _shown_frame(parent_rec, _state_index(parent_rec, i_screen)) == int(rec.entry.parent_frame)
 		var frame: int = int(rec.frame) if s == null or not present else int(s[7])
 		var parent_g: Transform2D = globals.get(rec.parent, Transform2D.IDENTITY)
+		var parent_shown: bool = shown.get(rec.parent, true)
+		var cached := reuse and not globals.has(rec.parent) and parent_rec.has("live_global")
+		if cached:
+			parent_g = parent_rec.live_global
+			parent_shown = parent_rec.live_shown
 		# A run-time child with no track of its own (the unlock tip's P1 head) was placed
 		# where it sits with its parent settled; it moves with the parent (the pane's pop-in),
 		# as a display-list child does.
 		if rec.entry.get("follow_parent", false) and s == null and not parent_rec.is_empty() \
-				and globals.has(rec.parent):
+				and (cached or globals.has(rec.parent)):
 			g = parent_g * (parent_rec.static as Transform2D).affine_inverse() * rec.static
 		# Moved by a phone layout (C6-H1: the HUD's clips in the top bar), on top of what the
 		# timeline and its controller give.
 		if rec.has("phone"): g = rec.phone * g
-		var parent_shown: bool = shown.get(rec.parent, true)
+		if _live_static:
+			rec.live_global = g
+			rec.live_shown = vis and parent_shown
 		var node: Node2D = rec.node
 		node.transform = parent_g.affine_inverse() * g
 		node.visible = vis or (present and rec.shown and not parent_shown)
@@ -1998,7 +2113,14 @@ func _apply(i_screen: int) -> void:
 			# The art is premultiplied: colour scales with alpha, or a fade-in stays dark.
 			node.modulate = Color(ratio, ratio, ratio, ratio)
 		# Art is picked (and resampled) only for what shows: hidden robots and panels wait.
-		if vis and parent_shown: _show_art(rec, i, frame)
+		if vis and parent_shown:
+			_show_art(rec, i, frame)
+		elif _coalesce_web_art():
+			# A subsequent fit must not request an obsolete, now hidden pick.
+			_waiting.erase(rec.path)
+			rec.erase("want_art")
+			if live_game and rec.has("next_art"): set_node_art(rec.path, rec.next_art)
+	_applying = nested
 
 
 func _show_art(rec: Dictionary, i: int, _frame: int) -> void:
@@ -2006,6 +2128,9 @@ func _show_art(rec: Dictionary, i: int, _frame: int) -> void:
 	if rec.art.is_empty(): return
 	if rec.has("live_text"):
 		_switch_art(rec, -1)
+		return
+	if live_game and rec.has("art_key"):
+		if not _waiting.has(rec.path): _switch_art(rec, 0)
 		return
 	if not rec.has("art_table"): rec.art_table = _art_table(rec.art)
 	var table: Dictionary = rec.art_table
@@ -2031,6 +2156,12 @@ func _show_art(rec: Dictionary, i: int, _frame: int) -> void:
 	if pick < 0:
 		# A widget with no art at rest (hidden at its capture) shows its frame's art.
 		pick = by_state.get(_frame, -1)
+	# Finish one sample before asking for the latest timeline pick. A hover or
+	# selection change supersedes it immediately, even on a slow web decoder.
+	if _coalesce_web_art():
+		if pick >= 0 and _waiting.has(rec.path) and rec.get("pending_state") == wanted:
+			return
+		rec.pending_state = wanted
 	_switch_art(rec, pick)
 
 
@@ -2068,6 +2199,8 @@ static func _latest(table: Dictionary, i: int) -> int:
 ## swaps it in. When the resample fails, the source resampled to the screen scale (or the
 ## image already up) is shown instead. The comparison loop (frame-locked) resamples it at once instead.
 func _switch_art(rec: Dictionary, pick: int) -> void:
+	var coalesce := _coalesce_web_art()
+	if coalesce: _waiting.erase(rec.path)
 	rec.want_art = pick
 	if pick < 0:
 		if rec.get("shown_art", -1) >= 0:
@@ -2079,8 +2212,19 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	# (before the screen is fitted its scale is unknown: `_refresh_art` places the art)
 	if _px <= 0.0 and not frame_locked: return
 	var art: Dictionary = rec.art[pick]
-	var state := _ensure_state(art, float(rec.get("px_scale", 1.0)))
+	# First placement must survive the opening tick even when the shared
+	# decode budget is exhausted. Subsequent samples keep the previous texture.
+	if coalesce and rec.get("placed", -1) == pick and is_equal_approx(rec.placed_px, _px_of(rec)):
+		return
+	if rec.has("phone_px"):
+		_place_phone_frame(rec, pick)
+		return
+	# Other transition screens also need a texture on the dispatch tick.
+	var first := int(rec.get("shown_art", -1)) < 0 and (_web_menu() or (
+		WebPacks.enabled() and screen_name in [&"character", &"loading_map", &"pause", &"score"]))
+	var state := _ensure_state(art, float(rec.get("px_scale", 1.0)), first)
 	if state == &"failed":
+		_live_static = false  # retry even if a previous texture is still visible
 		# The resample cannot be made: keep the image already up (Flash keeps the last
 		# bitmap), and with none show the source resampled on `_fit`'s grid.
 		if rec.has("sprite") and rec.sprite.texture != null: return
@@ -2102,6 +2246,29 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 		rec.erase("raw_key")
 	else:
 		_waiting[rec.path] = rec  # (dropped from the cache meanwhile: made again)
+
+
+## Phone pack frames are already premultiplied on the export grid. Read only the
+## current sample of each sequence. The sprite owns its texture until replacement
+## or screen retirement, including while the next screen is opening.
+func _place_phone_frame(rec: Dictionary, pick: int) -> void:
+	var art: Dictionary = rec.art[pick]
+	var fit := _fit_of(art, rec.phone_px)
+	var sprite := _sprite(rec)
+	var previous := int(rec.get("shown_art", -1))
+	if previous < 0 or rec.art[previous].file != art.file:
+		var image := Image.new()
+		if image.load_webp_from_buffer(FileAccess.get_file_as_bytes(art.file)) != OK \
+				or image.get_size() != Vector2i(fit.w, fit.h):
+			WebPacks.missing[art.file] = true
+			return
+		sprite.texture = ImageTexture.create_from_image(image)
+	sprite.transform = fit.transform
+	sprite.self_modulate = art.get("modulate", Color.WHITE)
+	sprite.visible = true
+	rec.shown_art = pick
+	rec.placed = pick
+	rec.placed_px = _px_of(rec)
 
 
 ## The node's one art sprite, made when it first shows art. It draws beneath the node's
@@ -2200,6 +2367,10 @@ func _place_raw(rec: Dictionary, art: Dictionary) -> bool:
 ## Nodes waiting for an image: each shows its wanted art as soon as it is ready.
 func _show_ready() -> void:
 	if _waiting.is_empty(): return
+	# The web pump runs on this thread. Once requested urgently, another
+	# waiter for that exact fit is pending too. Never cache a placement.
+	var pending := {}
+	var share := live_game and not frame_locked and WebPacks.enabled()
 	for path in _waiting.keys():
 		var rec: Dictionary = _waiting[path]
 		var pick: int = rec.get("want_art", -1)
@@ -2207,12 +2378,19 @@ func _show_ready() -> void:
 			_waiting.erase(path)
 			_switch_art(rec, pick)
 			continue
-		if rec.get("shown_art", -1) == pick:
+		if rec.get("shown_art", -1) == pick and not _coalesce_web_art():
 			_waiting.erase(path)
 			continue
-		if _ensure_state(rec.art[pick], float(rec.get("px_scale", 1.0))) != &"pending":
+		var art: Dictionary = rec.art[pick]
+		if share and art.has("fit") and is_equal_approx(art.fit_px, _px_of(rec)) and pending.has(art.fit.key):
+			continue
+		if _ensure_state(art, float(rec.get("px_scale", 1.0))) == &"pending":
+			if share: pending[art.fit.key] = true
+		else:
 			_waiting.erase(path)
 			_switch_art(rec, pick)
+			if live_game and rec.has("next_art") and not _waiting.has(path):
+				set_node_art(path, rec.next_art)
 
 
 # ------------------------------------------------------------------ art
@@ -2239,6 +2417,8 @@ func _add_piece_art(rec: Dictionary, manifest: Dictionary) -> void:
 	elif entry.role == "sequence":
 		var frames = manifest.get("sequences", {}).get(path)
 		if frames is Dictionary:
+			if WebPacks.enabled() and manifest.get("phone_sequences", {}).has(path):
+				rec.phone_px = float(manifest.phone_sequences[path])
 			var keys: Array = frames.keys()
 			keys.sort_custom(func(a, b): return int(a) < int(b))
 			for key in keys: _add_art(rec, frames[key], int(key), -1)
@@ -2303,6 +2483,15 @@ func _undo_art_alpha(rec: Dictionary, at: int) -> Color:
 	return Color(fix, fix, fix, fix)
 
 
+## Apply initData after fit on the dispatch tick. Keep the recorded timeline
+## at its initial index and let the deferred refresh warm later frames as usual.
+func present_opening() -> void:
+	_live_static = false
+	if frame_locked or not WebPacks.enabled(): return
+	_px = pixels_per_unit()
+	_apply(index)
+
+
 func _refresh_art() -> void:
 	_px = pixels_per_unit()
 	for rec: Dictionary in _records:
@@ -2320,7 +2509,7 @@ func _refresh_art() -> void:
 ## `ready`, `pending` (a background resample is on its way) or `failed` (the source could not
 ## be decoded: `_switch_art` falls back to it unscaled or to the image already shown). When
 ## frame-locked it resamples at once instead (the comparison loop needs every frame drawn).
-func _ensure_state(art: Dictionary, px_scale := 1.0) -> StringName:
+func _ensure_state(art: Dictionary, px_scale := 1.0, first := false) -> StringName:
 	var px := (_px if _px > 0.0 else pixels_per_unit()) * px_scale
 	if art.size == Vector2.ZERO:
 		# (no recorded pixel size: read it from the image)
@@ -2330,7 +2519,11 @@ func _ensure_state(art: Dictionary, px_scale := 1.0) -> StringName:
 	var fit := _fit_of(art, px)
 	if _has_cached(fit.key): return &"ready"
 	if _is_failed(fit.key, get_instance_id()): return &"failed"
-	if frame_locked:
+	if _web_menu() and WebPacks.missing.has(art.file) and not FileAccess.file_exists(art.file):
+		return &"failed"
+	# Title prewarms menu art. Consume that job here instead of decoding it twice.
+	if first: _background_jobs.erase(fit.key)
+	if frame_locked or first:
 		_make(art.file, fit.w, fit.h, fit.pads, fit.key, get_instance_id())
 		if _has_cached(fit.key): return &"ready"
 		return &"failed"
@@ -2417,6 +2610,21 @@ static func _image(file: String) -> Image:
 	return image
 
 
+## Shared by the offline phone export and the original runtime sampler.
+static func _resample(source: Image, w: int, h: int, pads: Array) -> Image:
+	var image: Image
+	if pads[0] != Vector2.ZERO or pads[1] != Vector2.ZERO:
+		var before: Vector2 = pads[0]
+		var size := Vector2i(Vector2(source.get_width(), source.get_height()) + before + (pads[1] as Vector2))
+		image = Image.create_empty(size.x, size.y, false, source.get_format())
+		image.blit_rect(source, Rect2i(0, 0, source.get_width(), source.get_height()), Vector2i(before))
+	else:
+		image = source
+	if w != image.get_width() or h != image.get_height():
+		image.resize(w, h, Image.INTERPOLATE_LANCZOS)
+	return image
+
+
 ## Resample a piece file to w×h with its pads, into the cache (any thread). `owner` is the
 ## screen whose request made the resample, so a failure is cleared with that screen.
 static func _make(file: String, w: int, h: int, pads: Array, key: String, owner := 0) -> void:
@@ -2426,16 +2634,7 @@ static func _make(file: String, w: int, h: int, pads: Array, key: String, owner 
 		return
 	var source := _decode(file) if not _cancel_warm else null
 	if source != null:
-		var image: Image
-		if pads[0] != Vector2.ZERO or pads[1] != Vector2.ZERO:
-			var before: Vector2 = pads[0]
-			var size := Vector2i(Vector2(source.get_width(), source.get_height()) + before + (pads[1] as Vector2))
-			image = Image.create_empty(size.x, size.y, false, source.get_format())
-			image.blit_rect(source, Rect2i(0, 0, source.get_width(), source.get_height()), Vector2i(before))
-		else:
-			image = source
-		if w != image.get_width() or h != image.get_height():
-			image.resize(w, h, Image.INTERPOLATE_LANCZOS)
+		var image := _resample(source, w, h, pads)
 		_cache_put(key, image)
 	elif not _cancel_warm:
 		# (a request that cannot be made: nodes waiting for it keep their image or show the
@@ -2593,7 +2792,9 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 	for source in ["states", "frames"]:
 		for by_frame in manifest.get(source, {}).values():
 			for piece in by_frame.values(): jobs.append([int(piece.get("index", 0)), piece])
-	for frames in manifest.get("sequences", {}).values():
+	for path in manifest.get("sequences", {}):
+		if WebPacks.enabled() and manifest.get("phone_sequences", {}).has(path): continue
+		var frames: Dictionary = manifest.sequences[path]
 		for at in frames: jobs.append([int(at), frames[at]])
 	for by_frame in manifest.get("frame_sequences", {}).values():
 		for seq in by_frame.values():
@@ -2791,7 +2992,7 @@ func _state_frame(rec: Dictionary, frame) -> void:
 		rec.erase("state_frame")
 	else:
 		rec["state_frame"] = int(frame)
-	_queue_apply()
+	_queue_apply(rec)
 
 
 # ------------------------------------------------------------------ helpers
