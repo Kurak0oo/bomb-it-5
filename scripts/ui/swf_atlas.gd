@@ -38,8 +38,9 @@ static func supports_astc() -> bool:
 	if not OS.has_feature("web"): return false
 	# Query the running canvas, including the LDR profile. A format enum on
 	# ImageTexture can survive driver-side expansion to RGBA.
-	return JavaScriptBridge.eval("""
-		(() => {
+	# In the 4.5 Web release, eval can return JS true as the integer 1.
+	var supported: Variant = JavaScriptBridge.eval("""
+		String((() => {
 			for (const canvas of document.querySelectorAll("canvas#canvas")) {
 				const gl = canvas.getContext("webgl2");
 				if (!gl || gl.isContextLost()) continue;
@@ -49,8 +50,9 @@ static func supports_astc() -> bool:
 					gl.getParameter(gl.COMPRESSED_TEXTURE_FORMATS).includes(0x93b0);
 			}
 			return false;
-		})()
-	""") == true
+		})())
+	""")
+	return supported is String and supported == "true"
 
 
 static func digest(bytes: PackedByteArray) -> String:
