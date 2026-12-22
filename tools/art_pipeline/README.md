@@ -47,6 +47,68 @@ replacement; slots with no SWF source keep the native drawing. `original/` is
 ignored by git: the repository is public, so the pack never leaves your machine.
 Sheets animate at the workbench default of 8 fps.
 
+## Cinema atlas
+
+Run from the repository root with Python 3.9+ and Godot 4.5. Set `ATLAS_PACK`
+to the absolute path of the local `original` directory. Keep sheets and
+comparisons in ignored scratch. Use a new output directory for each bake.
+
+```sh
+export GODOT=/Applications/Godot.app/Contents/MacOS/Godot
+export ATLAS_PACK="${ATLAS_PACK:-$PWD/original}"
+out=.scratch/P2-ATD1
+python3 -B tools/art_pipeline/atlas.py --pack "$ATLAS_PACK" --godot "$GODOT" \
+  --out "$out/work" --side 1024 --tier 2.25:astc --tier 2.25:webp --tier 3:rgba \
+  --repeat --summary "$out/index-summary.json"
+"$GODOT" --headless --path . -s tests/atlas_data_check.gd
+"$GODOT" --path . -s tests/atlas_data_check.gd -- --render
+```
+
+`--repeat` compares the index and every encoded sheet byte for byte by
+SHA-256. Without `work/index.json`, the check builds and removes a temporary
+3× RGBA bake. Use the full command above for the ASTC and WebP checks.
+The graphical run writes a local ZIP named `compare` with paired crops and
+a JSON manifest of absolute 8-bit RGBA errors. The reference uses
+`SwfScreen` frame-locked at 3×. The test drawer only reads the atlas.
+
+### Index version 1
+
+* `sources[file]` lists stable sprite IDs. Match the recorded `origin`,
+  `scale` and `at` when a file has multiple registrations. Each sprite
+  records a tile ID, source pixel trim (x, y, width, height), group, and
+  transform from trimmed source pixels. A blank tile ID is transparent.
+  Local transforms already undo the capture matrix. For `stage` records
+  the caller applies its own offset and inverse placement. Matrices store
+  the two basis columns followed by the translation. No screen pads apply.
+* `clips[id]` has a total and a frame dictionary. Robot IDs are clip names.
+  Shared IDs follow table keys separated by colons, e.g. `nested:exp0:1`,
+  `weapons:aged:laserCartoon:2`, `effects:nombril_Down` and `loops:72`.
+  Keep keys as recorded, including age zero and paired periods. Nested
+  tracks use `root`, `flame` or dot-separated depth numbers. Attachments
+  name a clip and local transform. Playback remains with the caller.
+  `robots` keeps the look keys and part counts for fallback. Only the
+  default look of robots 0, 1, 6 and 3 has images. Requests for resolved
+  but unbaked outfits count as missing. `masks` stores source alpha ≥128
+  as one bit per pixel in row order, least significant bit first.
+* Each tier maps groups to sheet filenames and content IDs to tiles.
+  Oversized tiles have several regions with pixel offsets. The store
+  compensates for rounded bake dimensions. All sheets are premultiplied.
+  Raw RGBA8 and ASTC 4×4 have no header. The WebP decoder clears RGB at
+  zero alpha after lossy decoding.
+
+Construct `AtlasStore` via `preload("res://scripts/art/atlas/atlas_store.gd").new(index, provider)`.
+The provider returns a PackedByteArray for a relative sheet filename, or
+empty bytes on failure. HTTP Brotli delivery must be decoded before this
+boundary. Pass measured supported formats in preference order to
+`request(group, pixels_per_unit, formats)`. A request holds one reference.
+Call `pump()` each process frame until `ready(group)`, then use
+`data.robot_frame`, `data.frame` and `sprite(id).parts`. Draw each part
+uncentred with linear sampling and premultiplied blending. Retain each
+additional user and release once per reference. Release all references to
+a group before changing its tier. Inspect `fallbacks` and `data.missing`
+for diagnostics. Budget mounted VFS bytes even after texture release.
+`budget` lists per-sheet payloads excluding codec and driver scratch.
+
 ## Stages
 
 1. **Extract**: FFDec exports shapes and sprite frames as SVG, bitmaps as PNG and
