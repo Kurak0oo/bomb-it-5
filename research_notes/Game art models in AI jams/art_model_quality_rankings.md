@@ -1,6 +1,6 @@
 # Head-to-head quality rankings of AI models for game art (as of November 2026)
 
-Retrieval date for every number below: 2026-11-24, unless noted otherwise. Leaderboard numbers were taken from the raw page data (curl through the session proxy). Raw copies are in `/tmp/claude-0/-home-user-bomb-it-5/52544bf5-a639-5dc5-82f2-0623abd835f5/scratchpad/artstats_quality/`.
+Retrieval date for every number below: 2026-11-24, unless noted otherwise. Leaderboard numbers were taken from the raw page data (curl through the session proxy). The research session stored raw copies in `scratchpad/artstats_quality/`.
 
 Access notes: `lmarena.ai` would not resolve from this session. `arena.ai` (LMArena's current domain) returned HTTP 403 to curl. So the LMArena/Arena numbers here come from search snippets and are UNVERIFIED. Artificial Analysis (AA), the Hugging Face 3D Arena backend, Crafiq and arXiv were fetched directly.
 

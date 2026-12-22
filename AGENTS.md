@@ -1,6 +1,6 @@
 # Agent notes
 
-Read [docs/development.md](docs/development.md) first: it holds the restart plan, the
+Read [docs/development.md](docs/development.md) first: it holds the development plan, the
 rules of work and the checkpoints. Then read the current checkpoint's issue (linked under
 Status there): it is the handoff between sessions. Work only on the current checkpoint.
 
@@ -26,19 +26,19 @@ Status there): it is the handoff between sessions. Work only on the current chec
   for review.
 - Generate positions, scales, button states and timing from SWF data. Do not type in
   coordinates or measure screenshots.
-- Port AS3 close to line for line, keep the original class and method names, and
-  cite the source method in a comment.
+- Use the AS3 source to verify the order of operations. Keep class and method
+  names consistent with the source and cite the method in a comment.
 - Before implementing recovered behavior or parity checks, read
   [docs/evidence/README.md](docs/evidence/README.md) and the relevant records. Link
   behavior to its source.
 - Use and update [GLOSSARY.md](GLOSSARY.md) for domain terms; it holds definitions only.
-- Older decisions, specs, ADRs and verification records are under the `pre-restart`
-  tag. Read them there when a task needs history; do not restore them.
+- Older decisions, specs, ADRs and verification records are under the archive tag
+  `pre-restart`. Read them there when a task needs history; do not restore them.
 - Before export work, read [docs/douyin.md](docs/douyin.md) and verify its platform
   claims against current official documentation.
 - Original art, audio and the SWF stay in the ignored local pack; never commit them.
 
-Do not copy files from `C:\Users\Eiji\Github\bomb-it-1`.
+Do not copy files from any parked archive repository.
 
 ## LR4.3 routing override
 
@@ -114,13 +114,13 @@ No task changes these:
 - `.godot/` and `.import/`
 - Existing unrelated files in `.scratch/`. Keep controller state, inboxes and task-local probes untracked.
 - `docs/evidence/` (source records; do not rewrite them to make a check pass)
-- Anything under the `pre-restart` tag, and anything copied from `bomb-it-1`
+- Anything under the `pre-restart` tag, and anything copied from any parked archive repository
 
 ## Agent skills
 
 ### Issue tracker
 
-For specs and tickets, use GitHub Issues in `Kurak0oo/bomb-it-5`. Read
+For specs and tickets, use GitHub Issues in `Kurak0oo/rebirth-robot-party`. Read
 [tracker conventions](docs/agents/issue-tracker.md) before tracker operations.
 
 ### Triage labels

@@ -1,10 +1,10 @@
 # AI art and asset models in Vibe Jam 2025 and 2026: statistics from the jam's own data
 
 Data pulled 2026-11-24, about 09:23 UTC, with curl through the session proxy (TLS verified).
-Raw files: `/tmp/claude-0/-home-user-bomb-it-5/52544bf5-a639-5dc5-82f2-0623abd835f5/scratchpad/artstats_vj/`
+Raw files relative to the research session directory: `scratchpad/artstats_vj/`
 (`api.json`, `games2026_cache.js`/`.json`, `home2025.html`, `games2025_inline.json`, `games2026.json`,
 `scripts2026.js`, sponsor tweets `tw_*.json`). Classifier and statistics script:
-`/tmp/claude-0/-home-user-bomb-it-5/52544bf5-a639-5dc5-82f2-0623abd835f5/scratchpad/artstats_scripts/analyze.py`
+`scratchpad/artstats_scripts/analyze.py`
 (run `python3 -I analyze.py <data_dir> [--hits]`; output in `out.txt` and `out_hits.txt` beside it).
 These are scratch paths and may be cleared; numbers below are copied from the run.
 

@@ -1,6 +1,6 @@
 # Art pipeline
 
-Batch tool that turns artwork from the edition 5 SWF into lightly modified
+Batch tool that turns artwork from the reference SWF into lightly modified
 **candidate art** for the Art Workbench's 281 named slots. It never applies
 anything: it does not write `assets/skins/active.json` or `assets/skins/imports/`.
 Review every candidate yourself, then import the ones you choose in the workbench
@@ -12,8 +12,8 @@ with **Replace image…** (ADR 0006, tag `pre-restart`).
 python tools/art_pipeline/run.py [--swf PATH] [--only TOKENS] [--resume] [--jobs N] [--no-zip]
 ```
 
-- `--swf`: the SWF to use. Without it the tool looks for
-  `.scratch/edition-5-research/agame-bomb-it-5-zh-fix.swf`, then `research/*.swf`,
+- `--swf`: pass the local SWF path explicitly. If omitted, the tool checks
+  the canonical file under `.scratch/` first, then `research/*.swf`,
   and stops if none exists. It never downloads the game. A different input is
   copied to the canonical path; a hash other than the recorded publisher build is
   warned about.
@@ -29,10 +29,12 @@ Requirements: Python 3.11+, `numpy pillow resvg-py vtracer spandrel torch`
 Temurin JRE from GitHub). JPEXS FFDec 26.3.0 and the Real-ESRGAN anime 6B weights
 are downloaded from their GitHub releases into `.scratch/tools/` and hash-checked.
 
-## Original pack (replica build)
+## Reference art pack
 
-On the `original-replica` branch the game shows the original art itself
-(ADR 0008, tag `pre-restart`):
+The `original` profile uses this local art pack. The design decision is recorded
+in ADR 0008 under `pre-restart:docs/adr/`.
+
+Build the pack with the following command.
 
 ```
 python tools/art_pipeline/original_pack.py [--swf PATH] [--resume] [--jobs N]
@@ -40,10 +42,10 @@ python tools/art_pipeline/original_pack.py [--swf PATH] [--resume] [--jobs N]
 
 It runs the same extraction and slot layout with no modification and no upscaling,
 writes each slot sheet to `original/art/slots/<slot>/candidate.png` and the pack
-manifest to `original/active.json`. Under the `original` fidelity profile the game
-draws that pack beneath any workbench replacement; slots with no SWF source keep
-the native drawing. `original/` is ignored by git: the repository is public, so the
-pack never leaves your machine. Sheets animate at the workbench default of 8 fps.
+manifest to `original/active.json`. The game draws that pack beneath any workbench
+replacement; slots with no SWF source keep the native drawing. `original/` is
+ignored by git: the repository is public, so the pack never leaves your machine.
+Sheets animate at the workbench default of 8 fps.
 
 ## Stages
 

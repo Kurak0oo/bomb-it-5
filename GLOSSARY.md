@@ -1,23 +1,21 @@
-# Bomb It 5
+# Rebirth: Robot Party
 
-Language for the edition 5 game and the new game's design.
+Terms used in Rebirth: Robot Party development and testing.
 
 ## Language
 
-**Edition 5**:
-The retail original game whose SWF is the rules authority for this project.
-_Avoid_: Bomb It 1, the cheat build, a portal description
+**Reference build**:
+The SWF used to resolve questions about baseline gameplay rules.
 
-**Original replica**:
-The Godot build that reproduces edition 5 exactly, showing the original 700×510 stage through one scale factor. Phone fit comes later on top of it.
-_Avoid_: reference, clone
+**Rebirth: Robot Party**:
+The Godot 4.5 game. Its 700×510 stage uses a single scale factor, with phone layout handled separately.
 
 **Reference player**:
-The instrumented player that runs the actual edition 5 SWF for research and comparison.
-_Avoid_: replica, emulator build
+The instrumented player that runs the reference SWF for research and comparison.
+_Avoid_: emulator build
 
 **Fidelity profile**:
-The choice between following edition 5 exactly (original) and the accepted new-game adaptations (adapted).
+The `original` profile selects the baseline rules. The `adapted` profile includes approved gameplay changes.
 
 **Stage unit**:
 One unit of the original 700×510 stage coordinate space, in which all art and layout are placed.
@@ -26,7 +24,7 @@ One unit of the original 700×510 stage coordinate space, in which all art and l
 One screen or one mode of work, finished only when its checks pass and, for UI and art, the owner accepts it.
 
 **Placeholder**:
-UI or art that the owner has not confirmed as matching the original, kept swappable behind an art slot or generated scene.
+UI or art that the owner has not confirmed as matching the reference, kept swappable behind an art slot or generated scene.
 _Avoid_: final, approved
 
 **Comparison case**:
@@ -43,13 +41,13 @@ The screen that closes a one-player session with its final score and TRY AGAIN: 
 _Avoid_: results screen, score screen
 
 **Owner edit**:
-A change the owner made on top of a faithful screen (a part removed or moved), applied by the converter and treated by the comparison as an expected difference.
+A change the owner made on top of a reference-matched screen (a part removed or moved), applied by the converter and treated by the comparison as an expected difference.
 
 **Owner frame**:
 A clip frame the owner wants at a capture instead of the original's (a case's `godot_owner_frames`), compared in place of the golden's frame.
 
 **Run-time effect**:
-Display objects a ported screen makes at random while it runs (the congratulations screen's falling confetti), checked against the original by the effect's rules rather than node by node.
+Display objects a screen makes at random while it runs (the congratulations screen's falling confetti), checked against the reference by the effect's rules rather than node by node.
 
 **Board tile**:
 The art of one box kind on the gameplay screen: a `_brick5` frame, shrunk and centred or not as a breakable box is, rendered once and placed on any cell of the round's board.
@@ -67,7 +65,7 @@ A nested clip that an actor's library clip plays on its own while the clip itsel
 A stage set's board art on the one gameplay screen: its floor bitmap, board tiles and features, from that set's own recorded round; Cinema's is in the screen's pack, every other set's in its own pack folder.
 
 **Display field**:
-A snapshot field the simulation keeps only so the replica can draw the round as the original does (a bomb's serial, what the belt carried and moved this tick, a toy hand's label); the round's rules never read it.
+A snapshot field the simulation keeps only so the screen can draw the round as the reference does (a bomb's serial, what the belt carried and moved this tick, a toy hand's label); the round's rules never read it.
 
 **Placeholder layer**:
 What the gameplay screen draws without original art yet (most weapon actions and shots, and the board of a stage set whose art is not in the pack), in the screen's board container.
@@ -169,15 +167,15 @@ The explosion produced by a bomb, covering its cell and rays in the four cardina
 A breakable obstacle on the board.
 
 **Magic carpet**:
-One of the four item names from the portal description. Edition 5 has no such item, and likewise no bouncer or heavy bomb.
+One of the four item names from the portal description. The reference build has no such item, and likewise no bouncer or heavy bomb.
 _Avoid_: Carpet (as a separate item)
 
 **Push the bomb**:
-The edition 5 pickup (`BombShoesProp`) that lets a robot kick a bomb by walking into it.
+The reference pickup (`BombShoesProp`) that lets a robot kick a bomb by walking into it.
 _Avoid_: Bomb shoes, glove
 
 **Boxing glove**:
-The edition 5 weapon pickup (`BoxingProp`) that punches up to two cells ahead.
+The reference weapon pickup (`BoxingProp`) that punches up to two cells ahead.
 _Avoid_: Fist, glove
 
 **Map-loading screen**:

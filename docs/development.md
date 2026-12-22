@@ -1,20 +1,20 @@
-# Development: restart plan (2026-11-02)
+# Development plan
 
-The old development narrative, interview records, specs, ADRs and verification records
-are archived under the `pre-restart` tag (`git show pre-restart:DESIGN.md`). This file holds
-the plan and the rules; keep it under one page. Status and session handoff live in the
-current checkpoint's issue, not here. The implementation log up to 2026-11-23 is in git
-history (`git show c859e82:docs/development.md`).
+The earlier development narrative, interview records, specs, ADRs and verification records
+are archived under the archive tag `pre-restart` (`git show pre-restart:DESIGN.md`). This
+file holds the plan and the rules; keep it under one page. Status and session handoff live
+in the current checkpoint's issue, not here. The implementation log up to 2026-11-23 is in
+git history (`git show c859e82:docs/development.md`).
 
-## Why we are restarting
+## Background
 
 - Early milestones worked: a small playable slice, played by the owner, with concrete
-  findings (#10–#19). Source ports (`HitMove`, pause, frame engine, Date clock, audio
-  rules) are trustworthy.
+  findings (#10–#19). Source-derived systems (`HitMove`, pause, frame engine, Date clock,
+  audio rules) are trustworthy.
 - Automated checks work well for logic and kept doing so. UI and art were closed the
   same way, although no check could judge them: menus were drawn at invented
-  coordinates, original art was later overlaid with ghost buttons, and a new phone
-  layout replaced the original game screen. Their checks only compared the layout
+  coordinates, reference art was later overlaid with ghost buttons, and a new phone
+  layout replaced the reference game screen. Their checks only compared the layout
   tables with themselves, so misalignment passed, and nobody looked at the result
   before more work was stacked on top.
 - Owner acceptance (#20, #21) never closed while scope kept growing on top.
@@ -27,8 +27,9 @@ AI), audio rules, `fidelity.gd`, the seeded Ruffle reference player and its reco
 converter.
 
 Drop: the native menu coordinates in `app.gd`, the ghost/plate overlay
-(`screen_layout.gd`), the mobile gameplay layout (`replica_layout.gd`, `replica_hud.gd`,
-`replica_scenery.gd`), the Art Workbench as a delivery path, and the 1280×720 window.
+(`screen_layout.gd`), the retired mobile layout, HUD and scenery modules
+(archived under `pre-restart:scripts/`), the Art Workbench as a
+delivery path, and the 1280×720 window.
 Code is removed by the checkpoint that replaces it, so the game keeps running between
 checkpoints. Until then it is a placeholder, not a reference.
 
@@ -44,15 +45,15 @@ checkpoints. Until then it is a placeholder, not a reference.
 3. **Generate, don't measure.** Positions, scales, button states and frame timing come
    from the SWF data (display list, placement matrices, AS3), not from screenshots or
    values typed in by hand.
-4. **Translate, don't reinvent.** Port AS3 logic close to line for line, keeping the
-   original class and method names, and cite the source method in a comment.
-5. **Faithful first, phone later, at one scale.** The replica shows the 700×510 stage
-   scaled to fit. Phone layout is a later step on top of a matching replica.
+4. **Keep behavior traceable.** Verify the order of operations against the AS3 source.
+   Keep class and method names consistent with the source and cite the method in a comment.
+5. **Reference first, phone later, at one scale.** The game shows the 700×510 stage
+   scaled to fit. Phone layout is a later step on top of a matching reference screen.
    - Everything is placed in stage units (32 px board pitch, 30-unit cells) and reaches
      the screen through **one** scale factor. A phone layout changes that factor and
      where the HUD and controls sit, never the art.
    - Sprites draw at their original registration point and scale, never fitted into a
-     cell. Robots and tall props overlap the row above, as in the original.
+     cell. Robots and tall props overlap the row above, as in the reference.
    - Vector art is rendered once at the largest scale needed (3× covers phones, 4×
      tablets). Bitmap art stays at source resolution and is sampled once, source to
      screen. No AI upscaling or colour remapping: details and colours must match.
@@ -70,7 +71,8 @@ checkpoints. Until then it is a placeholder, not a reference.
    surface only at run time, so a project that imports can still fail to start.
 9. **Upstream engine fixes are written by a person.** Godot's contribution rules do not
    accept AI-authored code or pull requests opened by agents. A Godot bug found while
-   porting is reported, and any patch to the engine is written by the owner.
+   working from the source is reported, and any patch to the engine is written by the
+   owner.
 
 ## The three loops
 
@@ -130,13 +132,13 @@ that case's floor. Node and trace diffs run on every change; pixels run at accep
 
 | # | Checkpoint | Done when |
 | --- | --- | --- |
-| 0 | Archive old docs, tag `pre-restart`, retire `original-replica` into `main`, delete stale branches, close superseded issues | Repo has the short doc set |
-| 1 | Comparison loop for one static screen (main menu); macOS-safe reference build; same-RNG check | Node diff and pixel diff run from one command |
+| 0 | Archive old docs, tag `pre-restart`, move development to `main`, delete stale branches, close superseded issues | Repo has the short doc set |
+| 1 | Comparison loop for one static screen (main menu); macOS-safe reference-player build; same-RNG check | Node diff and pixel diff run from one command |
 | 2 | Render bake-off (Ruffle symbol render at 3× vs FFDec→resvg vs FFDec PNG), then display-list → Godot scene converter for the title/loading screen (`UiLoading`) and the main menu, which the case reaches through it | Both captures pass, menu buttons (timeline clips) show up/over/down, owner accepts |
 | 3 | Remaining menus: Game Settings, character select, How to Play, results | Each screen passes and owner accepts |
 | 4 | Gameplay screen at original layout, Cinema set | Frame-matched cases pass, owner plays it |
 | 5 | Each mode × stage set against reference recordings | Diff passes per case, owner plays each mode |
-| 6 | Phone fit and touch controls on top of the faithful screens | Owner plays on device |
+| 6 | Phone fit and touch controls on top of the reference-matched screens | Owner plays on device |
 
 Known for checkpoint 2: the art pipeline auto-installs Java only via apt (on macOS,
 `brew install openjdk`).
@@ -148,21 +150,20 @@ Separate art, logic and UI by folder and interface, on one trunk.
 - `main` is the single trunk. Feature branches last one checkpoint and merge within days.
   Merge a branch whose history carries large goldens with a squash, so the old blobs do not
   reach `main`'s history.
-- Retired at checkpoint 0: `original-replica` (fast-forwarded into `main`),
+- Retired at checkpoint 0: the initial branch (tip tagged `pre-restart`),
   `claude/adoring-gates-9eckgx` and `claude/pensive-volta-a8va4o` (no unique commits),
-  `claude/bomb-it-5-art-pipeline-do9896` (new-art redesign work, kept as tag
-  `archive/art-pipeline`).
+  and the art pipeline branch (design work tagged `archive/art-pipeline`).
 - `scripts/simulation/` is logic: no nodes or art, driven by commands and snapshots.
 - `scripts/ui/` holds screens and the HUD: reads snapshots, sends commands, takes layout
   from generated scenes.
 - `assets/` holds art references only. Original art stays in the ignored local pack.
-- Product variants (faithful replica vs. Douyin build with new art) are build profiles
+- Product variants (reference-matched build vs. Douyin build with new art) are build profiles
   (`fidelity.gd` plus an art pack choice), not branches.
 
 ## Status
 
 Checkpoints 0–4 are done, accepted by the owner on 2026-11-02, 11-04, 11-04, 11-05 and
-11-18. **Checkpoint 6 is current: [#95](https://github.com/Kurak0oo/bomb-it-5/issues/95)**
+11-18. **Checkpoint 6 is current: [#95](https://github.com/Kurak0oo/rebirth-robot-party/issues/95)**
 holds its handoff (owner reports awaiting confirmation, owner decisions, what changed,
-known gaps). Checkpoint 5 ([#94](https://github.com/Kurak0oo/bomb-it-5/issues/94)) stays
+known gaps). Checkpoint 5 ([#94](https://github.com/Kurak0oo/rebirth-robot-party/issues/94)) stays
 open until the owner accepts it.

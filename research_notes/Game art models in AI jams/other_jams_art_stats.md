@@ -27,8 +27,8 @@ The other jams (Epic AI MegaJam, Unity AI Game Jam Busan, Ziva Micro Jam bracket
 Slop, Shanghai AIGC game track, VibeBlitz, Tripo Portal Pass, Supercell) have rules and
 placement facts only. None gave per-entry art-model data I could reach. The scripts, the coded
 table (`coded.py`) and the raw pages are in
-`/tmp/claude-0/-home-user-bomb-it-5/52544bf5-a639-5dc5-82f2-0623abd835f5/scratchpad/artstats_scripts`
-and `.../scratchpad/artstats_other`. These are temporary files.
+`scratchpad/artstats_scripts`
+and `scratchpad/artstats_other`. Both paths are relative to the temporary research session directory.
 
 ## Per-jam rules, entry counts, how tools are declared, and art models of placed entries
 
@@ -259,7 +259,7 @@ Slapjam is the only non-Vibe AI jam with public placements and per-entry tool cr
   - Where an image model did ship in a placed entry, it was OpenAI's GPT image.
   - Keep It Crispy and Shrinestone used it for UI, icons and textures over code- or
     Blender-built 3D, not as the whole look.
-- **For a 2D sprite game like bomb-it-5,** the placed pattern is: an image model for flat UI and
+- **For a 2D sprite game like Rebirth: Robot Party,** the placed pattern is: an image model for flat UI and
   texture assets, with structure built by script.
 
 ### Gaps
