@@ -56,7 +56,7 @@ func command(state: Dictionary, id: StringName) -> Dictionary:
 		_rotation = (_rotation + 1) % maxi(1, active.size())
 	var ready_to_think: bool = id == _selected and (memory.ready or memory.answer_elapsed > profile.answer_ms)
 	if ready_to_think: memory.perception = Perception.observe(state, id, _node_costs, profile.find_range, _attack_all())
-	_run_pending(state, id, memory, output)
+	_run_pending(state, id, memory, output, ready_to_think)
 	if not output.bomb_events.is_empty():
 		output.observation = _observation(memory, false)
 		return output
@@ -78,7 +78,7 @@ func command(state: Dictionary, id: StringName) -> Dictionary:
 			# value is never reset (traced in every mode and difficulty, #84).
 			memory.answer_elapsed = INF
 	if memory.state == &"Defence" and not memory.complete:
-		_defend(state, id, memory, output)
+		_defend(state, id, memory, output, ready_to_think)
 	else:
 		_follow(state, id, memory, output)
 	output.observation = _observation(memory, id == _selected)
@@ -86,10 +86,15 @@ func command(state: Dictionary, id: StringName) -> Dictionary:
 
 
 func _observation(memory: Dictionary, thinking: bool) -> Dictionary:
+	# Only bombs contain nested records. Cells, costs and danger times are values.
+	# Each caller still owns every container, including the shared node costs.
+	var perception: Dictionary = memory.perception.duplicate()
+	for key in perception:
+		perception[key] = perception[key].duplicate(key == "bombs")
 	return {"state": memory.state, "default_instance": memory.default, "thinking": thinking,
 		"complete": memory.complete, "route": memory.route.duplicate(), "target": memory.target,
 		"path_cost": memory.path_cost, "pending": memory.pending,
-		"perception": memory.perception.duplicate(true)}
+		"perception": perception}
 
 
 func _choose(state: Dictionary, id: StringName, memory: Dictionary) -> void:
@@ -317,7 +322,7 @@ func _arrive(state: Dictionary, id: StringName, memory: Dictionary, output: Dict
 		memory.due = state.tick + ceili(_state_value(memory.state, "weapon_delay_ms", 150) * 35.0 / 1000.0)
 
 
-func _run_pending(state: Dictionary, id: StringName, memory: Dictionary, output: Dictionary) -> void:
+func _run_pending(state: Dictionary, id: StringName, memory: Dictionary, output: Dictionary, observed: bool) -> void:
 	if memory.pending == &"" or state.tick < memory.due: return
 	var pending: StringName = memory.pending
 	memory.pending = &""
@@ -329,7 +334,8 @@ func _run_pending(state: Dictionary, id: StringName, memory: Dictionary, output:
 			output.bomb_events = [&"down", &"up"]
 			memory.complete = true
 		&"escape":
-			memory.perception = Perception.observe(state, id, _node_costs, profile.find_range, _attack_all())
+			if not observed:
+				memory.perception = Perception.observe(state, id, _node_costs, profile.find_range, _attack_all())
 			var target: Variant = _best(state, state.actors[id].cell, memory.perception.free.duplicate(), memory.perception.costs, 1500)
 			if target == null:
 				memory.pending = &"escape"
@@ -483,10 +489,14 @@ func _nearest_target(state: Dictionary, id: StringName) -> StringName:
 
 ## StateDefence.update: stay on the flag; leave when the cell is dangerous; attack a
 ## rival in line within weapon range when the line between is clear.
-func _defend(state: Dictionary, id: StringName, memory: Dictionary, output: Dictionary) -> void:
+func _defend(state: Dictionary, id: StringName, memory: Dictionary, output: Dictionary, observed: bool) -> void:
 	var actor: Dictionary = state.actors[id]
 	var flag: Variant = state.get("mode_state", {}).get("flag")
-	if flag == null or actor.cell != flag or _danger(Perception.observe(state, id, _node_costs, profile.find_range, _attack_all()), actor.cell, 30):
+	if flag == null or actor.cell != flag:
+		memory.complete = true
+		return
+	var view: Dictionary = memory.perception if observed else Perception.observe(state, id, _node_costs, profile.find_range, _attack_all())
+	if _danger(view, actor.cell, 30):
 		memory.complete = true
 		return
 	# A rival sharing the flag cell: bomb in place (`map.getRobot` has more than one robot).
