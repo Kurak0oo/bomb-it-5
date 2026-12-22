@@ -2,6 +2,7 @@ extends SceneTree
 ## Renderer parity oracle and test-only drawer. See tools/art_pipeline/README.md.
 const Store = preload("res://scripts/art/atlas/atlas_store.gd")
 const Screen = preload("res://scripts/ui/swf_screen.gd")
+const Cartoon = preload("res://scripts/ui/game_end_cartoon.gd")
 const Actors = preload("res://scripts/ui/game_actors.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 const Game = preload("res://scripts/game.gd")
@@ -19,6 +20,23 @@ class LoopProbe extends Node2D:
 	func set_node_art(path, piece):
 		images[path] = piece
 	func set_node_offset(_path, _color):
+		pass
+
+class EndingProbe extends Node2D:
+	var frame := 0
+	var image := {}
+	func add_ui_child(_path):
+		return 1
+	func prefetch(_piece):
+		pass
+	func add_node(_entry):
+		pass
+	func set_node_art(_path, piece, number):
+		frame = number
+		image = piece
+	func remove_node(_path):
+		image = {}
+	func remove_ui_child(_path):
 		pass
 
 var game: String
@@ -98,11 +116,16 @@ func _run():
 		_robots()
 		_shared()
 		_screen_data()
+		_round_clips()
 		_check(stats.robot_frames > 0 and stats.attachments > 0 and stats.look_checks > 0, "empty robot coverage")
 		_check(seen.size() == index.sprites.size(), "sprite coverage %d/%d" % [seen.size(), index.sprites.size()])
 		_check(store.data.missing.is_empty(), "missing " + str(store.data.missing))
 		if errors.is_empty():
 			_lossless()
+		if errors.is_empty():
+			for tier in index.tiers:
+				if tier.format in ["astc", "rgba"]:
+					await _independent(tier)
 		stats.counterexamples = errors
 		stats.sheets_read = reads
 		print(JSON.stringify(stats).left(500))
@@ -385,6 +408,139 @@ func _shared():
 	for name in source.effects.clips:
 		_table("effects:" + name, source.effects.clips[name].images)
 	_check(index.bounds == weapons.bounds and index.hand2 == source.effects.hand2, "bounds or hand2")
+
+
+func _round_clips():
+	var items: Dictionary = _read(game + "items/items.json").items
+	actors._item_art = items
+	stats.item_rows = 0
+	stats.cartoon_rows = 0
+	for kind in items:
+		var name: String = "items:" + kind
+		var data: Dictionary = items[kind]
+		var frames := {}
+		for i in data.bitmaps.size():
+			frames[str(i)] = data.bitmaps[i]
+		_round_table(name, "shared", frames, frames.size())
+		stats.item_rows += frames.size()
+		_check(index.clips.get(name, {}).get("cycle") == data.cycle, name + " cycle")
+		# PixelClip.playArr holds the first bitmap for four callbacks. Check
+		# the initial blank, every change, and wrap with the live selector.
+		var view := {"kind": kind, "shown": -1, "item": {"path": name}}
+		for age in range(0, int(data.cycle) * 4 + 2):
+			view.age = age
+			actors._play_arr(view)
+			if age == 0:
+				_check(not probe.images.has(name), name + " early bitmap")
+				continue
+			var key := floori((age - 1) / 4.0) % int(data.cycle)
+			_check(view.shown == key and probe.images.get(name) == data.bitmaps[key], name + " age " + str(age))
+
+	var cartoons: Dictionary = _read(game + "cartoons/cartoons.json").cartoons
+	for kind in cartoons:
+		var name: String = "cartoons:" + kind
+		var data: Dictionary = cartoons[kind]
+		_round_table(name, name, data.frames, int(data.total_frames))
+		stats.cartoon_rows += data.frames.size()
+	var display := EndingProbe.new()
+	var ending := Cartoon.new(display, "host/hud")
+	ending._art = cartoons
+	for outcome in [&"won", &"lost"]:
+		for timed_out in [false, true]:
+			var kind := "timeUpCartoon" if timed_out else ("winCartoon" if outcome == &"won" else "loseCartoon")
+			var state := {"round_stage": &"ending", "pending_outcome": outcome, "ending_timed_out": timed_out}
+			for tick in int(Cartoon.ENDING_TICKS) + 1:
+				state.ending_progress = tick / Cartoon.ENDING_TICKS
+				ending.update(state)
+				var f := Cartoon.frame_at(tick, int(cartoons[kind].total_frames))
+				_check(ending.cartoon_name() == kind and display.frame == f and
+					display.image == cartoons[kind].frames[str(f)], kind + " tick " + str(tick))
+			ending.update({})
+			_check(ending.path().is_empty() and display.image.is_empty(), kind + " teardown")
+	display.free()
+
+
+func _round_table(name: String, group: String, frames: Dictionary, total: int):
+	var clip: Dictionary = index.clips.get(name, {})
+	_check(clip.get("total") == total and clip.get("frames", {}).size() == frames.size(), name + " total")
+	for key in frames:
+		var piece: Dictionary = frames[key]
+		var row := store.data.frame(name, key)
+		if piece.is_empty():
+			_check(not row.has("sprite"), name + " empty " + key)
+			continue
+		var id := _id(piece)
+		_check(row.get("sprite") == id, name + " frame " + key)
+		if id.is_empty():
+			continue
+		var rec: Dictionary = index.sprites[id]
+		_check(rec.group == group and rec.size == piece.pixel_size, piece.file)
+		_registration(piece, id)
+
+
+## Pin the active groups and load one ending at a time. Check all sheet
+## references, including split tiles, through the real byte provider.
+func _independent(tier: Dictionary):
+	var lazy := Store.new(index, _provide)
+	var endings := []
+	var active := {}
+	for group: String in tier.groups:
+		if group.begins_with("cartoons:"):
+			endings.append(group)
+			continue
+		_check(lazy.request(group, tier.scale, [tier.format]), group)
+		for file in tier.groups[group]:
+			active[file] = true
+	var start := reads
+	for i in active.size() + 1:
+		await process_frame
+		lazy.pump()
+	_check(reads - start == active.size() and lazy._textures.size() == active.size(), "active reads")
+	_check(endings.size() == 3 and lazy.ready("shared"), "ending groups")
+	_check_tier(lazy, tier, "shared")
+	for group in endings:
+		_check(not lazy.ready(group) and lazy.request(group, tier.scale, [tier.format]), group)
+		_check(not lazy.ready(group), group + " premature")
+		for i in tier.groups[group].size() + 1:
+			await process_frame
+			lazy.pump()
+		_check(lazy.ready(group), group + " unavailable")
+		for other in endings:
+			_check(lazy.ready(other) == (other == group), other + " isolation")
+		_check_tier(lazy, tier, group)
+		lazy.release(group)
+		_check(not lazy.ready(group) and lazy._textures.size() == active.size(), group + " release")
+		for file in active:
+			_check(lazy._textures.has(file), "lost " + file)
+	for group in tier.groups:
+		if group not in endings:
+			_check(lazy.ready(group), "lost " + group)
+			lazy.release(group)
+	_check(lazy.data.missing.is_empty() and lazy._textures.is_empty(), "lazy load or release")
+
+
+func _check_tier(lazy: Store, tier: Dictionary, group: String):
+	# Compare unpadded stage geometry, compensating for both rounded axes.
+	for id in index.sprites:
+		var rec: Dictionary = index.sprites[id]
+		if rec.group != group:
+			continue
+		var sprite := lazy.sprite(id)
+		_check(not sprite.is_empty(), "unavailable sprite " + id)
+		if rec.tile == "" or sprite.is_empty():
+			continue
+		var tile: Dictionary = tier.tiles[rec.tile]
+		var unit := Vector2(rec.trim[2], rec.trim[3]) / Vector2(tile.size[0], tile.size[1])
+		var origin := Vector2(rec.origin[0] + rec.trim[0], rec.origin[1] + rec.trim[1])
+		var inverse := Actors._m(rec.at).affine_inverse()
+		for i in sprite.parts.size():
+			var part: Dictionary = sprite.parts[i]
+			var offset: Array = tile.parts[i].offset
+			for point in [Vector2.ZERO, part.region.size]:
+				var pixel: Vector2 = origin + (Vector2(offset[0], offset[1]) + point) * unit
+				var error: float = (inverse * (pixel / float(rec.scale))).distance_to(part.transform * point)
+				stats.tier_error = maxf(error, stats.get("tier_error", 0.0))
+				_check(error <= 0.01, "%s %s error %.8f" % [tier.format, rec.file, error])
 
 
 func _screen_data():

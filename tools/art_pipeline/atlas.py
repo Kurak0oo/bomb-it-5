@@ -121,6 +121,20 @@ def collect(game):
                 sprite(piece, "game", key in hits)
     for bucket in ("tiles", "features"):
         clip("game:" + bucket, manifest[bucket], "game")
+
+    # PixelClip.playArr indexes the bitmap array from zero. Keep duplicate
+    # entries and the recorded wrap point independent of sprite deduplication.
+    items = json.loads((game / "items/items.json").read_bytes())
+    for kind, data in items["items"].items():
+        frames = {str(i): piece for i, piece in enumerate(data["bitmaps"])}
+        clip("items:" + kind, frames, cycle=data["cycle"])
+
+    # GameEndCartoon.setCartoon selects one MovieClip. Keep all its numbered
+    # frames, including ones skipped by the tween, in a separately loadable group.
+    cartoons = json.loads((game / "cartoons/cartoons.json").read_bytes())
+    for name, data in cartoons["cartoons"].items():
+        group = "cartoons:" + name
+        clip(group, data["frames"], group, data["total_frames"])
     return index, files
 
 

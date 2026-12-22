@@ -90,6 +90,14 @@ a JSON manifest of absolute 8-bit RGBA errors. The reference uses
   default look of robots 0, 1, 6 and 3 has images. Requests for resolved
   but unbaked outfits count as missing. `masks` stores source alpha ≥128
   as one bit per pixel in row order, least significant bit first.
+* `items:<kind>` in `shared` uses zero-based indices from
+  `items/items.json`. Keep the recorded `cycle` for wrapping and `total`
+  for the number of bitmap rows, including repeats. Each clip from
+  `cartoons/cartoons.json` has its own group with the same ID as the clip,
+  `cartoons:winCartoon`, `cartoons:loseCartoon` or `cartoons:timeUpCartoon`.
+  Use the original one-based frame keys. Request just the selected group
+  and check readiness before drawing. The first frame is needed immediately
+  at ending entry, so requesting there alone cannot ensure seamless playback.
 * Each tier maps groups to sheet filenames and content IDs to tiles.
   Oversized tiles have several regions with pixel offsets. The store
   compensates for rounded bake dimensions. All sheets are premultiplied.

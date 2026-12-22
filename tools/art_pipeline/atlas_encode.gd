@@ -54,7 +54,7 @@ func _init() -> void:
 		var tier: Dictionary = job.tiers[i]
 		tier.merge({"tiles": {}, "sheets": {}, "side": side})
 		for group in groups:
-			_pack(tier, "t%d-%s" % [i, group], groups[group])
+			_pack(tier, "t%d-%s" % [i, group.replace(":", "-")], groups[group])
 		tiers.append(tier)
 		print(tier.scale, "x ", tier.format, " sheets=", tier.sheets.size(), " tiles=", unique.size())
 	if not failed:
