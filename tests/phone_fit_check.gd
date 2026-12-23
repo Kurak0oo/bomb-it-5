@@ -32,6 +32,7 @@ const SafeArea := preload("res://scripts/ui/safe_area.gd")
 const AppScript := preload("res://scripts/app.gd")
 const StageSets := preload("res://scripts/simulation/stage_sets.gd")
 const GameSurround := preload("res://scripts/ui/game_surround.gd")
+const SwfScreen := preload("res://scripts/ui/swf_screen.gd")
 const SEED := 4242
 const EPS := 1.01
 ## The owner's option A (2026-12-15): one cell of bare floor round the board's wall ring.
@@ -59,13 +60,12 @@ func _run() -> void:
 		await pg.set_screen(index, true)
 		pg.set_playing(false)
 		await _check_menus(index)
+		var start: int = pg.runner.frame
 		pg.start_round(1, String(StageSets.available_sets()[0]), "arcade")
 		await pg.step(40)
 		await process_frame
 		_check_shape(index)
-		if index == 1 or index == 0: await _click_pause(String(pg.SCREENS[index][0]))
-		if index == 1: await _touch_controls()
-		if index == 1: await _check_pause_cover()
+		if index in [1, 0]: await _check_input(index, start)
 	print("%s: %d phone fit checks" % ["PASS" if failures == 0 else "FAIL", checks if failures == 0 else failures])
 	pg.queue_free()
 	for wait in 10:
@@ -303,28 +303,121 @@ func _check_disc(label: String, touch, board: Rect2, square: Rect2, area: Rect2,
 			and touch.direction() == Vector2.ZERO, label + ": release clears capture")
 
 
+## start_round queues START at _late, flushed by _later on that same window frame.
+## CaseRunner.step counts from the next frame. Only pg.step advances the paused app.
+## Game.firstMapLoadOver / reMapLoadOver install controllers with the robots, before
+## gameStartHandler closes LoadingMapUI. Use the recording as in transition_timing_check.
+func _check_input(index: int, start: int) -> void:
+	var label := String(pg.SCREENS[index][0])
+	var timeline: Dictionary = SwfScreen.layout_of(&"loading_map").timeline
+	var install := int(timeline.opened_after_input + timeline.game_schedule.robots)
+	var close := int(timeline.opened_after_input + timeline.closed_index)
+	var game = pg.app.game
+	_expect(pg.journal[-1].kind == "start_round" and pg.journal[-1].frame == start,
+		label + ": START lands before the first step")
+	await _check_blocked(label, index, start, 40)
+	await pg.step(install - 1 - 40)
+	await _check_blocked(label, index, start, install - 1)
+	await pg.step(1)
+	_check_phase(label, start, install, true, true)
+	_check_idle(label + " at install")
+	await _click_pause(label)
+	if index == 1:
+		_check_stick(label, true)
+		await _touch_controls(start, close)
+		await _check_pause_cover()
+	else:
+		await pg.step(close - install - 1)
+		_check_phase(label, start, close - 1, true, true)
+		await pg.step(1)
+		_check_phase(label, start, close, true, false)
+		await pg.step(1)
+		_expect(game.state.tick == 1, label + ": first tick after close")
+		_check_idle(label + " after close")
+
+
+func _check_phase(label: String, start: int, step: int, live: bool, covered: bool) -> void:
+	var game = pg.app.game
+	var loading = null
+	for child in pg.app.screen.get_children():
+		if child is SwfScreen and child.screen_name == &"loading_map" and child.is_visible_in_tree():
+			loading = child
+	var sample := "%s step %d" % [label, step]
+	_expect(pg.runner.frame == start + step and game.state.tick == 0, sample + ": before tick one")
+	_expect(game._can_control() == live and game.map_loading == (not live), sample + ": listener state")
+	_expect((loading != null) == covered and (not covered or (loading != null
+		and loading._t == step - int(loading.layout.timeline.opened_after_input))), sample + ": map cover")
+
+
+func _check_idle(label: String) -> void:
+	var game = pg.app.game
+	var touch = game.touch
+	_expect(not game.paused and game.pause_after == -1, label + ": no pending pause")
+	_expect(not touch.bomb_held() and game.scheduler._bomb_queues[&"human"]._pending.is_empty()
+		and game.state.bombs.is_empty(), label + ": no held, queued or placed bomb")
+	_expect(not touch.stick_held() and touch.direction() == Vector2.ZERO and touch.knob_offset() == Vector2.ZERO
+		and game.scheduler._directions[&"human"] == Vector2.ZERO, label + ": no stick capture or movement")
+
+
+func _check_blocked(label: String, index: int, start: int, step: int) -> void:
+	_check_phase(label, start, step, false, true)
+	var sample := "%s step %d" % [label, step]
+	await _click_pause(sample, false)
+	if index == 1:
+		var controls = pg.app._game_swf.get_meta("touch_controls")
+		_push_finger(0, controls.bomb_center, true)
+		_check_idle(sample + " bomb down")
+		_push_finger(0, controls.bomb_center, false)
+		_check_idle(sample + " bomb up")
+		_check_stick(sample, false)
+
+
+## The original drawn-knob check follows the bomb gesture. Also test stick dispatch
+## on the exact install step, before any more game frames have elapsed.
+func _check_stick(label: String, live: bool) -> void:
+	var game = pg.app.game
+	var controls = pg.app._game_swf.get_meta("touch_controls")
+	var right: Vector2 = controls.stick_center + Vector2(controls.stick_radius * 0.8, 0.0)
+	_push_finger(1, controls.stick_center, true)
+	_expect(game.touch.stick_held() == live, label + ": stick down at listener boundary")
+	_push_drag(right)
+	if live:
+		_expect(game.touch.direction() == Vector2.RIGHT and game.scheduler._directions[&"human"] == Vector2.RIGHT,
+			label + ": stick reaches scheduler at install")
+	else:
+		_check_idle(label + " drag")
+	_push_finger(1, right, false)
+	_check_idle(label + " stick up")
+
+
 ## On 16:9: a finger on the button holds it (the button lights up), a drag on the stick moves
 ## the knob toward the finger and gives that direction; the pause screen clears the areas.
-func _touch_controls() -> void:
+func _touch_controls(start: int, close: int) -> void:
 	var swf: Node2D = pg.app._game_swf
 	var controls = swf.get_meta("touch_controls")
 	var touch = pg.app.game.touch
+	var game = pg.app.game
+	var queue = game.scheduler._bomb_queues[&"human"]
 	await _finger(0, controls.bomb_center, true)
+	_expect(queue._pending == [&"down"], "16:9: only the live bomb down is queued")
 	_expect(touch.bomb_held() and controls._drawn.size() == 3 and controls._drawn[2] == true,
 		"16:9: a finger on the button holds it and the button draws held")
 	await _finger(0, controls.bomb_center, false)
+	_expect(queue._pending == [&"down", &"up"], "16:9: live release follows down")
 	_expect(not touch.bomb_held(), "16:9: lifting the finger lets the button go")
 	var right: Vector2 = controls.stick_center + Vector2(controls.stick_radius * 0.8, 0.0)
 	await _finger(1, controls.stick_center, true)
-	var drag := InputEventScreenDrag.new()
-	drag.index = 1
-	drag.position = right
-	pg._push_to_app(drag)
+	_check_phase("16:9", start, close - 1, true, true)
+	_push_drag(right)
 	await pg.step(1)
 	await process_frame
+	_check_phase("16:9", start, close, true, false)
 	_expect(touch.direction() == Vector2.RIGHT and (controls._drawn[0] as Vector2).x > controls.stick_radius * 0.5,
 		"16:9: a drag right on the stick goes right and moves the knob (%s, %s)" % [touch.direction(), controls._drawn[0]])
 	await _finger(1, right, false)
+	_expect(game.state.tick == 1 and game.state.bombs.size() == 1 and queue._pending.is_empty()
+		and game.scheduler._directions[&"human"] == Vector2.ZERO and not game.paused and game.pause_after == -1,
+		"16:9: first tick admits one bomb with no deferred movement or pause")
 	_expect(touch.direction() == Vector2.ZERO and controls._drawn[0] == Vector2.ZERO,
 		"16:9: releasing the stick stops and centres the knob")
 	# (The controls' own handler: the game's signal would also open the pause screen.)
@@ -354,12 +447,23 @@ func _touch_controls() -> void:
 	_expect(touch.bomb_area.has_area(), "16:9: the controls coming back set their areas again")
 
 
-func _finger(index: int, at: Vector2, pressed: bool) -> void:
+func _push_drag(right: Vector2) -> void:
+	var drag := InputEventScreenDrag.new()
+	drag.index = 1
+	drag.position = right
+	pg._push_to_app(drag)
+
+
+func _push_finger(index: int, at: Vector2, pressed: bool) -> void:
 	var event := InputEventScreenTouch.new()
 	event.index = index
 	event.position = at
 	event.pressed = pressed
 	pg._push_to_app(event)
+
+
+func _finger(index: int, at: Vector2, pressed: bool) -> void:
+	_push_finger(index, at, pressed)
 	# The app (and so the controls' drawing) runs on game frames only in the playground.
 	await pg.step(1)
 	await process_frame
@@ -367,7 +471,7 @@ func _finger(index: int, at: Vector2, pressed: bool) -> void:
 
 ## A press and release on the middle of PAUSE where it now draws starts the round's pause
 ## (`gamePause` waits 100 ms: Game `pause_after`); the pause is then called off for the next shape.
-func _click_pause(label: String) -> void:
+func _click_pause(label: String, live := true) -> void:
 	var swf: Node2D = pg.app._game_swf
 	var at := Vector2.ZERO
 	for rec: Dictionary in swf._records:
@@ -381,7 +485,13 @@ func _click_pause(label: String) -> void:
 		click.position = at
 		click.global_position = at
 		pg._push_to_app(click)
+		if not live: _check_idle(label + (" PAUSE down" if pressed else " PAUSE up"))
 		await process_frame
+	if not live:
+		_expect(at != Vector2.ZERO, label + ": PAUSE has a hit position")
+		_check_idle(label + " after click")
+		return
+	_expect(game.pause_after == game.PAUSE_DELAY_STEPS and not game.paused, label + ": full pause delay at install")
 	_expect(at != Vector2.ZERO and (game.paused or int(game.pause_after) >= 0),
 		"%s: a click on PAUSE where it draws pauses the round (at %s)" % [label, at])
 	game.pause_after = -1
