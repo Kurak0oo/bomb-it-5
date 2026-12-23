@@ -2705,17 +2705,18 @@ static func _decode(file: String) -> Image:
 	if image_probe.is_valid(): image_probe.call("decode", file)
 	# (the pack's art is PNG: a missing or non-image file is refused before the loader logs)
 	var stream := FileAccess.open(file, FileAccess.READ)
-	if stream == null: return null
-	var magic := stream.get_buffer(8)
-	stream.close()
-	if magic.size() < 8 or magic[0] != 0x89 or magic[1] != 0x50 or magic[2] != 0x4e or magic[3] != 0x47:
-		return null
-	var image := WebPacks.image(file)
-	if image == null: return null
-	# Premultiplied alpha, so resampling does not bleed the black of transparent pixels
-	# into edges (dark fringes on thin lines).
-	image.premultiply_alpha()
-	return image
+	if stream:
+		var magic := stream.get_buffer(8)
+		stream.close()
+		if magic.size() < 8 or magic[0] != 0x89 or magic[1] != 0x50 or magic[2] != 0x4e or magic[3] != 0x47:
+			return null
+		var image := WebPacks.image(file)
+		if image:
+			# Premultiplied alpha, so resampling does not bleed the black of transparent pixels
+			# into edges (dark fringes on thin lines).
+			image.premultiply_alpha()
+			return image
+	return null
 
 
 ## The 3× image of a piece a hit area tests, decoded once and kept (hit areas only: every
@@ -2757,7 +2758,7 @@ static func _make(file: String, w: int, h: int, pads: Array, key: String, owner 
 		WebPacks.missing[file] = true
 		return
 	var source := _decode(file) if not _cancel_warm else null
-	if source != null:
+	if source:
 		var image := _resample(source, w, h, pads, file)
 		_cache_put(key, image)
 	elif not _cancel_warm:
