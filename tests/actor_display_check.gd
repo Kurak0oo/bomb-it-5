@@ -663,6 +663,7 @@ func _check_failed_cache(pack: Dictionary) -> void:
 	var screen: Node2D = SwfScreen.new()
 	screen.screen_name = &"game"
 	screen._px = 1.0
+	screen.is_open = true
 	root.add_child(screen)
 	var owner := screen.get_instance_id()
 	for i in SwfScreen.FAILED_LIMIT + 44:
@@ -676,6 +677,7 @@ func _check_failed_cache(pack: Dictionary) -> void:
 	var live: Node2D = SwfScreen.new()
 	live.screen_name = &"game"
 	live._px = 1.0
+	live.is_open = true
 	root.add_child(live)
 	var live_owner := live.get_instance_id()
 	var live_key := "failed-live"
@@ -784,6 +786,7 @@ func _check_pin_ownership(pack: Dictionary) -> void:
 	var first: Node2D = SwfScreen.new()
 	first.screen_name = &"game"
 	first._px = 1.0
+	first.is_open = true
 	root.add_child(first)
 	var art := _frame_art(pack, "_r0_Down", [0, 0], 1)
 	var job: Dictionary = first._prefetch_job(art)
@@ -792,6 +795,7 @@ func _check_pin_ownership(pack: Dictionary) -> void:
 	var next: Node2D = SwfScreen.new()
 	next.screen_name = &"game"
 	next._px = 1.0
+	next.is_open = true
 	root.add_child(next)
 	next.take_pin_ownership()
 	_expect(SwfScreen._pinned.is_empty(), "a round that pins nothing releases the previous owner's pins")
