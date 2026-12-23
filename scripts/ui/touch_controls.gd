@@ -1,4 +1,5 @@
 extends Node2D
+const Direct = preload("res://scripts/ui/direct_atlas.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 ## The fixed stick and the bomb button drawn over the gameplay screen in the phone layout
 ## (checkpoint 6, C6-T2, #95; owner's pick 2026-12-16: option A of
@@ -122,6 +123,40 @@ static func bomb_image() -> Image:
 	_bomb_image = image
 	return image
 
+## Keep the same rounded destination as bomb_texture, even on a non-integer
+## tier. The icon is independent of the pack-wide source image cache.
+static func set_bomb(view: Node, icon: Sprite2D, height: int) -> void:
+	var lease: Direct = Direct.of(view)
+	if lease != null:
+		var actors := SwfScreen.actor_art()
+		if actors.is_empty() and not SwfScreen.actor_art_failed():
+			clear_bomb(icon)
+			return
+		var first: Dictionary = actors.get("played", {}).get("bomb0", {}).get("0", {})
+		var image := lease.lookup(view, "shared", "", first, "played:bomb0", "0")
+		if image != null:
+			var h := maxi(1, height)
+			var w := maxi(1, roundi(image.extent.x * h / image.extent.y))
+			icon.scale = Vector2(w, h) / image.extent
+			icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			icon.texture = image
+			return
+	clear_bomb(icon)
+	icon.texture = bomb_texture(height)
+
+
+static func bomb_available(view: Node) -> bool:
+	if Direct.of(view) != null: return not SwfScreen.actor_art().is_empty()
+	return bomb_image() != null
+
+
+static func clear_bomb(icon: Sprite2D) -> void:
+	if icon.texture is Direct.SheetImage:
+		icon.texture = null
+		icon.scale = Vector2.ONE
+		icon.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
+
+
 var touch: RefCounted
 var _game: Node
 var stick_center := Vector2.ZERO
@@ -156,10 +191,20 @@ func _init(screen: Node2D, game: Node) -> void:
 
 
 func _enter_tree() -> void:
+	var lease: Direct = Direct.of(self)
+	if lease != null: lease.watch(_released)
 	layout()
 
 
+func _released(_lease: Direct) -> void:
+	if Direct.of(self) != null: return
+	clear_bomb(_icon)
+	if is_visible_in_tree() and is_instance_valid(_game) and not _game.paused and is_instance_valid(_screen):
+		set_bomb(self, _icon, roundi(bomb_radius * 1.25))
+
+
 func _exit_tree() -> void:
+	clear_bomb(_icon)
 	_clear()
 
 
@@ -225,7 +270,7 @@ func layout() -> void:
 			bomb_area = Rect2(bomb_start, bomb_area.position.y, maxf(0.0, bomb_area.end.x - bomb_start), bomb_area.size.y)
 	touch.configure(stick_center, stick_radius, stick_area, bomb_area, board, bomb_center, bomb_radius)
 	touch.set_meta("controls", get_instance_id())
-	_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
+	set_bomb(self, _icon, roundi(bomb_radius * 1.25))
 	_icon.position = (bomb_center - Vector2(0, bomb_radius * 0.05)).round()
 	_drawn = []
 	queue_redraw()
@@ -245,8 +290,8 @@ func _process(delta: float) -> void:
 			_results.pop_front()
 			_elapsed = 0.0
 		queue_redraw()
-	if _icon.texture == null and stick_radius > 0.0 and bomb_image() != null:
-		_icon.texture = bomb_texture(roundi(bomb_radius * 1.25))
+	if _icon.texture == null and stick_radius > 0.0 and bomb_available(self):
+		set_bomb(self, _icon, roundi(bomb_radius * 1.25))
 	var now := [touch.knob_offset(), touch.stick_held(), touch.bomb_held()]
 	if now != _drawn or touch.direction() != _drawn_direction: queue_redraw()
 

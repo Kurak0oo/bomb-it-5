@@ -1,4 +1,5 @@
 extends Control
+const Direct = preload("res://scripts/ui/direct_atlas.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 ## The Settings hub's GUIDE tab (checkpoint 6, C6-S4, #95; the owner's mockup 03-Guide), in
 ## three parts:
@@ -67,7 +68,6 @@ func _init() -> void:
 	power_ups.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	power_ups.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	power_ups.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	power_ups.texture = _pack_texture(POWER_UPS_PACK, "pieces", POWER_UPS_LIST, "")
 	add_child(power_ups)
 	var strings = JSON.parse_string(FileAccess.get_file_as_string(LOCALIZATION)) if FileAccess.file_exists(LOCALIZATION) else null
 	for mode: Array in MODES:
@@ -77,11 +77,45 @@ func _init() -> void:
 		card.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		card.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		card.texture = _pack_texture(SETTINGS_PACK, "frames", MODE_ROOT + String(mode[0]), "1")
 		add_child(card)
 		mode_cards.append(card)
 		mode_texts.append(String(strings.get("strings", {}).get(mode[1], "")) if strings is Dictionary else "")
+	if not Direct.pending_guides: _images(null)
 	show_part(part)
+
+
+func _enter_tree() -> void:
+	var lease: Direct = Direct.of(self)
+	if lease != null:
+		lease.watch(_released)
+		_images(lease)
+	elif power_ups.texture == null:
+		_images(null)
+
+
+func _exit_tree() -> void:
+	_clear_images()
+
+
+func _clear_images() -> void:
+	for rect in [power_ups] + mode_cards:
+		if rect.texture is Direct.SheetImage: rect.texture = null
+
+
+func _released(_lease: Direct) -> void:
+	if Direct.of(self) != null: return
+	_clear_images()
+	if is_inside_tree(): _images(null)
+
+
+func _images(lease: Direct) -> void:
+	var material: CanvasItemMaterial
+	if lease != null:
+		material = CanvasItemMaterial.new()
+		material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	_set_image(power_ups, POWER_UPS_PACK, "pieces", POWER_UPS_LIST, "", lease, material)
+	for i in mode_cards.size():
+		_set_image(mode_cards[i], SETTINGS_PACK, "frames", MODE_ROOT + String(MODES[i][0]), "1", lease, material)
 
 
 func show_part(id: StringName) -> void:
@@ -148,15 +182,27 @@ func _wrapped(value: String, box: Rect2, font_size: int) -> void:
 			HubWidgets.LABEL, Color(0, 0, 0, 0), 0)
 
 
-## One image of a screen's local pack, premultiplied as the screens draw them: `kind`
-## "pieces" (the piece itself) or "frames" (its frame `frame`).
-static func _pack_texture(pack: String, kind: String, path: String, frame: String) -> Texture2D:
-	if not FileAccess.file_exists(pack): return null
-	var manifest = WebPacks.manifest(pack)
-	if not manifest is Dictionary: return null
-	var art = manifest.get(kind, {}).get(path)
+## TextureRect keeps its native aspect fit and clipping. Source images
+## are straight-alpha with mipmaps. Sheets are premultiplied, one level.
+func _set_image(rect: TextureRect, pack: String, kind: String, path: String, frame: String,
+		lease: Direct, premult: CanvasItemMaterial) -> void:
+	var manifest = WebPacks.manifest(pack) if FileAccess.file_exists(pack) else null
+	var art = manifest.get(kind, {}).get(path) if manifest is Dictionary else null
 	if art is Dictionary and frame != "": art = art.get(frame)
-	if not art is Dictionary: return null
+	rect.material = null
+	rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	rect.texture = null
+	if lease != null:
+		var group := pack.get_base_dir().get_file()
+		rect.texture = lease.lookup(self, group, group + "/", art if art is Dictionary else {})
+		if rect.texture != null:
+			rect.material = premult
+			rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			return
+	if art is Dictionary: rect.texture = _pack_texture(pack, art)
+
+
+static func _pack_texture(pack: String, art: Dictionary) -> Texture2D:
 	var file := WebPacks.path(pack.get_base_dir().path_join(String(art.file)))
 	var image := WebPacks.image(file) if FileAccess.file_exists(file) else null
 	if image == null: return null
@@ -185,6 +231,19 @@ class Card extends Control:
 		icon.name = "BombIcon"
 		map.overlay.add_child(icon)
 
+	func _enter_tree() -> void:
+		var lease: Direct = Direct.of(self)
+		if lease != null: lease.watch(_released)
+		map.overlay.queue_redraw()
+
+	func _exit_tree() -> void:
+		TouchControls.clear_bomb(icon)
+
+	func _released(_lease: Direct) -> void:
+		if Direct.of(self) != null: return
+		TouchControls.clear_bomb(icon)
+		map.overlay.queue_redraw()
+
 	func layout() -> void:
 		map.position = Vector2.ZERO
 		map.size = Vector2(size.x, size.y - CAPTION_H)
@@ -193,7 +252,7 @@ class Card extends Control:
 
 	func _process(_delta: float) -> void:
 		# The bomb lands once the actors pack's background parse has it.
-		if not move and is_visible_in_tree() and not has_meta("bomb_drawn") and TouchControls.bomb_image() != null:
+		if not move and is_visible_in_tree() and not has_meta("bomb_drawn") and TouchControls.bomb_available(self):
 			set_meta("bomb_drawn", true)
 			map.overlay.queue_redraw()
 
@@ -211,7 +270,7 @@ class Card extends Control:
 				ci.draw_polyline(PackedVector2Array([back + side, tip, back - side]), Color(1, 1, 1, 0.9), r * 0.06, true)
 		else:
 			icon.modulate = TouchControls.draw_bomb_disc(ci, c, r, true, 1.0)
-			icon.texture = TouchControls.bomb_texture(roundi(r * 1.25))
+			TouchControls.set_bomb(self, icon, roundi(r * 1.25))
 			icon.position = (c - Vector2(0, r * 0.05)).round()
 			for i in 2:
 				ci.draw_arc(c + Vector2(r * 0.55, r * 0.55), r * (0.18 + 0.14 * i), -0.2, PI * 0.7, 12,

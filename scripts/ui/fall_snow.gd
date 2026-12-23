@@ -24,6 +24,7 @@ extends Node2D
 ## stage that draws nothing, so it receives frames.
 
 const AvmRandom = preload("res://scripts/simulation/avm_random.gd")
+const Direct = preload("res://scripts/ui/direct_atlas.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 const PACK := "res://original/screens/%s/manifest.json"
 const FPS := 35.0
@@ -46,6 +47,7 @@ var _random: AvmRandom
 var _materials: Dictionary = {}  # one ColorTransform per colour
 var _frames_seen := 0
 var _made := 0
+var _detached := []
 
 
 ## `FallSnow(param1:DisplayObjectContainer)`: `random` is the app's `Math.random`.
@@ -66,16 +68,78 @@ func init() -> void:
 	_mainContainer.add_child(_container)  # this._mainContainer.stage.addChild(this._container)
 	# this._myTimer = new Timer(300); addEventListener(TIMER, timerHandle); start()
 	_myTimer = {"delay": 300, "now": 0, "tick_time": int(300 * TIMER_SCALE), "running": true}
-	_snow = _fall_snow_frames()  # this._snow = new fallSnow()
-	_snowArr = []
 	_snowIndexArr = {}
-	# Each frame of the clip drawn into BitmapData(25, 25, true, 0) at matrix scale(1, 1).
-	for frame: Image in _snow:
-		_snowArr.append(ImageTexture.create_from_image(frame))
+	_load_frames()
 	_totalFrame = _snowArr.size()
 	# this.addEventListener(Event.ENTER_FRAME, this.enterFrameHandle): the stage's frames.
 	_frames_seen = int(_mainContainer.get("frames_since_created"))
 	_mainContainer.add_child(self)
+
+
+## FallSnow.init draws six native bitmaps. Resolve all six before
+## committing any, so the timer and random stream never see a partial clip.
+func _load_frames() -> void:
+	var lease: Direct = Direct.of(_mainContainer)
+	if lease != null and _mainContainer.get("screen_name") == &"game_win":
+		var files := _frame_files()
+		var clip := JSON.stringify(["game_win", "FallSnow"]).sha256_text().left(24)
+		if files.size() == 6:
+			for file in files:
+				var image := lease.lookup(_mainContainer, "game_win:snow", "game_win/",
+						{"file": file, "pixel_origin": [0.0, 0.0], "pixel_size": [25.0, 25.0], "scale": 1.0}, clip, str(_snowArr.size()))
+				if image == null: break
+				_snowArr.append(image)
+			if _snowArr.size() == files.size():
+				lease.watch(_released)
+				return
+		else:
+			lease.miss("FallSnow")
+	_source_frames()
+
+
+func _source_frames() -> void:
+	_snowArr.clear()
+	_snow = _fall_snow_frames()
+	for frame: Image in _snow:
+		_snowArr.append(ImageTexture.create_from_image(frame))
+
+
+## Retire may detach the whole page for playground history. Retain frame
+## numbers only. A restored page can acquire a fresh lease or use source.
+func _exit_tree() -> void:
+	_detach_frames()
+
+
+func _detach_frames() -> void:
+	if _snowArr.is_empty() or not _snowArr[0] is Direct.SheetImage: return
+	for bitmap in _snowMcArr:
+		if is_instance_valid(bitmap):
+			_detached.append(_snowArr.find(bitmap.texture))
+			bitmap.texture = null
+	_snowArr.clear()
+
+
+func _enter_tree() -> void:
+	if _snowArr.is_empty():
+		_load_frames()
+		_restore_frames()
+
+
+func _released(_lease: Direct) -> void:
+	if _snowArr.is_empty() or Direct.of(_mainContainer) != null: return
+	_detach_frames()
+	if is_inside_tree():
+		_source_frames()
+		_restore_frames()
+
+
+func _restore_frames() -> void:
+	_totalFrame = _snowArr.size()
+	for i in _detached.size():
+		var bitmap: Sprite2D = _snowMcArr[i]
+		bitmap.texture = _snowArr[_detached[i] % _totalFrame]
+		_snowIndexArr[bitmap] %= _totalFrame
+	_detached.clear()
 
 
 ## The stage's SWF frames since the last call: `ENTER_FRAME`, then the timers (the
@@ -202,15 +266,20 @@ func _set_y(bitmap: Sprite2D, value: float) -> void:
 
 
 ## The `fallSnow` clip's frames as the 25x25 BitmapData `init` draws, from the local pack.
-func _fall_snow_frames() -> Array:
-	var frames := []
+func _frame_files() -> Array:
 	var screen_name := String(_mainContainer.get("screen_name"))
 	var file := PACK % screen_name
 	var entry: Dictionary = {}
 	if FileAccess.file_exists(file):
 		var manifest = WebPacks.manifest(file)
 		if manifest is Dictionary: entry = manifest.get("effects", {}).get("FallSnow", {})
-	for frame_file in entry.get("frames", []):
+	return entry.get("frames", [])
+
+
+func _fall_snow_frames() -> Array:
+	var frames := []
+	var file := PACK % String(_mainContainer.get("screen_name"))
+	for frame_file in _frame_files():
 		var image := WebPacks.image(file.get_base_dir().path_join(frame_file))
 		if image != null: frames.append(image)
 	if frames.is_empty():

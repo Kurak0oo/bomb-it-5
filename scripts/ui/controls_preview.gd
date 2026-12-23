@@ -1,4 +1,5 @@
 extends Control
+const Direct = preload("res://scripts/ui/direct_atlas.gd")
 const WebPacks = preload("res://scripts/web_packs.gd")
 ## The Controls tab's TRY IT HERE box (checkpoint 6, C6-S2, #95; owner's decision 2026-12-16:
 ## preview only). A window onto the real Candy Factory map: its recorded arcade round's top
@@ -106,6 +107,36 @@ func _init(robot_index := 0, robot_body := 0, robot_hat := 0, shown := Rect2i(0,
 	reset()
 
 
+func _enter_tree() -> void:
+	var lease: Direct = Direct.of(self)
+	if lease != null: lease.watch(_released)
+	if live and bomb_radius > 0: _set_icon()
+	_art.queue_redraw()
+
+
+func _exit_tree() -> void:
+	TouchControls.clear_bomb(_icon)
+
+
+func _released(_lease: Direct) -> void:
+	if Direct.of(self) != null: return
+	TouchControls.clear_bomb(_icon)
+	_art.queue_redraw()
+
+
+func _supported() -> bool:
+	return not live or (body == 0 and hat == 0 and robot in [0, 1, 3, 6])
+
+
+func _set_icon() -> void:
+	var height := roundi(bomb_radius * 1.25)
+	if not _supported():
+		TouchControls.clear_bomb(_icon)
+		_icon.texture = TouchControls.bomb_texture(height)
+	else:
+		TouchControls.set_bomb(self, _icon, height)
+
+
 ## The robot back on its start cell, standing, facing down.
 func reset() -> void:
 	var data := _load()
@@ -167,7 +198,7 @@ func _layout() -> void:
 	var box := Rect2(Vector2.ZERO, size)
 	touch.configure(stick_center, stick_radius, Rect2(stick_center - half, half * 2.0).intersection(box),
 		Rect2(bomb_center - reach, reach * 2.0).intersection(box))
-	_icon.texture = TouchControls.bomb_texture(roundi(bomb_radius * 1.25))
+	if is_inside_tree() or not Direct.pending_guides: _set_icon()
 	_icon.position = (bomb_center - Vector2(0, bomb_radius * 0.05)).round()
 	_art.queue_redraw()
 	_controls.queue_redraw()
@@ -208,8 +239,8 @@ func _notification(what: int) -> void:
 
 func _process(delta: float) -> void:
 	if not live or not is_visible_in_tree(): return
-	if _icon.texture == null and bomb_radius > 0.0 and TouchControls.bomb_image() != null:
-		_icon.texture = TouchControls.bomb_texture(roundi(bomb_radius * 1.25))
+	if _icon.texture == null and bomb_radius > 0.0 and TouchControls.bomb_available(self):
+		_set_icon()
 	_pending = minf(_pending + delta * Scheduler.TICKS_PER_SECOND, MAX_STEPS)
 	var steps := int(_pending)
 	if steps == 0: return
@@ -250,18 +281,28 @@ func _robot_clip() -> Dictionary:
 ## The floor, then each row's walls, props and boxes with the robot in its own row, as the
 ## board's row layers stack them (boxes, then the player's robot).
 func _draw_art() -> void:
+	_draw_stack(Direct.of(self))
+
+
+func _draw_stack(lease: Direct) -> void:
 	var data := _load()
 	var k := board_scale()
 	var origin := board_origin()
 	var floor_art: Dictionary = data.floor
-	var floor_tex := _texture(String(floor_art.get("file", "")))
+	var draws := []
+	if lease != null and not _supported():
+		lease.miss(clip_class)
+		lease = null
+	var floor_tex := _image(floor_art, lease, "settings:preview")
 	if floor_tex != null:
 		# The floor image starts at cell (0, 0); the window's part of it, a cell past each side.
 		var first := Vector2((window.position - Vector2i.ONE).max(Vector2i.ZERO))
 		var last := Vector2((window.end + Vector2i.ONE).min(MAP_SIZE))
 		var src := Rect2(first * CELL * PACK_SCALE, (last - first) * CELL * PACK_SCALE)
 		src = src.intersection(Rect2(Vector2.ZERO, Vector2(floor_tex.get_size())))
-		_art.draw_texture_rect_region(floor_tex, Rect2(origin + src.position / PACK_SCALE * k, src.size / PACK_SCALE * k), src)
+		var dst := Rect2(origin + src.position / PACK_SCALE * k, src.size / PACK_SCALE * k)
+		if lease == null: _art.draw_texture_rect_region(floor_tex, dst, src)
+		else: draws.append([floor_tex, dst, src])
 	var by_row := {}
 	# A cell past the window's bottom too: its tall pieces reach up into the window.
 	var rows := Vector2i(maxi(0, window.position.y - 1), mini(MAP_SIZE.y, window.end.y + 1))
@@ -274,26 +315,45 @@ func _draw_art() -> void:
 	for y in range(rows.x, rows.y):
 		for box: Dictionary in by_row.get(y, []):
 			var tile: Dictionary = data.tiles.get("%d|%d" % [int(box.frame), int(box.exist)], {})
-			_draw_piece(tile, origin + Vector2(int(box.cell[0]), y) * CELL * k, k)
-		if y == robot_row: _draw_robot(origin, k)
+			_draw_piece(draws, lease, tile, origin + Vector2(int(box.cell[0]), y) * CELL * k, k)
+		if y == robot_row: _draw_robot(draws, lease, origin, k)
+	# Resolve the whole row stack before issuing the first draw. On a miss,
+	# repeat the same selections on source, including the eyes and crop.
+	if lease != null and (floor_tex == null or draws.any(func(d): return d[0] == null)):
+		_draw_stack(null)
+		return
+	_art.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if lease != null else CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	for draw in draws:
+		if draw.size() == 3: _art.draw_texture_rect_region(draw[0], draw[1], draw[2])
+		else: _art.draw_texture_rect(draw[0], draw[1], false)
+
+
+func _image(art: Dictionary, lease: Direct, group: String, clip := "", number := "") -> Texture2D:
+	if lease == null: return _texture(String(art.get("file", "")))
+	return lease.lookup(self, group, "game/" if group == "settings:preview" else "", art, clip, number)
 
 
 ## A pack image placed as on the board: its stage bounds relative to the cell it was
 ## rendered on (`at`), from this cell's corner.
-func _draw_piece(art: Dictionary, cell_corner: Vector2, k: float, from := Vector2.INF) -> void:
-	var tex := _texture(String(art.get("file", "")))
-	if tex == null: return
+func _draw_piece(draws: Array, lease: Direct, art: Dictionary, cell_corner: Vector2, k: float,
+		from := Vector2.INF, group := "settings:preview", clip := "", number := "") -> void:
+	var tex := _image(art, lease, group, clip, number)
+	if tex == null:
+		if lease != null: draws.append([null])
+		return
 	var rb: Array = art.render_bounds
 	var at: Array = art.get("at", [1, 0, 0, 1, 0, 0])
 	var anchor := Vector2(float(at[4]), float(at[5])) if from == Vector2.INF else from
 	var offset := Vector2(float(rb[0]), float(rb[1])) - anchor
-	_art.draw_texture_rect(tex, Rect2(cell_corner + offset * k, Vector2(float(rb[2]) - float(rb[0]), float(rb[3]) - float(rb[1])) * k), false)
+	var dst := Rect2(cell_corner + offset * k, Vector2(float(rb[2]) - float(rb[0]), float(rb[3]) - float(rb[1])) * k)
+	if lease == null: _art.draw_texture_rect(tex, dst, false)
+	else: draws.append([tex, dst])
 
 
 ## The robot clip's frame in the player's look, and its eye loops, where the game places them
 ## (scripts/ui/game_actors.gd `_robot_art`, `_show_loops`): relative to the actors pack's host
 ## matrix, from the robot's position.
-func _draw_robot(origin: Vector2, k: float) -> void:
+func _draw_robot(draws: Array, lease: Direct, origin: Vector2, k: float) -> void:
 	var actors := SwfScreen.actor_art()
 	if actors.is_empty(): return
 	var clip := _robot_clip()
@@ -304,16 +364,17 @@ func _draw_robot(origin: Vector2, k: float) -> void:
 	var host: Array = actors.get("at", [1, 0, 0, 1, 0, 0])
 	var host_o := Vector2(float(host[4]), float(host[5]))
 	var corner := origin + (actor.get("position", Vector2(START)) as Vector2) * CELL * k
-	_draw_piece(art, corner, k, host_o)
+	_draw_piece(draws, lease, art, corner, k, host_o, "r%d" % robot, clip_class, str(frame))
 	for loop: Dictionary in art.get("loops", []):
 		var frames: Dictionary = actors.get("loop_art", {}).get(String(loop.art), {})
 		if frames.is_empty(): continue
-		var lf: Dictionary = frames.get(str(maxi(0, loop_age - 1) % frames.size() + 1), {})
+		var number := str(maxi(0, loop_age - 1) % frames.size() + 1)
+		var lf: Dictionary = frames.get(number, {})
 		if lf.is_empty(): continue
 		var lat: Array = lf.at
 		# The loop's frame was rendered where its first instance sits; this one sits at loop.at.
 		var shift := Vector2(float(loop.at[4]) - float(lat[4]), float(loop.at[5]) - float(lat[5]))
-		_draw_piece(lf, corner + shift * k, k, host_o)
+		_draw_piece(draws, lease, lf, corner + shift * k, k, host_o, "shared", "loop_art:" + String(loop.art), number)
 
 
 func _draw_controls() -> void:
