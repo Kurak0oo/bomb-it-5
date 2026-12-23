@@ -30,6 +30,110 @@ var regions := {}
 var grid := ""
 
 
+## App.show_settings_hub keeps the controls SWF and the live preview on separate
+## clocks. Each owner runs once in its normal order before the viewport draws.
+class FrameCapture extends Node:
+	var saved_age: int
+	var was_processing: bool
+	var observed_age := -1
+
+	static func attach(target: Node) -> FrameCapture:
+		if not target.is_inside_tree() or target.has_node("FrameCapture"): return null
+		var capture := FrameCapture.new()
+		capture.name = "FrameCapture"
+		capture.saved_age = capture.age(target)
+		capture.was_processing = target.is_processing()
+		capture.process_priority = target.process_priority + 1
+		target.add_child(capture)
+		return capture
+
+	func age(target: Node) -> int:
+		if target is Swf: return target.frames_since_created
+		return (target as Preview).loop_age
+
+	func _process(_delta: float) -> void:
+		var target := get_parent()
+		observed_age = age(target)
+		target.set_process(false)
+		set_process(false)
+
+	func at_rendered_step() -> bool:
+		if not is_inside_tree(): return false
+		var target := get_parent()
+		return was_processing and observed_age == saved_age + 1 and age(target) == observed_age and not target.is_processing()
+
+	func _exit_tree() -> void:
+		if observed_age >= 0:
+			get_parent().set_process(was_processing)
+		set_process(false)
+
+
+## A playback may outlive its player on the mixer thread. Borrow only integer
+## IDs from this fixture. Sampling a stopped player would create a spurious error.
+class FixtureAudio extends RefCounted:
+	var owner_id: int
+	var streams := {}
+	var players := {}
+	var playbacks := {}
+
+	func sample() -> void:
+		if not is_instance_id_valid(owner_id): return
+		var owner := instance_from_id(owner_id) as Node
+		for player in owner.get_children():
+			if player is AudioStreamPlayer:
+				var pid := player.get_instance_id()
+				players[pid] = str(player.name)
+				if player.stream != null and player.playing and player.has_stream_playback():
+					var playback: AudioStreamPlayback = player.get_stream_playback()
+					playbacks[playback.get_instance_id()] = [player.stream.get_instance_id(), pid]
+
+	func sample_streams(owner: Node) -> void:
+		for key in owner._streams:
+			var stream: AudioStream = owner._streams[key]
+			if stream != null: streams[stream.get_instance_id()] = key
+
+	func covers(track: String, player_name: String) -> bool:
+		for link: Array in playbacks.values():
+			if streams.get(link[0]) == track and players.get(link[1]) == player_name: return true
+		return false
+
+	func survivors() -> Array:
+		var ids := []
+		for id: int in streams:
+			if is_instance_id_valid(id): ids.append(id)
+		for id: int in playbacks:
+			if is_instance_id_valid(id): ids.append(id)
+		return ids
+
+
+var audio := FixtureAudio.new()
+const DISPOSAL_USEC := 2_000_000
+const DISPOSAL_POLL_LIMIT := 65_536
+
+
+func _audio_disposed() -> bool:
+	if is_instance_id_valid(audio.owner_id) or audio.players.keys().any(is_instance_id_valid):
+		printerr("FAIL fixture audio owner or player survived teardown")
+		return false
+	if not audio.covers("gameMusic_1@loop", "GameMusic") or not audio.covers("uiMusic@loop", "UiMusic"):
+		printerr("FAIL fixture music playback coverage")
+		return false
+	var deadline := Time.get_ticks_usec() + DISPOSAL_USEC
+	var polls := 0
+	var alive := audio.survivors()
+	while not alive.is_empty():
+		if polls >= DISPOSAL_POLL_LIMIT or Time.get_ticks_usec() >= deadline:
+			printerr("FAIL fixture audio disposal timeout ", alive)
+			return false
+		await process_frame
+		polls += 1
+		alive = audio.survivors()
+		if Time.get_ticks_usec() > deadline:
+			printerr("FAIL fixture audio disposal deadline ", alive)
+			return false
+	return true
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -124,6 +228,9 @@ func _run() -> void:
 	app.session._rng.seed = SEED
 	app.child_entered_tree.connect(_page)
 	view.add_child(app)
+	if args[7] != "revert":
+		audio.owner_id = app.audio.get_instance_id()
+		process_frame.connect(audio.sample)
 	while Packs.active.busy: await process_frame
 	await process_frame
 	for dimensions in [Vector2i(2100, 1530), Vector2i(1560, 720)]:
@@ -158,6 +265,9 @@ func _run() -> void:
 		await _contrast()
 		await _controls()
 		if direct != null: await _negative()
+	process_frame.disconnect(audio.sample)
+	audio.sample()
+	audio.sample_streams(app.audio)
 	view.free()
 	await _steps(3)
 	if direct != null:
@@ -178,6 +288,7 @@ func _run() -> void:
 	Swf.finish_warming()
 	Game.seconds_source = Callable()
 	FileAccess.open(target.path_join("state.json"), FileAccess.WRITE).store_string(JSON.stringify(result))
+	if not await _audio_disposed(): errors.append("fixture audio disposal")
 	print("PASS direct " if errors.is_empty() else "FAIL direct ", tier, " ", result.checks, " checks, ", result.states.size(), " scenes ", result.misses)
 	quit(int(not errors.is_empty()))
 
@@ -212,12 +323,33 @@ func _snap(label: String, state: Array) -> void:
 	result.states[key] = str(state)
 	result.get_or_add("regions", {})[key] = regions.duplicate()
 	regions.clear()
+	var captures: Array[FrameCapture] = []
+	if app.current == &"settings_hub":
+		var background := app.screen.get_node_or_null("Swf_controls") as Swf
+		var hub = app.screen.get_node_or_null("SettingsHub")
+		if background == null or hub == null or background.get_meta("settings_hub", null) != hub:
+			_check(false, key + " missing settings capture owner")
+			return
+		captures.append(FrameCapture.attach(background))
+		var preview: Preview = hub.pages.controls.preview
+		if preview.is_visible_in_tree():
+			captures.append(FrameCapture.attach(preview))
 	view.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
+	_verify_capture(captures, key + " at draw")
 	var image := view.get_texture().get_image()
 	_check(image != null and image.get_size() == view.size, key + " rendered")
 	_check(image.save_png(target.path_join(key + ".png")) == OK, key)
 	await process_frame
+	_verify_capture(captures, key + " during readback")
+	for capture in captures:
+		if is_instance_valid(capture): capture.free()
+
+
+func _verify_capture(captures: Array[FrameCapture], detail: String) -> void:
+	for capture in captures:
+		if not is_instance_valid(capture) or not capture.at_rendered_step():
+			_check(false, detail + " expected one automatic settings update")
 
 
 func _icon(node: Sprite2D, radius: float, center: Vector2, source := false) -> Array:
