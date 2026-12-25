@@ -9,13 +9,11 @@ extends Control
 const WebPacks = preload("res://scripts/web_packs.gd")
 const Game = preload("res://scripts/game.gd")
 const Session = preload("res://scripts/session.gd")
-const StageSets = preload("res://scripts/simulation/stage_sets.gd")
 const Modes = preload("res://scripts/simulation/modes/modes.gd")
 const UiKit = preload("res://scripts/ui_kit.gd")
 const VisualSkin = preload("res://scripts/art/skin.gd")
 const GameView = preload("res://scripts/game_view.gd")
 const SaveStore = preload("res://scripts/save_store.gd")
-const ArtCatalog = preload("res://scripts/art/catalog.gd")
 const ScreenLayout = preload("res://scripts/art/screen_layout.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
 const Audio = preload("res://scripts/original_audio.gd")
@@ -77,7 +75,6 @@ static func guide() -> Array:
 const MODE_ORDER: Array[StringName] = [&"arcade", &"kill", &"pac_man", &"green_zone"]
 const MODE_TITLES := {&"arcade": "ARCADE", &"kill": "BATTLE ROYALE", &"pac_man": "PAC-MAN", &"green_zone": "GREEN ZONE"}
 const DIFFICULTIES: Array[StringName] = [&"easy", &"normal", &"hard"]
-static var playable_difficulties: Array[StringName] = [&"easy", &"normal", &"hard"]
 
 var session: RefCounted = Session.new()
 ## The Flash `Math.random` the ported screens draw from (FallSnow). Flash seeds it from the
@@ -97,7 +94,6 @@ var _message: Label
 var screen_layout_override := 0
 var _layout: StringName = &""
 var _art := false
-var _page_fill := Color("214c60")
 ## The comparison loop's recorded round (`round_as_recorded`): the next level starts on it.
 var recorded_round: Dictionary = {}
 ## The game mode whose recorded round (`board.rounds["<set>/<mode>"]`) the current level
@@ -504,11 +500,6 @@ func show_settings() -> void:
 	swf.present_opening()
 	_prime_tables.call_deferred(swf, [&"character", &"menu"])
 	audio.null_game_music()
-
-func _set_mode(mode: StringName) -> void:
-	session.mode = mode
-	show_settings()
-
 
 ## `CharacterSelectUI` + `ClothesPanel`, ported: robots, outfits and hats on the original
 ## screen; START begins the session, BACK returns to Game Settings.
@@ -1109,14 +1100,6 @@ func _clear_screen() -> void:
 		# before queue_free removes it after the event, at frame end.
 		_retire_page(screen)
 	screen = null
-
-
-func _shade() -> ColorRect:
-	var shade := ColorRect.new()
-	shade.color = Color(0.04, 0.10, 0.17, 0.72)
-	shade.size = Vector2(1280, 720)
-	shade.mouse_filter = Control.MOUSE_FILTER_STOP
-	return shade
 
 
 ## A pickup icon: the workbench `item.<kind>` slot or the native badge.

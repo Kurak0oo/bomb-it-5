@@ -1,19 +1,16 @@
 extends RefCounted
-## The renderer and workbench share one manifest; defaults remain native drawings.
+## Art per slot: the skin manifest, then the original pack; defaults remain native drawings.
 
-signal changed
 const Catalog = preload("res://scripts/art/catalog.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
 const ACTIVE := "res://assets/skins/active.json"
 const IMPORTS := "res://assets/skins/imports/"
-const DRAFT := "user://art_workbench_draft.json"
 ## Ignored local pack of original art built by tools/art_pipeline/original_pack.py (ADR 0008).
 const ORIGINAL := "res://original/"
 const ORIGINAL_PACK := "res://original/active.json"
 var _records: Dictionary = {}
 ## Original-pack art shown beneath the records under the original profile; never applied or saved.
 var _pack: Dictionary = {}
-var _history: Array[Dictionary] = []
 var _textures: Dictionary = {}
 ## Visible-pixel boxes per plate region, keyed by "path|region" (see `screen_frame`).
 var _boxes: Dictionary = {}
@@ -24,76 +21,8 @@ func _init(saved: bool = true) -> void:
 	if Fidelity.original: _pack = _read(ORIGINAL_PACK, ORIGINAL)
 
 
-func records() -> Dictionary:
-	return _records.duplicate(true)
-
-
 func entry(id: String) -> Dictionary:
 	return _records.get(id, {}).duplicate(true)
-
-
-func restore_draft() -> void:
-	if FileAccess.file_exists(DRAFT):
-		_records = _read(DRAFT)
-		changed.emit()
-
-
-func import_image(id: String, path: String) -> String:
-	if OS.has_feature("web"): return "Unavailable on web."
-	if Catalog.find(id).is_empty(): return "Unknown component."
-	var resolved := ProjectSettings.globalize_path(path).replace("\\", "/")
-	var research := ProjectSettings.globalize_path("res://.scratch/edition-5-research").replace("\\", "/")
-	var evidence := ProjectSettings.globalize_path("res://docs/evidence").replace("\\", "/")
-	if resolved.begins_with(research + "/") or resolved.begins_with(evidence + "/"):
-		return "Original references are view-only. Import your own replacement artwork."
-	if path.get_extension().to_lower() not in ["png", "jpg", "jpeg", "webp"]:
-		return "Choose a PNG, JPG or WebP image."
-	var image := Image.new()
-	if image.load(path) != OK or image.is_empty(): return "This image could not be opened."
-	var folder := ProjectSettings.globalize_path(IMPORTS)
-	if DirAccess.make_dir_recursive_absolute(folder) != OK: return "Could not create the asset folder."
-	var target := IMPORTS + FileAccess.get_sha256(path) + "." + path.get_extension().to_lower()
-	if not FileAccess.file_exists(target):
-		if DirAccess.copy_absolute(resolved, ProjectSettings.globalize_path(target)) != OK:
-			return "The image could not be copied into this project."
-	_remember()
-	_records[id] = {"path": target, "label": path.get_file(), "columns": 1, "rows": 1,
-		"fps": 8.0, "scale": 1.0, "x": 0.0, "y": 0.0, "tint": "ffffffff"}
-	_notify()
-	return ""
-
-
-func configure(id: String, values: Dictionary) -> void:
-	if not _records.has(id): return
-	var updated: Dictionary = _records[id].duplicate(true)
-	for key in values:
-		if key in ["columns", "rows", "fps", "scale", "x", "y", "tint"]: updated[key] = values[key]
-	updated = _normalize(updated)
-	if updated == _records[id]: return
-	_remember()
-	_records[id] = updated
-	_notify()
-
-
-func reset_slot(id: String) -> void:
-	if not _records.has(id): return
-	_remember()
-	_records.erase(id)
-	_notify()
-
-
-func undo() -> bool:
-	if _history.is_empty(): return false
-	_records = _history.pop_back()
-	_notify()
-	return true
-
-
-func apply() -> String:
-	for id in _records:
-		if Catalog.find(id).is_empty() or texture(id) == null: return "Missing or invalid image for " + id
-	var error := _write(ACTIVE)
-	return "" if error == OK else "Could not save the game manifest (error %d)." % error
 
 
 func texture(id: String) -> Texture2D:
@@ -228,28 +157,6 @@ func registration(id: String) -> Rect2:
 
 func _shown(id: String) -> Dictionary:
 	return _records.get(id, _pack.get(id, {})).duplicate(true)
-
-
-func _remember() -> void:
-	_history.append(_records.duplicate(true))
-	if _history.size() > 100: _history.pop_front()
-
-
-func _notify() -> void:
-	_write(DRAFT)
-	changed.emit()
-
-
-func _write(path: String) -> Error:
-	if OS.has_feature("web"): return ERR_UNAVAILABLE
-	var absolute := ProjectSettings.globalize_path(path)
-	var error := DirAccess.make_dir_recursive_absolute(absolute.get_base_dir())
-	if error != OK: return error
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null: return FileAccess.get_open_error()
-	file.store_string(JSON.stringify({"version": 1, "overrides": _records}, "\t"))
-	file.close()
-	return DirAccess.rename_absolute(ProjectSettings.globalize_path(path + ".tmp"), absolute)
 
 
 func _read(path: String, folder: String = IMPORTS) -> Dictionary:

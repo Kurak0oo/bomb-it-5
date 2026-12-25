@@ -462,13 +462,6 @@ func _queue_arts(arts: Array, pin: bool, last: bool) -> void:
 		else: _screen.prefetch(art)
 
 
-## Kept for callers that hand one table at a time: collect it and queue it.
-func _prefetch_arts(value, seen: Dictionary, last := false) -> void:
-	var arts: Array = []
-	_collect_arts(value, seen, arts)
-	_queue_arts(arts, true, last)
-
-
 func _step(snapshot: Dictionary, last: bool) -> void:
 	_snapshot = snapshot
 	var commands := {}
@@ -1421,7 +1414,6 @@ func _show(view: Dictionary) -> void:
 	_screen.move_node(view.item.path, matrix)
 	var on: bool = view.bright and not view.dead
 	var offset := Color(50.0 / 255, 50.0 / 255, 50.0 / 255, 1) if on else Color(0, 0, 0, 0)
-	var art_at := _m(_art.get("at", matrix))
 	for child in view.children:
 		var path := _path(view, child)
 		# InvincibilityCommand's offset is on the robot's container: every child takes it.

@@ -132,12 +132,6 @@ func can_bind(action: StringName, keycode: int) -> bool:
 	return true
 
 
-func action_for(keycode: int) -> StringName:
-	for action in ACTIONS:
-		if keys[action] == keycode: return action
-	return &""
-
-
 static func key_name(keycode: int) -> String:
 	match keycode:
 		KEY_UP: return "↑"

@@ -402,10 +402,6 @@ func is_finished() -> bool:
 	return _deferred_done
 
 
-func is_deferred() -> bool:
-	return _deferred
-
-
 func _ensure_finished() -> void:
 	if not _deferred_done:
 		finish()

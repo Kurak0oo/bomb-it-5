@@ -766,12 +766,6 @@ func view_transform(origin: Vector2, pitch: float) -> Transform2D:
 	return Transform2D(0.0, Vector2(unit, unit), 0.0, excursion - origin * unit)
 
 
-func box_count() -> int:
-	var count := 0
-	for row: Array in _rows: count += row.size()
-	return count
-
-
 func _entry(path: String, parent: String, stage_matrix: Array, role: String) -> Dictionary:
 	return {"path": path, "parent": parent, "stage_matrix": stage_matrix,
 		"role": role, "kind": "movie_clip", "effective_visible": true, "frame": 0}

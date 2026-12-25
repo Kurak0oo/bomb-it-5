@@ -130,10 +130,6 @@ func clear() -> void:
 	StateImage.forget_reuse()
 
 
-func has_keyframe(frame: int) -> bool:
-	return keyframes.has(frame)
-
-
 ## CONFIG plus the restore's `retire` hook: a live node the keyframe does not know (made
 ## after it) is kept like a node the app let go of, so a later keyframe can reattach it and
 ## `_prune` frees it once no keyframe holds it.
@@ -226,14 +222,6 @@ func advance(budget_usec: int = StateImage.DEFERRED_BUDGET_USEC) -> void:
 			break
 		image.advance(budget_usec - used)
 	frame_msec += (Time.get_ticks_usec() - t0) / 1000.0
-
-
-## True while a keyframe still has deferred assembly to do.
-func has_pending() -> bool:
-	for at in keyframes:
-		if not keyframes[at].image.is_finished():
-			return true
-	return false
 
 
 ## Finish every pending keyframe now (a seek may take as long as it needs).

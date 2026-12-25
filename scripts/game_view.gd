@@ -7,14 +7,10 @@ extends Node2D
 
 const PITCH := 36.0
 const ORIGIN := Vector2(334, 86)
-## Art slots and native colours per robot r0-r7 (Session.ROBOTS order).
+## Art slots per robot r0-r7 (Session.ROBOTS order).
 const ROBOT_SLOTS := [&"human", &"ruby", &"lime", &"gold", &"violet", &"slate", &"mint", &"snow"]
-const ROBOT_COLORS := [Color("66d8ff"), Color("ed86c6"), Color("b6e36a"), Color("ffd470"),
-	Color("b394f0"), Color("9aa6b4"), Color("8ce2b5"), Color("f2f4f7")]
 ## Cinema soft choices 1-4 (`_brick5` frames 53-56); the first and third keep their older slot ids.
 const CINEMA_SOFT := ["board.clapper", "board.popcorn_box", "board.popcorn", "board.clapperboard"]
-## Standalone seat robots when an actor carries no explicit robot.
-const SEAT_ROBOTS := {&"human": 0, &"ruby": 1, &"mint": 6, &"gold": 3}
 const Quality = preload("res://scripts/quality.gd")
 const VisualSkin = preload("res://scripts/art/skin.gd")
 const StageSets = preload("res://scripts/simulation/stage_sets.gd")
@@ -26,7 +22,6 @@ const THEMES := {
 	&"birthday_party": [Color("cfe9f7"), Color("c0e0f3"), Color("f3b8d0"), Color("78bfe6"), Color("d8f0fb"), Color("f6c66b"), Color("fff0c4")],
 	&"magic_library": [Color("5b4a7d"), Color("524371"), Color("2f2747"), Color("8c6a46"), Color("c9a679"), Color("4fa3b8"), Color("b9eef8")],
 }
-const ArtCatalog = preload("res://scripts/art/catalog.gd")
 
 var state: Dictionary = {}
 var practice := true
