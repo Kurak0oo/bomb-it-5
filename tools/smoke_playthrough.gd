@@ -81,6 +81,8 @@ func _run() -> void:
 
 	# Session B: back to the menu from the pause screen, a new session lost on purpose.
 	if app.current == &"playing":
+		# The game ignores P while the level's map is still loading.
+		await _until(func(): return not app.game.map_loading and app.game.get_snapshot().tick > 5, "the level's map loads")
 		_key(KEY_P, true)
 		_key(KEY_P, false)
 		await _until(func(): return app.find_child("mainMenu", true, false) != null, "P opens the pause screen")
