@@ -1096,12 +1096,12 @@ func _build_laser(view: Dictionary, child: Dictionary) -> void:
 		var piece: Dictionary = child.pieces[k]
 		piece.rel = "@0" if n == 1 else "@0#%d" % k
 		var path := "%s/%s" % [base, piece.rel]
-		_screen.add_node({"path": path, "parent": base, "stage_matrix": _art.get("at"), "role": "group" if piece.get("group", false) else "piece",
+		_screen.add_node({"path": path, "parent": base, "stage_matrix": _art.get("at", [1, 0, 0, 1, 0, 0]), "role": "group" if piece.get("group", false) else "piece",
 			"kind": "movie_clip", "effective_visible": true, "frame": 0 if piece.get("group", false) else piece.root})
 		if piece.get("group", false):
 			var m: int = piece.mids.size()
 			for j in m:
-				_screen.add_node({"path": "%s/%s" % [path, "@0" if m == 1 else "@0#%d" % j], "parent": path, "stage_matrix": _art.get("at"),
+				_screen.add_node({"path": "%s/%s" % [path, "@0" if m == 1 else "@0#%d" % j], "parent": path, "stage_matrix": _art.get("at", [1, 0, 0, 1, 0, 0]),
 					"role": "piece", "kind": "movie_clip", "effective_visible": true, "frame": piece.root})
 	child.built = true
 
