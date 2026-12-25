@@ -295,7 +295,8 @@ func _request(group: String) -> bool:
 
 ## Start the page's parallel fetcher for the distinct content hashes in first-use order.
 ## Repeated logical sheets share a hash; their bytes stay in _kept until the last use.
-func _start_fetch() -> void:
+## `loader` is a test seam only: the page's window.gameSheets is used when it is null.
+func _start_fetch(loader: Variant = null) -> void:
 	var seen := {}
 	var names: Array = []
 	_uses.clear()
@@ -309,7 +310,7 @@ func _start_fetch() -> void:
 		_fail("no sheets")
 		return
 	_sheet_fetch = SheetFetch.new()
-	_sheet_fetch.start(_base, names, 1 << 20)
+	_sheet_fetch.start(_base, names, 1 << 20, loader)
 	if _sheet_fetch.failure != "":
 		_fail_sheet(String(_sheet_fetch.failure), "")
 

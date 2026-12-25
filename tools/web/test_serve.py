@@ -1,5 +1,6 @@
 """Exercise the LAN handler over loopback without an export."""
 import gzip
+import hashlib
 from http.client import HTTPConnection
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ class ServeTest(unittest.TestCase):
         (self.root / "packs").mkdir()
         for name in (*self.assets, self.pack, "index.html"):
             (self.root / name).write_bytes(self.content)
-        server = serve.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        server = serve.Server(("127.0.0.1", 0), QuietHandler)
         self.addCleanup(server.server_close)
         server.root = self.root
         self.address = server.server_address
@@ -111,3 +112,49 @@ class ServeTest(unittest.TestCase):
         for path in ("%2e%2e/index.js", "%5cindex.js", "index.js%00"):
             self.request(path, status=403)
         self.request("missing.js", status=404)
+
+    def test_sheets(self):
+        name = hashlib.sha256(self.content).hexdigest()
+        wrong = "0" * 64
+        (self.root / "atlas").mkdir()
+        for file in (name, wrong):
+            (self.root / "atlas" / file).write_bytes(self.content)
+        # Today's HTTPRequest loader asks without the query and must get plain bytes.
+        h, body = self.request("atlas/" + name)
+        self.assertEqual(body, self.content)
+        self.assertIsNone(h["Content-Encoding"])
+        self.assertIn("immutable", h["Cache-Control"])
+        h, body = self.request(f"atlas/{name}?gzip=1")
+        self.assertEqual(h["Content-Encoding"], "gzip")
+        self.assertEqual(h["Vary"], "Accept-Encoding")
+        self.assertEqual(int(h["Content-Length"]), len(body))
+        self.assertEqual(gzip.decompress(body), self.content)
+        self.request(f"atlas/{name}?gzip=1", tag=h["ETag"], status=304)
+        h, body = self.request(f"atlas/{name}?gzip=1", "identity")
+        self.assertEqual(body, self.content)
+        self.assertEqual(self.request("atlas/" + wrong)[0]["Cache-Control"], "no-cache")
+
+    def test_parallel_misses(self):
+        names = []
+        for i in range(6):
+            data = bytes([i]) * 4096
+            names.append(hashlib.sha256(data).hexdigest())
+            (self.root / names[-1]).write_bytes(data)
+        inside = threading.Barrier(len(names), timeout=3)
+        real = gzip.compress
+
+        def compress(data, **kwargs):
+            inside.wait()  # Passes only if every sheet is being compressed at once.
+            return real(data, **kwargs)
+
+        results = []
+        with patch.object(gzip, "compress", side_effect=compress) as counted:
+            jobs = [threading.Thread(target=lambda n=n: results.append(
+                        self.request(n + "?gzip=1")[0]["Content-Encoding"]))
+                    for n in names * 2]
+            for job in jobs:
+                job.start()
+            for job in jobs:
+                job.join()
+            self.assertEqual(counted.call_count, len(names))
+        self.assertEqual(results, ["gzip"] * len(jobs))
