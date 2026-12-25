@@ -3,6 +3,7 @@ extends RefCounted
 ## index. Sheet names inside it stay private to AtlasStore.
 const Store = preload("res://scripts/art/atlas/atlas_store.gd")
 const Cartoon = preload("res://scripts/ui/game_end_cartoon.gd")
+const SheetFetch = preload("res://scripts/art/atlas/sheet_fetch.gd")
 const INDEX_LIMIT := 8 << 20
 const GROUPS := ["game", "shared", "r0", "r1", "r6", "r3"]
 static var _upload_frame := -1
@@ -32,6 +33,10 @@ var _tier := {}
 var loading := true
 var _serial := 0
 var _owner: Node2D
+var _sheet_fetch: SheetFetch
+var _kept := {}
+var _uses := {}
+var _kept_bytes := 0
 
 
 static func supports_astc() -> bool:
@@ -63,6 +68,11 @@ static func digest(bytes: PackedByteArray) -> String:
 
 
 func start(owner: Node2D, url: String, provider := Callable(), format := "astc") -> void:
+	if _sheet_fetch != null: _sheet_fetch.cancel()
+	_sheet_fetch = null
+	_kept.clear()
+	_uses.clear()
+	_kept_bytes = 0
 	_owner = owner
 	_format = format
 	_provider = provider
@@ -90,6 +100,8 @@ func _fetch(key: String) -> void:
 	_http.timeout = 15.0
 	_http.body_size_limit = _limit()
 	_http.max_redirects = 2
+	# One MiB per read lets the 796 KiB index arrive in a single frame instead of 13.
+	_http.download_chunk_size = 1 << 20
 	_owner.add_child(_http)
 	_http.request_completed.connect(_received.bind(_serial), CONNECT_ONE_SHOT)
 	if _http.request(_base.path_join(key)) != OK:
@@ -122,6 +134,8 @@ func _accept(body: PackedByteArray, serial: int) -> void:
 		var index = bytes_to_var(raw) if raw.size() >= 8 else null
 		if not index is Dictionary or not _load(index):
 			_fail("invalid index or unavailable tier")
+		elif OS.has_feature("web") and not _provider.is_valid():
+			_start_fetch()
 	else:
 		_bytes = body
 
@@ -279,8 +293,40 @@ func _request(group: String) -> bool:
 	return true
 
 
+## Start the page's parallel fetcher for the distinct content hashes in first-use order.
+## Repeated logical sheets share a hash; their bytes stay in _kept until the last use.
+func _start_fetch() -> void:
+	var seen := {}
+	var names: Array = []
+	_uses.clear()
+	for file in _queue:
+		var key: String = String(_hashes.get(file, ""))
+		if not seen.has(key):
+			seen[key] = true
+			names.append(key)
+		_uses[key] = int(_uses.get(key, 0)) + 1
+	if names.is_empty():
+		_fail("no sheets")
+		return
+	_sheet_fetch = SheetFetch.new()
+	_sheet_fetch.start(_base, names, 1 << 20)
+	if _sheet_fetch.failure != "":
+		_fail_sheet(String(_sheet_fetch.failure), "")
+
+
+func _fail_sheet(reason: String, key: String = "") -> void:
+	var label := key if key != "" else "sheet"
+	for prefix in ["status 404 ", "timeout ", "corrupt "]:
+		if reason.begins_with(prefix):
+			var named := reason.substr(prefix.length())
+			if named.length() == 64: label = named
+	_fail("missing or corrupt " + label + (": " + reason if reason != "" else ""))
+
+
 func _provide(file: String) -> PackedByteArray:
-	return _bytes if _queue.front() == file else PackedByteArray()
+	if _provider.is_valid():
+		return _bytes if _queue.front() == file else PackedByteArray()
+	return _kept.get(_hashes.get(file, ""), PackedByteArray())
 
 
 ## Gradient tables and sheets share the same process-frame allowance.
@@ -292,6 +338,14 @@ static func claim_upload() -> bool:
 
 func pump() -> void:
 	if not loading or failure != "" or _owner == null or _pending != "": return
+	if _provider.is_valid() or not OS.has_feature("web"):
+		_pump_provider()
+	else:
+		_pump_web()
+
+
+## Provider path used by the native tests and baked checks; unchanged.
+func _pump_provider() -> void:
 	if _upload_frame == Engine.get_process_frames(): return
 	if not _queue.is_empty():
 		if _bytes.is_empty():
@@ -316,6 +370,60 @@ func pump() -> void:
 	if not loading: ready = true
 
 
+## Web sheet path: the index still arrives through HTTPRequest; the distinct sheet
+## hashes come through SheetFetch, and repeated logical sheets are served from _kept.
+func _pump_web() -> void:
+	if _sheet_fetch != null:
+		var q = _sheet_fetch._queue
+		if q != null and String(q.failed) != "":
+			_fail_sheet(String(q.failed), String(_sheet_fetch.front()))
+			return
+		if _sheet_fetch.failure != "":
+			_fail_sheet(String(_sheet_fetch.failure), String(_sheet_fetch.front()))
+			return
+		var key := String(_sheet_fetch.front())
+		var front_key := String(_hashes.get(_queue[0], "")) if not _queue.is_empty() else ""
+		# Take only when the next logical sheet needs new bytes; repeated sheets wait in _kept.
+		if key != "" and not front_key.is_empty() and not _kept.has(front_key):
+			var body: PackedByteArray = _sheet_fetch.take()
+			if _sheet_fetch.failure != "":
+				_fail_sheet(String(_sheet_fetch.failure), key)
+				return
+			if not body.is_empty():
+				_kept[key] = body
+				_kept_bytes += body.size()
+	if _upload_frame == Engine.get_process_frames(): return
+	if _queue.is_empty():
+		# A final pump can be needed to discard duplicate shared sheets.
+		store.pump()
+		if not _groups.all(store.ready):
+			_fail("incomplete group")
+			return
+		loading = not _groups.all(store.ready)
+		if not loading: ready = true
+		return
+	var file: String = _queue[0]
+	var hash: String = String(_hashes.get(file, ""))
+	if not _kept.has(hash): return
+	if not claim_upload(): return
+	var uploaded := store.pump()
+	if not uploaded:
+		_fail("sheet " + file)
+		return
+	uploads += 1
+	_queue.pop_front()
+	var left := int(_uses.get(hash, 0)) - 1
+	if left <= 0:
+		_kept_bytes -= (_kept[hash] as PackedByteArray).size()
+		_kept.erase(hash)
+		_uses.erase(hash)
+	else:
+		_uses[hash] = left
+	if _queue.is_empty():
+		loading = not _groups.all(store.ready)
+		if not loading: ready = true
+
+
 func _fail(reason: String) -> void:
 	failure = reason
 	print("SwfAtlas fallback to source PNG: ", reason)
@@ -324,6 +432,12 @@ func _fail(reason: String) -> void:
 
 func release() -> void:
 	_serial += 1
+	if _sheet_fetch != null:
+		_sheet_fetch.cancel()
+		_sheet_fetch = null
+	_kept.clear()
+	_uses.clear()
+	_kept_bytes = 0
 	if is_instance_valid(_http):
 		_http.cancel_request()
 		_http.queue_free()

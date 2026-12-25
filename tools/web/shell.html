@@ -73,6 +73,83 @@ progress { accent-color:#ffcf51; width:min(70vw,22rem) }
       return job;
     }
   };
+  // Fetch fixed-size atlas sheets several at a time. Godot polls `failed` and
+  // `ready`, then takes them in the order given. Any failure ends the queue.
+  window.gameSheets = {
+    open(base, names, size) {
+      const waiting = names.split(',');
+      const jobs = [];  // In flight or ready, in order. Bounds the bytes held here.
+      const controller = new AbortController();
+      const queue = {failed: '', ready: false, active: 0, held: 0, take, close};
+      let closed = false;
+      function refresh() {
+        queue.ready = Boolean(jobs[0]?.body);
+        queue.held = jobs.length;
+      }
+      function close() {
+        closed = true;
+        waiting.length = jobs.length = 0;
+        controller.abort();
+        refresh();
+      }
+      function fail(reason) {
+        if (closed) return;
+        queue.failed = reason;
+        close();
+      }
+      function take() {
+        if (!queue.ready) return null;
+        const {body} = jobs.shift();
+        fill();
+        return body;
+      }
+      function fill() {
+        while (!closed && waiting.length && queue.active < 6 && jobs.length < 8) {
+          const job = {name: waiting.shift(), body: null};
+          jobs.push(job);
+          queue.active++;
+          load(job);
+        }
+        refresh();
+      }
+      async function load(job) {
+        let timer;
+        // Limit silence, not the whole transfer, since requests share the link.
+        const wait = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => fail('timeout ' + job.name), 15000);
+        };
+        try {
+          wait();
+          // HTTPRequest unpacks gzip replies a second time, so only this loader asks for them.
+          const response = await fetch(base + '/' + job.name + '?gzip=1',
+            {signal: controller.signal});
+          if (response.status !== 200) throw Error('status ' + response.status);
+          const reader = response.body.getReader();
+          const body = new Uint8Array(size);
+          let at = 0;
+          while (!closed) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            wait();
+            if (at + value.length > size) throw Error('too long');
+            body.set(value, at);
+            at += value.length;
+          }
+          if (at !== size) throw Error('too short');
+          if (!closed) job.body = body;
+        } catch (error) {
+          fail(error.message + ' ' + job.name);
+        } finally {
+          clearTimeout(timer);
+          queue.active--;
+          fill();
+        }
+      }
+      fill();
+      return queue;
+    }
+  };
   let continued = false;
   function refresh() {
     const style = getComputedStyle(byId('safe'));
