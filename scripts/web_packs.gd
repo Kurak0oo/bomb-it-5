@@ -84,6 +84,11 @@ func _can_prefetch() -> bool:
 	return OS.has_feature("web") and test_root.is_empty()
 
 
+## Start downloading the pack of the screen that comes next, if it is not here yet.
+func prefetch_next(name: String) -> void:
+	if _can_prefetch(): _prefetch(name)
+
+
 # Only stage bytes. The foreground transition owns mounting and retry.
 func _prefetch(name: String) -> void:
 	if not _pending.is_empty() or mounted.has(name) or _downloaded.has(name): return
@@ -98,6 +103,25 @@ func _fetch(name: String, file: String) -> bool:
 	if _pending == name: await prefetch_finished
 	if _downloaded.erase(name): return true
 	return await _download(name, file)
+
+
+## Bring in the pack of a screen that is about to open, without the overlay or a pause.
+## False when a foreground transition is busy or takes the download over: it then mounts
+## the pack itself, and a failed download is fetched again there.
+func stage(name: String) -> bool:
+	if mounted.has(name): return true
+	if busy or not enabled(): return false
+	var local := not test_root.is_empty()
+	var file := (test_root if local else "user://").path_join(name + ".pck")
+	if local:
+		if not FileAccess.file_exists(file): return false
+	else:
+		_prefetch(name)
+		while _pending == name: await prefetch_finished
+		if busy or mounted.has(name) or not _downloaded.erase(name): return mounted.has(name)
+	if not _load_pack(file): return false
+	mounted[name] = true
+	return true
 
 
 func _load_pack(file: String) -> bool:

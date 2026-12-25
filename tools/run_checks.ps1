@@ -52,6 +52,31 @@ $suites = @(
     @{ Script = 'res://tests/state_image_check.gd'; Success = '^PASS: \d+ state image checks$' }
     @{ Script = 'res://tests/case_runner_resume_check.gd'; Success = '^PASS: \d+ case runner resume checks$' }
     @{ Script = 'res://tools/playthrough_check.gd'; Success = '^PASS: \d+ full-board playthrough checks ' }
+    @{ Script = 'res://tests/touch_input_check.gd'; Success = '^PASS: \d+ touch input checks$' }
+    @{ Script = 'res://tests/unlock_tip_outfit_check.gd'; Success = '^PASS: \d+ unlock tip outfit checks \(\d+ combinations\)$' }
+    @{ Script = 'res://tests/playground_check.gd'; Success = '^PASS: \d+ playground checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_plugins_check.gd'; Success = '^PASS: \d+ playground plugin checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_tools_check.gd'; Success = '^PASS: \d+ playground tool checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_screen_check.gd'; Success = '^PASS: \d+ playground screen checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/phone_fit_check.gd'; Success = '^PASS: \d+ phone fit checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/settings_hub_check.gd'; Success = '^PASS: \d+ settings hub checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_free_play_check.gd'; Success = '^PASS: \d+ playground free play checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_compare_mode_check.gd'; Success = '^PASS: \d+ playground compare mode checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_session_check.gd'; Success = '^PASS: \d+ playground session checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_capture_check.gd'; Success = '^PASS: \d+ playground capture checks$'; Skip = '^SKIP: playground capture checks'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/history_memory_check.gd'; Success = '^PASS: \d+ history memory checks$'; Skip = '^SKIP: history memory check'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/history_exactness_check.gd'; Success = '^PASS: \d+ history exactness checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/history_display_check.gd'; Success = '^PASS: \d+ history display checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/ai_batch_check.gd'; Success = '^PASS ai batch' }
+    @{ Script = 'res://tests/atlas_data_check.gd'; Success = '^PASS atlas_data_check' }
+    @{ Script = 'res://tests/board_art_check.gd'; Success = '^PASS board art' }
+    @{ Script = 'res://tests/live_apply_check.gd'; Success = '^PASS live apply' }
+    @{ Script = 'res://tests/next_level_flash_check.gd'; Success = '^PASS: next_level_flash_check$' }
+    @{ Script = 'res://tests/playground_score_check.gd'; Success = '^PASS: \d+ playground score checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/swf_atlas_web_check.gd'; Success = '^PASS: SwfAtlas non-Web' }
+    @{ Script = 'res://tests/transition_timing_check.gd'; Success = '^PASS: transition timing probe$' }
+    @{ Script = 'res://tests/web_menu_ready_check.gd'; Success = '^PASS web menu ready' }
+    @{ Script = 'res://tests/score_warm_check.gd'; Success = '^PASS: \d+ score warm checks$'; Skip = '^SKIP: score warm checks' }
     @{ Script = 'res://tools/smoke_playthrough.gd'; Success = '^PASS: smoke playthrough '; Args = @('--fixed-fps', '35') }
 )
 foreach ($suite in $suites) {

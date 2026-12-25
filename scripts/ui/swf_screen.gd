@@ -351,16 +351,9 @@ func fit(size: Vector2) -> void:
 	if focus.has_area():
 		_fit_focus(size)
 	else:
-		# With the phone cover the stage fits the safe area (clear of a notch and the home
-		# indicator), and the background covers the rest of the window.
-		var area := Rect2(Vector2.ZERO, size)
-		if cover:
-			var m := SafeArea.margins(get_viewport() if is_inside_tree() else null)
-			area = Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
-		var factor := maxf(0.01, minf(area.size.x / STAGE.x, area.size.y / STAGE.y))
-		scale = Vector2(factor, factor)
-		# Whole pixels, so pieces aligned to the stage origin's pixel grid stay sharp (_pads).
-		position = (area.position + (area.size - STAGE * factor) * 0.5).round()
+		var placed := _page_transform(size, cover, get_viewport() if is_inside_tree() else null)
+		scale = placed.get_scale()
+		position = placed.origin
 	view_rect = Rect2(-position / scale.x, size / scale.x)
 	if cover and not focus.has_area(): _fit_cover()
 	if is_instance_valid(_letterbox): _letterbox.visible = not focus.has_area() and not is_instance_valid(_cover)
@@ -368,6 +361,19 @@ func fit(size: Vector2) -> void:
 	_px = -1.0
 	_refresh_art.call_deferred()
 	fitted.emit()
+
+
+## Where a menu page's stage sits in a window of `size`. With the phone cover the stage fits
+## the safe area (clear of a notch and the home indicator), and the background covers the rest
+## of the window.
+static func _page_transform(size: Vector2, covered: bool, viewport: Viewport) -> Transform2D:
+	var area := Rect2(Vector2.ZERO, size)
+	if covered:
+		var m := SafeArea.margins(viewport)
+		area = Rect2(Vector2(m[0], m[1]), size - Vector2(m[0] + m[2], m[1] + m[3]))
+	var factor := maxf(0.01, minf(area.size.x / STAGE.x, area.size.y / STAGE.y))
+	# Whole pixels, so pieces aligned to the stage origin's pixel grid stay sharp (_pads).
+	return Transform2D(0.0, Vector2(factor, factor), 0.0, (area.position + (area.size - STAGE * factor) * 0.5).round())
 
 
 ## Phone fit: one uniform scale that shows `focus` whole inside the safe area (below
@@ -2885,6 +2891,46 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 			if not known: _queued[fit.key] = true
 			_cache_lock.unlock()
 			if not known: _make(path, fit.w, fit.h, fit.pads, fit.key, owner), false))
+
+
+## Queue, behind anything on screen now, the still pieces that page `screen` shows on its first
+## frame, at the size `fit` will give them in a window of `size`. `live` is the screen showing
+## now: its frames make the images and its end drops those not made. Needs the page's pack.
+static func warm_opening(screen: StringName, live: Node2D, size: Vector2, covered: bool) -> void:
+	if frame_locked or not WebPacks.enabled(): return
+	var pieces: Dictionary = _manifest_of(screen).get("pieces", {})
+	var page := layout_of(screen)
+	var viewport := live.get_viewport()
+	var placed := _page_transform(size, covered, viewport)
+	var px := placed.get_scale().x * viewport.get_final_transform().get_scale().x
+	var enlarged := px
+	if covered: enlarged *= _cover_factor(placed.affine_inverse() * Rect2(Vector2.ZERO, size))
+	var base := (PACK % screen).get_base_dir()
+	var shown := {}
+	var backdrop := {}
+	var leading := true  # still among the stage-covering clips at the bottom (`background_paths`)
+	for entry: Dictionary in page.nodes:
+		var path: String = entry.path
+		var parent: String = entry.parent
+		if parent == page.screen_root:
+			leading = leading and _covers_stage(entry)
+			backdrop[path] = leading
+		else:
+			backdrop[path] = backdrop.get(parent, false)
+		var track: Array = entry.get("track", [])
+		var on: bool = entry.effective_visible
+		if not track.is_empty():
+			# The state on the first frame (`_state` at index 0); none: not on the stage yet.
+			var state = track[0][1] if int(track[0][0]) <= 0 else null
+			on = state is Array and state.size() > 6 and bool(state[6])
+		shown[path] = on and shown.get(parent, true) and not entry.get("initially_hidden", false)
+		var piece: Dictionary = pieces.get(path, {})
+		var pixels: Array = piece.get("pixel_size", [])
+		if not shown[path] or entry.role != "piece" or pixels.size() != 2: continue
+		var file := WebPacks.path(base.path_join(piece.file))
+		if not FileAccess.file_exists(file): continue
+		_request(file, _fit(file, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]), Vector2(pixels[0], pixels[1]),
+			float(piece.scale), enlarged if covered and backdrop[path] else px), false, live.get_instance_id())
 
 
 ## Collect finished background tasks (each must be waited for once).

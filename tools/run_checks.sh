@@ -65,6 +65,16 @@ suites=(
 	"res://tests/state_image_check.gd|^PASS: [0-9]+ state image checks$"
 	"res://tests/session_file_check.gd|^PASS: [0-9]+ session file checks$"
 	"res://tests/case_runner_resume_check.gd|^PASS: [0-9]+ case runner resume checks$"
+	"res://tests/ai_batch_check.gd|^PASS ai batch"
+	"res://tests/atlas_data_check.gd|^PASS atlas_data_check"
+	"res://tests/board_art_check.gd|^PASS board art"
+	"res://tests/live_apply_check.gd|^PASS live apply"
+	"res://tests/next_level_flash_check.gd|^PASS: next_level_flash_check$"
+	"res://tests/playground_score_check.gd|^PASS: [0-9]+ playground score checks$|--fixed-fps 35"
+	"res://tests/swf_atlas_web_check.gd|^PASS: SwfAtlas non-Web"
+	"res://tests/transition_timing_check.gd|^PASS: transition timing probe$"
+	"res://tests/web_menu_ready_check.gd|^PASS web menu ready"
+	"res://tests/score_warm_check.gd|^PASS: [0-9]+ score warm checks$||^SKIP: score warm checks"
 	"res://tools/smoke_playthrough.gd|^PASS: smoke playthrough |--fixed-fps 35"
 )
 for suite in "${suites[@]}"; do

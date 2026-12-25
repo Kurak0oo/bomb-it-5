@@ -665,6 +665,9 @@ func _game_screen(recorded: bool) -> void:
 	if FileAccess.file_exists("res://scenes/swf/pause.json"):
 		game.swf_pause = true
 		if not game.pause_changed.is_connected(_pause_screen): game.pause_changed.connect(_pause_screen)
+	if swf.live_game:
+		cartoon.started.connect(WebPacks.active.prefetch_next.bind("score"))
+		cartoon.still.connect(_warm_score.bind(swf))
 	if loading != null:
 		var plan: Dictionary = loading.get_meta("controller").schedule()
 		# UI_reading is the UI container's second child while it shows: the HUD is `@0#0`.
@@ -796,6 +799,18 @@ static func _hud_path(game_swf: Node2D) -> String:
 			game_swf.set_meta("hud_path", entry.path)
 			return entry.path
 	return ""
+
+
+## Packed builds make art on the main thread. The end cartoon holds its last image for over two
+## seconds with the outcome decided, so the score screen's pack, tables and first images are
+## made ready under it, a few milliseconds a frame, instead of all at once when it closes. Not
+## sooner: the cartoon's own images would push these out of the cache. Whatever is not ready in
+## time is made on opening, as before.
+func _warm_score(swf: SwfScreen) -> void:
+	if not await WebPacks.active.stage("score"): return
+	if not is_instance_valid(swf) or swf != _game_swf or swf.get_parent() != screen: return
+	_prime_tables(swf, [&"score"])
+	SwfScreen.warm_opening(&"score", swf, screen.size, SafeArea.phone())
 
 
 func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:

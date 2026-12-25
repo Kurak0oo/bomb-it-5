@@ -20,6 +20,11 @@ const WebPacks = preload("res://scripts/web_packs.gd")
 ## The frames are the reference player's (original/screens/game/cartoons/,
 ## record_screen.py cartoons).
 
+## The cartoon is up: the round's outcome is decided and its three seconds start now.
+signal started
+## The cartoon shows its last image and holds it for the rest of the three seconds.
+signal still
+
 const CARTOONS := "res://original/screens/game/cartoons/cartoons.json"
 const ENDING_TICKS := 105.0
 
@@ -30,6 +35,8 @@ var _art: Dictionary = {}
 var _mc_path := ""
 var _cartoon_name := ""
 var _total_frames := 100
+## Ticks into the ending from which every frame shows the same image; -1 once announced.
+var _still_at := -1
 
 
 func _init(screen: Node2D, hud_path: String) -> void:
@@ -51,6 +58,9 @@ func update(snapshot: Dictionary) -> void:
 	if _mc_path == "": return
 	var elapsed := roundi(float(snapshot.get("ending_progress", 0.0)) * ENDING_TICKS)
 	_show(frame_at(elapsed, _total_frames))
+	if _still_at >= 0 and elapsed >= _still_at:
+		_still_at = -1
+		still.emit()
 
 
 ## The cartoon's node path while it shows, else "".
@@ -86,14 +96,20 @@ func setCartoon(cartoon_name: String) -> void:
 	# The tween skips frames: only those it shows are resampled, ahead of time.
 	var frames: Dictionary = clip.get("frames", {})
 	var shown := {}
+	var image := ""
+	_still_at = 0
 	for elapsed in int(ENDING_TICKS):
 		var frame := frame_at(elapsed, _total_frames)
+		var file: String = frames.get(str(frame), {}).get("file", "")
+		if file != image: _still_at = elapsed
+		image = file
 		if not shown.has(frame) and frames.has(str(frame)):
 			shown[frame] = true
 			_screen.prefetch(frames[str(frame)])
 	_screen.add_node({"path": _mc_path, "parent": _host, "stage_matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
 		"role": "piece", "kind": "movie_clip", "class": cartoon_name, "frame": 1})
 	_show(1)
+	started.emit()
 
 
 ## `GameEndCartoon.animationComplete`: the clip comes off the container.
