@@ -32,7 +32,7 @@ suites=(
 	"res://tests/looks_check.gd|^PASS: [0-9]+ looks checks$"
 	"res://tests/dress_up_check.gd|^PASS: [0-9]+ dress-up checks$"
 	"res://tests/dress_up_after_game_check.gd|^PASS: [0-9]+ dress-up after game checks$"
-	"res://tests/unlock_tip_outfit_check.gd|^PASS: [0-9]+ unlock tip outfit checks \([0-9]+ combinations\)$"
+	"res://tests/unlock_tip_outfit_check.gd|^PASS: [0-9]+ unlock tip outfit checks \([0-9]+ combinations\)$||^SKIP: unlock tip outfit checks"
 	"res://tests/kill_check.gd|^PASS: [0-9]+ kill checks$"
 	"res://tests/green_zone_check.gd|^PASS: [0-9]+ green zone checks$"
 	"res://tests/respawn_input_check.gd|^PASS: [0-9]+ respawn input checks$"

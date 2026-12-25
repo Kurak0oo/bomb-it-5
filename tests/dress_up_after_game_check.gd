@@ -113,7 +113,7 @@ func _check_round(plan: Dictionary) -> void:
 	if score == null: return
 	var controller = score.get_meta("controller")
 	if robot > 0:
-		_expect(_has_art(score, "p1head"),
+		_expect_art(_has_art(score, "p1head"),
 			"the score screen draws robot %d's SWF-rendered P1 head" % robot)
 	_expect(score.is_shown("UI_UNLOCK_TIP"), "robot %d's unlocks open the post-game tip" % robot)
 	await _check_tip(score, robot, "the unlock tip")
@@ -167,7 +167,7 @@ func _check_tip(score: Node2D, robot: int, where: String) -> void:
 			if String(rec.path).begins_with(full) and int(rec.get("shown_art", -1)) >= 0:
 				drawn = true
 				break
-		_expect(drawn, "%s draws robot %d's own clip art" % [where, robot])
+		_expect_art(drawn, "%s draws robot %d's own clip art" % [where, robot])
 		# The face layer differs per robot in the SWF (`head` on 1 and 3, the eye `hatMc` on 2):
 		# whichever one the reference capture has must be the tip clip's own layer, at the
 		# recorded frame.
@@ -286,7 +286,7 @@ func _check_end_screen(robot: int, id: StringName) -> void:
 	_expect(swf.get_frame("p1head") == robot + 1,
 		"%s shows robot %d's head (p1head frame %d)" % [id, robot, robot + 1])
 	if robot > 0:
-		_expect(_has_art(swf, "p1head"),
+		_expect_art(_has_art(swf, "p1head"),
 			"%s draws robot %d's SWF-rendered head" % [id, robot])
 	await _click(_find("back"))
 	await app.screen_opened()
@@ -502,6 +502,13 @@ func _click(control: Control) -> void:
 
 func _find(node_name: String) -> Node:
 	return app.find_child(node_name, true, false)
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _expect(condition: bool, label: String) -> void:

@@ -69,7 +69,7 @@ func _run() -> void:
 	_expect(snapshot.actors[&"human"].robot == 5, "the player plays the chosen robot")
 	_expect(snapshot.board_meta.skin == chosen_set, "the level uses the chosen arena")
 	_expect(app.screen != null and app.screen.get_child(0).screen_name == &"game", "the level shows on the generated gameplay screen")
-	_expect(not is_instance_valid(game.swf_board_view), "Cinema's board is its own art: no placeholder board")
+	_expect_art(not is_instance_valid(game.swf_board_view), "Cinema's board is its own art: no placeholder board")
 
 	for attempt in 3:
 		if attempt == 0: await _lose_level_with_cartoon(game)
@@ -413,6 +413,13 @@ func _find_text(text: String) -> Node:
 	for node in app.find_children("*", "", true, false):
 		if (node is Label or node is Button) and node.text == text and node.is_visible_in_tree(): return node
 	return null
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _expect(condition: bool, label: String) -> void:

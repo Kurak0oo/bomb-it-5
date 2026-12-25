@@ -53,7 +53,7 @@ $suites = @(
     @{ Script = 'res://tests/case_runner_resume_check.gd'; Success = '^PASS: \d+ case runner resume checks$' }
     @{ Script = 'res://tools/playthrough_check.gd'; Success = '^PASS: \d+ full-board playthrough checks ' }
     @{ Script = 'res://tests/touch_input_check.gd'; Success = '^PASS: \d+ touch input checks$' }
-    @{ Script = 'res://tests/unlock_tip_outfit_check.gd'; Success = '^PASS: \d+ unlock tip outfit checks \(\d+ combinations\)$' }
+    @{ Script = 'res://tests/unlock_tip_outfit_check.gd'; Success = '^PASS: \d+ unlock tip outfit checks \(\d+ combinations\)$'; Skip = '^SKIP: unlock tip outfit checks' }
     @{ Script = 'res://tests/playground_check.gd'; Success = '^PASS: \d+ playground checks$'; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/playground_features_check.gd'; Success = '^PASS: \d+ playground feature checks$'; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/unlock_tip_timeline_check.gd'; Success = '^PASS: \d+ unlock tip timeline checks$'; Args = @('--fixed-fps', '35') }

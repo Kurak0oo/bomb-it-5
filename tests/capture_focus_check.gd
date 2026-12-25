@@ -101,7 +101,7 @@ func _run() -> void:
 	for path: String in recorded:
 		if path.contains("/@0#8/@0#1/@0#5"): centre = path
 	var frames: Array = recorded.get(centre, [])
-	_expect(frames.size() >= 2 and frames[0] != frames[-1],
+	_expect_art(frames.size() >= 2 and frames[0] != frames[-1],
 		"the board's animated centre clip advanced over the stepped ticks")
 	SwfScreen.frame_locked = false
 	print("%s: %d capture focus checks" % ["PASS" if failures == 0 else "FAIL", checks])
@@ -132,6 +132,13 @@ func _board_art(detached: bool) -> String:
 	game.queue_free()
 	await process_frame
 	return out
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _expect(condition: bool, label: String) -> void:
