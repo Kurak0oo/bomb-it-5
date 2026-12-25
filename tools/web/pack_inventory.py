@@ -43,6 +43,18 @@ def inventory(source, work):
         name = path.parent.name
         root = game if game in path.parents else path.parent
         data = read(path)
+        if name == "modes":
+            # The mode's manifest is data. Flag and progress art is Green Zone's; the coin
+            # table is Pac-Man's. Arcade and Kill fetch neither.
+            art = images(root, data)
+            green_zone = images(root, {"flag": data.get("flag", {}), "progress": data.get("progress", {})})
+            pac_man = images(root, {"items": data.get("items", {})})
+            if green_zone & pac_man or green_zone | pac_man != art:
+                raise ValueError("modes manifest art is not partitioned by flag/progress/items")
+            groups[name] = {path}
+            groups["modes_green_zone_art"] = green_zone
+            groups["modes_pac_man_art"] = pac_man
+            continue
         if name == "character":
             # Frame 3 plays only after CharacterSelectUI.selectRobotIcon.
             for key, frames in list(data["frame_sequences"].items()):
@@ -61,10 +73,12 @@ def inventory(source, work):
     robots = art.pop("robots")
     groups["actors"] = images(game, art)
     parts = {}
+    robot_art = {}
     # Partition by the actual keys, including -1 for absent clothing layers.
     # A small index lets GameActors.resolve_look_key choose each clip before download.
     for cls, clip in robots.items():
         looks = clip.pop("looks")
+        robot_art.setdefault(int(cls.split("_")[1].lstrip("r")), set()).update(images(game, looks))
         clip["looks"] = dict.fromkeys(looks, {})
         for key, frames in looks.items():
             name = "look_" + cls.split("_")[1] + "_" + key.replace("|", "_")
@@ -80,6 +94,19 @@ def inventory(source, work):
         shared = {f for f in files if counts[f] > 1}
         files -= shared
         groups["actors" if name.startswith("look_") or name == "actors" else "common"].update(shared)
+    # Robot-only art shared between one robot's outfits moves out of actors into
+    # actors_r<N>: a round mounts the packs of its seated robots only. Art used by
+    # several robots, or by no robot, stays in actors.
+    owner_of = {}
+    for robot, paths in robot_art.items():
+        for path in paths:
+            owner_of.setdefault(path, set()).add(robot)
+    for path in sorted(groups["actors"]):
+        owners = owner_of.get(path)
+        if owners and len(owners) == 1:
+            groups["actors"].discard(path)
+            groups.setdefault("actors_r%d" % next(iter(owners)), set()).add(path)
+    assert "actors_r6" not in groups and "actors_r7" not in groups
     result = {}
     for name, files in groups.items():
         entries = {}

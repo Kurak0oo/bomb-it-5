@@ -178,6 +178,30 @@ static func looks_for(seats: Array, resolve: Callable) -> Array:
 	return names.keys()
 
 
+## Robot-only shared art packs the built manifest holds. Robot outfits are in
+## their look packs; robots 6 and 7 have no shared robot frames. web_pack_check verifies
+## this list against the built manifest.
+const ROBOT_ART := [0, 1, 2, 3, 4, 5]
+## Mode art packs: Green Zone's flag and progress, Pac-Man's coins. Arcade and Kill
+## need neither.
+const MODE_ART := {&"green_zone": "modes_green_zone_art", &"pac_man": "modes_pac_man_art"}
+
+
+## Every pack a round needs, from the seats and the mode. App._start_level uses the
+## same list to mount (prepare) and to test whether the round is already mounted.
+static func round_packs(seats: Array, mode: StringName, stage: StringName) -> Array:
+	var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
+	if MODE_ART.has(mode): packs.append(MODE_ART[mode])
+	if stage != &"cinema": packs.append(String(stage))
+	var seen := {}
+	for seat in seats:
+		var robot: int = int(seat.get("robot", 0))
+		if robot in ROBOT_ART and not seen.has(robot):
+			seen[robot] = true
+			packs.append("actors_r%d" % robot)
+	return packs
+
+
 func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	if busy: return false
 	busy = true

@@ -142,7 +142,8 @@ func flow() -> void:
 func coverage() -> void:
 	var roster := {"human":{"robot":0},"a":{"robot":1},"b":{"robot":2},"c":{"robot":3}}
 	var board := Board.new()
-	var packs := ["game", "actors", "items", "modes", "cartoons", "loading_map", "pause"]
+	# The round pack list comes from the seats and the mode (the same list App uses).
+	var packs := Packs.round_packs(roster.values(), &"arcade", &"cinema")
 	await Packs.active.prepare(packs, roster.values(), Actors.resolve_look_key)
 	board.actor_art = Packs.actors
 	var first := 0
@@ -150,13 +151,36 @@ func coverage() -> void:
 		first += int(manifest[name].bytes)
 	print("Birthday Party default first play packs ", first)
 	check(not files.has(GAME + "actors/actors.json"), "full actors table shipped")
-	for name in ["controls", "powerups", "settings", "menu", "pause", "score", "game_over", "game_win", "cartoons", "loading_map", "character", "game", "items", "modes", "title"]:
+	for name in ["controls", "powerups", "settings", "menu", "pause", "score", "game_over", "game_win", "cartoons",
+			"loading_map", "character", "game", "items", "modes", "title", "modes_green_zone_art", "modes_pac_man_art"]:
 		check(manifest.has(name), name)
 	for cls in Packs.actors.robots:
 		var clip: Dictionary = Packs.actors.robots[cls]
 		for key in clip.looks:
 			var name := "look_%s_%s" % [cls.get_slice("_", 1), key.replace("|", "_")]
 			check(files.get(GAME + "actors/" + name + ".json") == name, cls + key)
+	# Robot-only art: one pack per robot that has shared outfit frames, and only those.
+	var robot_packs := []
+	for name in manifest:
+		if name.begins_with("actors_r"):
+			robot_packs.append(int(name.substr(8)))
+			for file in manifest[name]["files"]:
+				check(file.ends_with(".png") and file.begins_with(GAME + "actors/robot-"), name + " " + file)
+	robot_packs.sort()
+	check(robot_packs == Packs.ROBOT_ART, "actors_r packs match ROBOT_ART: " + str(robot_packs))
+	# Mode art: the data manifest alone, Green Zone's flag and progress, Pac-Man's coins.
+	check(manifest["modes"]["files"] == [GAME + "modes/manifest.json"], "modes holds only the manifest")
+	check(manifest["modes_green_zone_art"]["files"].size() == 1086 and manifest["modes_pac_man_art"]["files"].size() == 22,
+		"mode art partition 1086 + 22")
+	for file in manifest["modes_green_zone_art"]["files"]:
+		check(file.ends_with(".png") and files.get(file) == "modes_green_zone_art", file)
+	for file in manifest["modes_pac_man_art"]["files"]:
+		check(file.ends_with(".png") and files.get(file) == "modes_pac_man_art", file)
+	check(Packs.round_packs([{"robot": 0}], &"arcade", &"cinema") == ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors", "actors_r0"], "arcade round packs")
+	check("modes_green_zone_art" in Packs.round_packs([{"robot": 2}], &"green_zone", &"cinema") and "modes_pac_man_art" not in Packs.round_packs([{"robot": 2}], &"green_zone", &"cinema"), "green zone art")
+	check("modes_pac_man_art" in Packs.round_packs([{"robot": 2}], &"pac_man", &"cinema") and "modes_green_zone_art" not in Packs.round_packs([{"robot": 2}], &"pac_man", &"cinema"), "pac-man art")
+	check("modes_green_zone_art" not in Packs.round_packs([{"robot": 2}], &"kill", &"cinema") and "modes_pac_man_art" not in Packs.round_packs([{"robot": 2}], &"kill", &"cinema"), "kill round art")
+	check(Packs.round_packs([{"robot": 6}, {"robot": 7}], &"arcade", &"zoo") [-1] == "zoo" and Packs.round_packs([{"robot": 6}, {"robot": 7}], &"arcade", &"zoo").count("actors_r6") == 0, "arena pack, no actors_r6/7")
 	for i in Actors.StageSets.ORDER.size():
 		var stage: StringName = Actors.StageSets.ORDER[i]
 		if stage != &"cinema": await Packs.active._mount(stage)
@@ -166,7 +190,8 @@ func coverage() -> void:
 		check(actors.prepare_round({"actors":roster}), "prepare")
 		var names := sink.files.keys()
 		names.sort()
-		var digest := "\n".join(names).sha256_text().left(16)
+		var digest := "
+".join(names).sha256_text().left(16)
 		check(digest == HASHES[i], digest)
 		for path in names:
 			check(files.has(GAME + path) and FileAccess.file_exists(GAME + path), path)
@@ -189,6 +214,71 @@ func coverage() -> void:
 				check_pngs(data, base, name if name.begins_with("look_") else "")
 	check_pngs(JSON.parse_string(FileAccess.get_file_as_string("res://scenes/swf/score_tip_art.json")),
 		"res://original/screens/score/")
+	# Every robot and every outfit draw: the packs chosen for its seat hold every
+	# picture the round names. Round packs' tables name game-relative files.
+	var tables := {}
+	var png_re := RegEx.new(); png_re.compile("[A-Za-z0-9_./-]+[.]png")
+	for name in manifest:
+		for file in manifest[name]["files"]:
+			# The modes manifest names each mode's own art; checked per mode below.
+			if file.ends_with(".json") and file.begins_with(GAME) and file != GAME + "modes/manifest.json" and files.get(file) == name:
+				tables[file] = png_re.search_all(FileAccess.get_file_as_string(file)).map(func(m): return m.get_string())
+	var modes_manifest: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GAME + "modes/manifest.json"))
+	var mode_refs := {}
+	var green := {}
+	refs_of(modes_manifest, "flag", green)
+	refs_of(modes_manifest, "progress", green)
+	mode_refs["green_zone"] = green.keys()
+	var coins := {}
+	refs_of(modes_manifest, "items", coins)
+	mode_refs["pac_man"] = coins.keys()
+	var checked := 0
+	for mode: StringName in [&"arcade", &"green_zone", &"pac_man"]:
+		for r in 8:
+			for b in 7:
+				for h in 7:
+					var seat := {"robot": r, "body": b, "hat": h}
+					var looks := Packs.looks_for([seat], Actors.resolve_look_key)
+					var chosen: Array = Packs.round_packs([seat], mode, &"cinema") + looks + ["common"]
+					var held := {}
+					var named := {}
+					for pack in chosen:
+						check(manifest.has(pack), "seat %s r%d %d|%d pack %s" % [mode, r, b, h, pack])
+						for file in manifest[pack]["files"]:
+							held[file] = true
+							if tables.has(file):
+								for ref in tables[file]: named[GAME + ref] = true
+					for ref in named:
+						check(held.has(ref), "seat %s r%d %d|%d names %s" % [mode, r, b, h, ref])
+					for pack in looks:
+						check(held.has(GAME + "actors/" + pack + ".json"), "seat r%d %d|%d table %s" % [r, b, h, pack])
+					if mode_refs.has(String(mode)):
+						for ref in mode_refs[String(mode)]:
+							check(held.has(GAME + ref), "seat %s r%d %d|%d mode art %s" % [mode, r, b, h, ref])
+					checked += 1
+	# A non-Cinema round's arena pack names its own art under its own screen folder.
+	for stage: String in ["birthday_party", "candy_factory", "luxury_stores", "magic_library", "zoo"]:
+		var arena: String = "res://original/screens/" + stage + "/"
+		var held := {}
+		for pack in Packs.round_packs([{"robot": 0}], &"arcade", StringName(stage)):
+			for file in manifest[pack]["files"]: held[file] = true
+		for ref in png_re.search_all(FileAccess.get_file_as_string(arena + "manifest.json")).map(func(m): return m.get_string()):
+			check(held.has(arena + ref), "arena %s names %s" % [stage, ref])
+	print("Robot/outfit seats checked ", checked)
+	check(checked == 3 * 8 * 7 * 7, "3 modes x 8 robots x 49 outfits")
+
+
+## PNG names under a modes manifest section ("flag"/"progress" for Green Zone, "items"
+## for Pac-Man), relative to the gameplay screen folder.
+func refs_of(value, section: String, out: Dictionary) -> void:
+	if section != "":
+		value = (value as Dictionary).get(section, {})
+	if value is Dictionary:
+		for key in value: refs_of(value[key], "", out)
+	elif value is Array:
+		for child in value: refs_of(child, "", out)
+	elif value is String and value.ends_with(".png"):
+		out[value] = true
 
 
 func check_pngs(value, base: String, look := "") -> void:
@@ -199,4 +289,5 @@ func check_pngs(value, base: String, look := "") -> void:
 	elif value is String and value.ends_with(".png"):
 		check(files.has(base + value), base + value)
 		if look != "":
-			check(files.get(base + value) in [look, "actors", "common"], look + " " + value)
+			var owner: String = files.get(base + value, "")
+			check(owner in [look, "actors", "common"] or owner.begins_with("actors_r"), look + " " + value)

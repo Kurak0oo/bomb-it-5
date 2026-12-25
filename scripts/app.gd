@@ -544,11 +544,14 @@ func _start_level() -> void:
 	game.map_loading = true
 	game.touch.reset()
 	if WebPacks.enabled():
-		var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
-		if game.stage_set != &"cinema": packs.append(String(game.stage_set))
 		var seats: Array = game.get_snapshot().actors.values()
+		# From the seats and the mode: shared packs, the mode's art, the arena's pack
+		# outside Cinema and each seated robot's own art pack.
+		var packs := WebPacks.round_packs(seats, session.mode, game.stage_set)
 		# UIManager.gamePlay / gameReStart: a mounted round starts loading on
-		# the accepted press. Never construct a board with an absent look pack.
+		# the accepted press. Never construct a board with an absent pack or look table.
+		# The same pack list prepare mounts is tested here, or a mode change in one
+		# session (Arcade to Green Zone) would skip the flag's art.
 		var mounted := func(id): return WebPacks.mounted.has(id)
 		if not packs.all(mounted) or not WebPacks.looks_for(seats, GameActors.resolve_look_key).all(mounted):
 			if not await WebPacks.active.prepare(packs, seats, GameActors.resolve_look_key): return
