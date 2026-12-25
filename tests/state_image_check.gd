@@ -284,6 +284,7 @@ func _run() -> void:
 	_test_resource_reference()
 	_test_runtime_resource_digests()
 	_test_shader_material()
+	_test_shader_material_untouched()
 	_test_digest_and_diff()
 	_test_freed_node()
 	_test_cycle()
@@ -997,6 +998,35 @@ func _test_shader_material() -> void:
 	_expect(is_equal_approx(float(material.get_shader_parameter("strength")), 0.75),
 		"shader: the captured parameter is restored")
 	sprite.free()
+
+
+## Taking or reading an image never changes the live material. Listing a ShaderMaterial's
+## properties makes the engine drop a Color given to a plain vec4 uniform (the glow of the
+## game's live text), so the playground's keyframe cleared the colour it was recording.
+func _test_shader_material_untouched() -> void:
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item;\nuniform vec4 glow = vec4(1.0);\n"
+	var red := Color(1, 0, 0, 1)
+	for deferred in [false, true]:
+		# The first material of a class met is the one whose list was read.
+		StateImage._property_cache.erase("ShaderMaterial")
+		var material := ShaderMaterial.new()
+		material.shader = shader
+		material.set_shader_parameter("glow", red)
+		var sprite := Sprite2D.new()
+		sprite.material = material
+		root.add_child(sprite)
+		var roots: Array[Node] = [sprite]
+		var image = StateImage.begin_deferred(roots, {}) if deferred else _capture(roots)
+		if deferred: image.finish()
+		var kind := "deferred" if deferred else "direct"
+		_expect(material.get_shader_parameter("glow") == red, "shader: a %s capture leaves the live colour" % kind)
+		image._token_resource(material, null)
+		_expect(material.get_shader_parameter("glow") == red, "shader: reading a material's token leaves it too (%s)" % kind)
+		material.set_shader_parameter("glow", Color.BLUE)
+		image.restore(0)
+		_expect(material.get_shader_parameter("glow") == red, "shader: the %s capture restores the colour" % kind)
+		sprite.free()
 
 
 ## Rule 11/12: separate but equal trees digest equal and diff empty; one changed property

@@ -3553,6 +3553,17 @@ func _static_names(script: Script, script_path: String) -> Dictionary:
 	return names
 
 
+## `object`'s property list, read without changing it. Listing a ShaderMaterial is not a read:
+## the engine replaces a parameter whose type is not the uniform's (a Color given to a plain
+## vec4) with the shader's default, so a blank material of the same shader is listed instead.
+static func _properties_of(object: Object) -> Array[Dictionary]:
+	if not object is ShaderMaterial: return object.get_property_list()
+	var blank := ShaderMaterial.new()
+	blank.shader = (object as ShaderMaterial).shader
+	if object.get_script() != null: blank.set_script(object.get_script())
+	return blank.get_property_list()
+
+
 func _property_cache_for(object: Object) -> Dictionary:
 	var node_class := String(object.get_class())
 	var script: Script = object.get_script() as Script
@@ -3578,7 +3589,7 @@ func _property_cache_for(object: Object) -> Dictionary:
 		if not setters.has(name):
 			getter_only[name] = true
 	var built := {"props": [], "vars": [], "getter_only": getter_only}
-	for property in object.get_property_list():
+	for property in _properties_of(object):
 		var usage := int(property.usage)
 		if usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
 			built.vars.append({"name": String(property.name), "usage": usage})
@@ -3853,7 +3864,7 @@ func _token_resource(resource: Resource, seen: Variant) -> String:
 			return "<cycle>"
 	seen.append(resource)
 	var parts: Array[String] = []
-	for property in resource.get_property_list():
+	for property in _properties_of(resource):
 		var name := str(property.name)
 		if name == "script" or name.begins_with("resource_"):
 			continue
