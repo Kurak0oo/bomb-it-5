@@ -77,7 +77,7 @@
   },
   {
    "godot_command": "settle congratulations",
-   "godot_note": "Godot cannot play the original round: it ends here as the last level won, with the final score the original's congratulations screen showed (App.settle_as_recorded); the score screen, its unlock tip and NEXT are then replayed with the same clicks."
+   "godot_note": "Godot cannot play the original round: it ends here as the last level won, with the final score the original's congratulations screen showed (RecordedPlay.settle); the score screen, its unlock tip and NEXT are then replayed with the same clicks."
   },
   {
    "fixture": {

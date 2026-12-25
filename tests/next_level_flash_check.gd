@@ -24,7 +24,7 @@ func _run() -> void:
 	await app.screen_opened()
 	await _press("level select->START", "start")
 	for won in [true, false]:
-		app._on_level_settled({"outcome": &"won" if won else &"lost", "result_score": 0,
+		app.settle_level({"outcome": &"won" if won else &"lost", "result_score": 0,
 			"actors": {&"human": {"lives": 3 if won else 2}},
 			"result_breakdown": {"kills": 0, "time": 0, "difficulty": 0}})
 		await process_frame

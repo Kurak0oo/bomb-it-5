@@ -16,7 +16,7 @@ func _initialize() -> void:
 	_bomb_events_keep_order_and_are_consumed_once()
 	_pause_stops_ticks_and_resume_starts_with_fresh_input()
 	_input_is_rejected_while_paused_or_for_unknown_actors()
-	_focus_loss_pauses_and_focus_return_requires_explicit_resume()
+	_pause_clears_input_and_waits_for_resume()
 	_invalid_elapsed_time_cannot_poison_the_clock()
 	_frame_driven_steps_at_most_once_per_frame()
 	await _attached_scheduler_is_driven_by_godot_frames()
@@ -143,22 +143,19 @@ func _input_is_rejected_while_paused_or_for_unknown_actors() -> void:
 		"rejected input does not leak into the resumed round")
 
 
-func _focus_loss_pauses_and_focus_return_requires_explicit_resume() -> void:
+func _pause_clears_input_and_waits_for_resume() -> void:
 	var scheduler := _new_scheduler([&"human"])
 	scheduler.set_direction(&"human", Vector2.UP)
 	scheduler.enqueue_bomb_event(&"human", &"down")
-	scheduler.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
-	_expect(scheduler.advance_time(1.0), {"paused": true, "ticks": []},
-		"Godot application focus loss automatically pauses gameplay")
-	_expect(scheduler.resume(), false, "gameplay cannot resume while the application lacks focus")
-	scheduler.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
-	_expect(scheduler.advance_time(1.0), {"paused": true, "ticks": []},
-		"focus return alone does not resume gameplay")
-	_expect(scheduler.resume(), true, "explicit resume works once application focus returns")
+	scheduler.pause()
+	_expect(scheduler.advance_time(1.0), {"paused": true, "ticks": []}, "a paused round does not tick")
+	_expect(scheduler.resume(), true, "it goes on when it is resumed")
 	_expect(scheduler.advance_time(1.0 / 35.0), {"paused": false, "ticks": [
 		{"accepted": true, "tick": 1, "commands": [
 			{"actor_id": &"human", "direction": Vector2.ZERO, "bomb_events": []}]}]},
-		"focus pause clears input and does not build catch-up debt")
+		"a pause clears input and does not build catch-up debt")
+	scheduler.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	_expect(scheduler.advance_time(1.0 / 35.0).paused, false, "leaving the app is the game's to answer, not the clock's")
 
 
 func _invalid_elapsed_time_cannot_poison_the_clock() -> void:

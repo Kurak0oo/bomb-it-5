@@ -7,6 +7,7 @@ extends Control
 ## screens with their recorded final score).
 
 const WebPacks = preload("res://scripts/web_packs.gd")
+const WebPage = preload("res://scripts/web_page.gd")
 const Game = preload("res://scripts/game.gd")
 const Session = preload("res://scripts/session.gd")
 const Modes = preload("res://scripts/simulation/modes/modes.gd")
@@ -94,17 +95,14 @@ var _message: Label
 var screen_layout_override := 0
 var _layout: StringName = &""
 var _art := false
-## The comparison loop's recorded round (`round_as_recorded`): the next level starts on it.
+## The comparison loop's recorded round (scripts/dev/recorded_play.gd): the next level starts
+## on it.
 var recorded_round: Dictionary = {}
 ## The game mode whose recorded round (`board.rounds["<set>/<mode>"]`) the current level
 ## started on.
 var _recorded_mode: StringName = &""
 ## The generated gameplay screen of the current round (its pause screen goes over it).
 var _game_swf: Node2D
-## Whether the current round's robots are made (`firstMapLoadOver`, see `_game_screen`): a
-## member, not a lambda local, so the playground history captures it (a Callable's captured
-## locals are opaque to the state image).
-var _robots_made := {"done": true}
 
 
 func _ready() -> void:
@@ -138,20 +136,10 @@ func _ready() -> void:
 	TouchControls.apply_settings(store.stick_size, store.bomb_size, store.control_opacity)
 	add_child(audio)
 	Quality.apply(get_viewport())
+	WebPage.watch()
 	var args := OS.get_cmdline_user_args()
 	if "--screen" in args and args.find("--screen") + 1 < args.size():
-		# Development launch: one generated original screen on its own, for review.
-		var id := StringName(args[args.find("--screen") + 1])
-		if id == &"score":
-			# With the points, title and settings of a recorded capture (`--capture`).
-			var at := args.find("--capture")
-			_review_score(args[at + 1] if at >= 0 and at + 1 < args.size() else "win-score")
-			return
-		if id in [&"game_over", &"game_win"]:
-			_review_end(id)
-			return
-		var timeline = SwfScreen.layout_of(id).get("timeline")
-		_swf_page(id, int(timeline.opened_frame) if timeline is Dictionary else 0)
+		load("res://scripts/dev/recorded_play.gd").new(self).launch(args)
 	else:
 		show_title()
 
@@ -525,38 +513,6 @@ func start_session() -> void:
 	_start_level()
 
 
-## The comparison loop only (tools/compare/godot_capture.gd `round CAPTURE`): Godot does
-## not reproduce the original's `Math.random` draws before the map, so the next level starts
-## on the round the gameplay screen's capture CAPTURE recorded (its board, its robots),
-## from that screen's layout (scenes/swf/game.json `board`, tools/convert/layout.py): the
-## screen's own capture, or another recorded round (`board.rounds["<set>/<mode>"]`, its
-## fields over `board`).
-func round_as_recorded(capture: String) -> void:
-	var screen_layout := SwfScreen.layout_of(&"game")
-	var golden := String(screen_layout.source.golden)
-	recorded_round = screen_layout.board.duplicate()
-	recorded_round.erase("rounds")
-	if not golden.ends_with("/%s.json" % capture):
-		var entry := {}
-		for key in screen_layout.board.get("rounds", {}):
-			var candidate: Dictionary = screen_layout.board.rounds[key]
-			if String(candidate.golden).ends_with("/%s.json" % capture):
-				entry = candidate
-				break
-		if entry.is_empty():
-			push_error("the gameplay screen has no board from capture %s" % capture)
-			recorded_round = {}
-			return
-		recorded_round.merge(entry, true)
-		recorded_round.set = entry.set
-		recorded_round.mode = entry.mode
-		golden = entry.golden
-	# Where the original's Math.random stood then (tools/compare/round_draws.py).
-	var draws := golden.get_base_dir().path_join("math_random.json")
-	if FileAccess.file_exists("res://" + draws):
-		recorded_round.math_random = JSON.parse_string(FileAccess.get_file_as_string("res://" + draws))
-
-
 func _start_level() -> void:
 	# Freeze the outgoing page through WebPacks.prepare and LoadingMapUI's opening
 	# delay. It must stop accepting input as soon as START, NEXT or RETRY is pressed.
@@ -582,7 +538,7 @@ func _start_level() -> void:
 	var recorded := not recorded_round.is_empty()
 	_recorded_mode = StringName(recorded_round.get("mode", ""))
 	game.math_random = math_random
-	game.recorded_board = recorded_round
+	game.board_source = recorded_round.get("board_source", Callable())
 	recorded_round = {}
 	game.play_level()
 	game.map_loading = true
@@ -612,7 +568,7 @@ func _game_screen(recorded: bool) -> void:
 	var previous := screen
 	screen = null  # Keep the frozen page until UIManager.loadingMap opens.
 	var swf := _swf_page(&"game")
-	swf.live_game = WebPacks.enabled() and not SwfScreen.frame_locked and not recorded
+	swf.live_game = SwfScreen.packed_live() and not recorded
 	var board_layout: Dictionary = swf.layout.board
 	if SafeArea.phone(): _phone_fit(swf)
 	var board := GameBoard.new(swf, board_layout, game.stage_set, _recorded_mode if recorded else &"")
@@ -651,22 +607,21 @@ func _game_screen(recorded: bool) -> void:
 	var cartoon := GameEndCartoon.new(swf, _hud_path(swf))
 	swf.set_meta("end_cartoon", cartoon)
 	# Under the map-loading screen the robots and their counters wait for `firstMapLoadOver`.
-	_robots_made = {"done": loading == null}
 	if loading == null:
 		game.map_loading = false
 		board.map_load_over(game.get_snapshot())
 		actors.update(game.get_snapshot())
 	game.attach_swf(swf.node_for(board_layout.container), board.view_transform(GameView.ORIGIN, GameView.PITCH),
-		func(snapshot: Dictionary):
-			if not _robots_made.done: return
+		func(snapshot: Dictionary, between: float):
+			if game.map_loading: return
 			board.update(snapshot)
 			actors.update(snapshot)
+			actors.draw_between(between)
 			hud.present(snapshot)
 			cartoon.update(snapshot), not own_art, swf.node_for(board_layout.rows[0]))
 	game.start_delay = int(board.set_data.round_start_after_input)
 	_game_swf = swf
 	if FileAccess.file_exists("res://scenes/swf/pause.json"):
-		game.swf_pause = true
 		if not game.pause_changed.is_connected(_pause_screen): game.pause_changed.connect(_pause_screen)
 	if swf.live_game:
 		cartoon.started.connect(WebPacks.active.prefetch_next.bind("score"))
@@ -687,8 +642,7 @@ func _game_screen(recorded: bool) -> void:
 					# `MapMaster.createRow`: `mapProgress(row / MAP_HEIGHT)`, then the row.
 					cover.map_progress(float(row) / float(plan.rows.size()))
 					board.show_row(int(row))
-			if t >= plan.robots and not _robots_made.done:
-				_robots_made.done = true
+			if t >= plan.robots and game.map_loading:
 				# `firstMapLoadOver`: the mode's `mapLoadOver` (the flag), then the robots.
 				board.map_load_over(game.get_snapshot())
 				actors.update(game.get_snapshot())
@@ -819,23 +773,26 @@ func _warm_next(swf, id: StringName, wait := 2) -> void:
 	_prime_tables(swf, [id], func(): SwfScreen.warm_opening(id, swf, screen.size, SafeArea.phone()))
 
 
+## The round is over and the session has settled it (`Game.advance_time`).
 func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:
 	# `GameEndCartoon.animationComplete` takes the cartoon off before the result handler runs.
 	if is_instance_valid(_game_swf) and _game_swf.has_meta("end_cartoon"):
 		_game_swf.get_meta("end_cartoon").animationComplete()
-	var outcome: StringName = snapshot.outcome
-	var won: bool = outcome == &"won" or (outcome == &"timeout" and session.mode == &"arcade" and Fidelity.timeout_wins())
-	var result: int = session.settle(&"won" if won else &"lost", snapshot.result_score,
-		snapshot.actors[&"human"].lives)
 	_last_snapshot = snapshot
 	# `AbstractGameMode.loseHandler` / `winHandler`: the score screen for every result
 	# (`onePScore`, which also unlocks the looks the total reached); after the last heart
 	# `gameOver(GAME_OVER)` replaces it at once, so the Game Over screen takes the delay.
-	if result == Session.Result.GAME_OVER:
+	if session.last_result == Session.Result.GAME_OVER:
 		await show_score(snapshot)
 		show_end(false, delay)
 	else:
 		show_score(snapshot, delay)
+
+
+## A result without a round (recorded captures, checks): settled, then shown as a round's.
+func settle_level(snapshot: Dictionary, delay := 0) -> void:
+	session.settle(snapshot.outcome, snapshot.result_score, snapshot.actors[&"human"].lives)
+	_on_level_settled(snapshot, delay)
 
 
 ## `OnePScoreUI` (UI_LEVEL_COMPLETED_ONEP), ported: the level's points, NEXT or RESTART
@@ -851,113 +808,6 @@ func show_score(snapshot: Dictionary, delay := 0) -> void:
 	swf.present_opening()
 	_prime_tables.call_deferred(swf, [&"loading_map", &"game", &"pause"])
 	_warm_next.call_deferred(swf, &"loading_map")
-
-
-## The comparison loop (tools/compare/godot_capture.gd `settle`) and `--screen score` only.
-## Godot cannot replay the original's round, so the round ends with the points the
-## original's score screen showed at a recorded capture (its golden: the TextFields `kill`,
-## `time`, `difficulity` and `levelScore`, and levelTitle's frame, 1 complete or 2 failed),
-## through the app's own round-end path. Hearts are not on the screen: a failed level with
-## RESTART showing keeps the session's. With `frames_to_capture`, the screen opens so that
-## when the capture is taken it is as far into its timeline as the original's was
-## (`capture_index_of`, matched by tools/convert/layout.py).
-func settle_as_recorded(golden: Dictionary, capture: String, frames_to_capture := -1,
-		phases_override: Dictionary = {}) -> void:
-	var end := _end_screen_of(golden)
-	if end != &"":
-		_settle_end_as_recorded(golden, capture, end, frames_to_capture, phases_override)
-		return
-	var screen_layout := SwfScreen.layout_of(&"score")
-	var root: String = screen_layout.screen_root
-	var shown := {}
-	for node: Dictionary in golden.nodes:
-		if String(node.path).begins_with(root + "/"): shown[String(node.path).substr(root.length() + 1)] = node
-	var points := func(field: String) -> int: return String(shown.get(field, {}).get("text", "0")).to_int()
-	var won: bool = int(shown.get("title", {}).get("frame", 1)) == 1
-	var lives: int = session.lives if won or bool(shown.get("restartBtn", {}).get("effective_visible", false)) else 0
-	var delay := 0
-	if frames_to_capture >= 0:
-		var phases: Dictionary = phases_override if not phases_override.is_empty() \
-			else screen_layout.get("timeline", {}).get("capture_index_of", {})
-		delay = frames_to_capture - int(phases.get(capture, 0))
-	_end_game()
-	_on_level_settled({"outcome": &"won" if won else &"lost", "result_score": points.call("levelScore"),
-		"actors": {&"human": {"lives": lives}},
-		"result_breakdown": {"kills": points.call("kill"), "time": points.call("time"),
-			"difficulty": points.call("difficulity")}}, delay)
-
-
-## `--screen score [--capture NAME]`: the score screen as the original showed it at a
-## capture of the results case, with that capture's settings: "LEVEL n / m" from the title,
-## the difficulty from `bonus_txt`'s frame, the robot from `p1head`'s (the inverse of
-## `PlayerScoreUI.initData` and `OnePScoreUI.initData`) and the earlier levels' points
-## (`total` less `levelScore`). Unlocks come from the player's own save.
-func _review_score(capture: String) -> void:
-	var golden: Dictionary = GoldenFile.load_json("res://tests/goldens/results/%s.json" % capture)
-	var root: String = SwfScreen.layout_of(&"score").screen_root
-	var title := RegEx.create_from_string("(\\d+) / (\\d+)")
-	var level := 1
-	var earlier := 0
-	for node: Dictionary in golden.nodes:
-		var relative := String(node.path).trim_prefix(root + "/")
-		var found: RegExMatch = title.search(String(node.get("text", ""))) if relative.begins_with("title/") else null
-		if found != null:
-			level = found.get_string(1).to_int()
-			session.levels = found.get_string(2).to_int()
-		elif relative == "bonus_txt": session.difficulty = [&"easy", &"normal", &"hard"][int(node.frame) - 1]
-		elif relative == "p1head": session.robot = int(node.frame) - 1
-		elif relative == "total": earlier += String(node.text).to_int()
-		elif relative == "levelScore": earlier -= String(node.text).to_int()
-	session.begin()
-	session.level = level
-	session.total_score = earlier  # the levels before this one
-	settle_as_recorded(golden, capture)
-
-
-## The end screen (`game_over`, `game_win`) whose root clip a golden shows, or none.
-func _end_screen_of(golden: Dictionary) -> StringName:
-	var classes := {"UI_GAMEOVERONEP": &"game_over", "UI_CONGRATULATIONSONEP": &"game_win"}
-	for node: Dictionary in golden.nodes:
-		if classes.has(String(node.get("class", ""))): return classes[String(node.class)]
-	return &""
-
-
-## `settle_as_recorded` for a capture of an end screen. The original's screen shows only
-## the final score (`score`, the score screen's `total`): the round ends as the last level
-## won (`game_win`, as the session's last level) or with the last heart spent
-## (`game_over`), with the points that make the session total that score. Game Over opens
-## from the round's end, so it takes the capture's timeline index as the score screen
-## does; the congratulations screen opens later, from NEXT on the score screen.
-func _settle_end_as_recorded(golden: Dictionary, capture: String, end: StringName,
-		frames_to_capture := -1, phases_override: Dictionary = {}) -> void:
-	var screen_layout := SwfScreen.layout_of(end)
-	var root: String = screen_layout.screen_root
-	var final := 0
-	for node: Dictionary in golden.nodes:
-		if String(node.path) == root + "/score": final = String(node.get("text", "0")).to_int()
-	var won := end == &"game_win"
-	if won: session.level = session.levels
-	var delay := 0
-	if frames_to_capture >= 0 and not won:
-		var phases: Dictionary = phases_override if not phases_override.is_empty() \
-			else screen_layout.get("timeline", {}).get("capture_index_of", {})
-		delay = frames_to_capture - int(phases.get(capture, 0))
-	_end_game()
-	_on_level_settled({"outcome": &"won" if won else &"lost", "result_score": final - session.total_score,
-		"actors": {&"human": {"lives": session.lives if won else 0}}, "result_breakdown": {}}, delay)
-
-
-## `--screen game_over` / `--screen game_win`: the end screen with its recorded capture's
-## final score and robot (`p1head`'s frame, the inverse of `OnePGameOverUI.initData`).
-func _review_end(id: StringName) -> void:
-	var source: String = SwfScreen.layout_of(id).source.golden
-	var golden: Dictionary = GoldenFile.load_json("res://" + source)
-	var root: String = SwfScreen.layout_of(id).screen_root
-	for node: Dictionary in golden.nodes:
-		if String(node.path) == root + "/p1head": session.robot = int(node.frame) - 1
-	session.begin()
-	settle_as_recorded(golden, source.get_file().get_basename())
-	if id == &"game_win": show_end(true)
 
 
 func _continue() -> void:

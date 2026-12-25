@@ -228,6 +228,11 @@ func _use_actor_art() -> bool:
 	return not _art.is_empty()
 
 
+## What the last step moved (`draw_between`), and the farthest a step moves anything, in cells.
+var _moving: Array = []
+const FARTHEST_STEP := 1.5
+
+
 ## Every snapshot; the clips advance once per tick.
 func update(snapshot: Dictionary) -> void:
 	# A parse the loading gate stopped waiting for may still finish: take its art and redraw
@@ -266,10 +271,29 @@ func update(snapshot: Dictionary) -> void:
 		var direction = command.get("release_direction", Vector2.ZERO)
 		if direction is Vector2 and direction != Vector2.ZERO: released[command.actor_id] = direction
 	if not released.is_empty(): _release_step = released
+	# (Before the step: it may carry a node over to another row.)
+	for view: Dictionary in _moving:
+		if not view.item.is_empty(): _screen.shift_node(view.item.path, Vector2.ZERO)
+	for view: Dictionary in _movers(): view.from = view.position
 	for step in tick - _tick:
 		_now = _tick + step + 1
 		_step(snapshot, step == tick - _tick - 1)
 	_tick = tick
+	_moving = _movers().filter(func(view: Dictionary) -> bool: return view.has("from") and view.from != view.position)
+
+
+func _movers() -> Array:
+	return _robots.values() + _bombs + _shots.values() + _items.values()
+
+
+## Drawing between steps (#79): what moved in the last step is drawn `between` (0 to 1) of the
+## way there, so a 60 Hz display does not show 35 jumps a second. Only the drawing moves; a
+## jump (portal, respawn) is shown at once.
+func draw_between(between: float) -> void:
+	for view: Dictionary in _moving:
+		if view.item.is_empty(): continue
+		var back: Vector2 = view.from - view.position
+		_screen.shift_node(view.item.path, back * (1.0 - between) * GRID_WIDTH if back.length() <= FARTHEST_STEP else Vector2.ZERO)
 
 
 func _create_robots(snapshot: Dictionary) -> bool:

@@ -114,8 +114,8 @@ func flow() -> void:
 		app.start_session()
 		for frame in 1600:
 			await process_frame
-			if app.current == &"playing" and app.game.stage_set == stage and not Packs.active.busy and app._robots_made.done and app.game.state.tick > 3: break
-		check(app.game.stage_set == stage and app.game.state.tick > 0 and app._robots_made.done, "round " + stage)
+			if app.current == &"playing" and app.game.stage_set == stage and not Packs.active.busy and not app.game.map_loading and app.game.state.tick > 3: break
+		check(app.game.stage_set == stage and app.game.state.tick > 0 and not app.game.map_loading, "round " + stage)
 		check(app._game_swf.get_meta("board").has_art(), "board")
 		print("Mounted round ", stage, " tick ", app.game.state.tick)
 		app._pause_screen(true)

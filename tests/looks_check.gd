@@ -47,7 +47,7 @@ func _run() -> void:
 		"a fresh save shows every look locked")
 	await _click(_find("startBtn"))
 	app.game.set_process(false)
-	app._on_level_settled({"outcome": &"won", "result_score": 7300, "actors": {&"human": {"lives": 3}},
+	app.settle_level({"outcome": &"won", "result_score": 7300, "actors": {&"human": {"lives": 3}},
 		"result_breakdown": {"kills": 0, "time": 5300, "difficulty": 2000}})
 	await process_frame
 	var score = app.screen.get_child(0)
@@ -115,7 +115,7 @@ func _run() -> void:
 	# which unlocks) before UIManager.gameOver replaces it with Game Over.
 	await _click(_find("startBtn"))
 	app.game.set_process(false)
-	app._on_level_settled({"outcome": &"lost", "result_score": 2600, "actors": {&"human": {"lives": 0}},
+	app.settle_level({"outcome": &"lost", "result_score": 2600, "actors": {&"human": {"lives": 0}},
 		"result_breakdown": {}})
 	await process_frame
 	_expect(app.current == &"game_over" and app.screen.get_child(0).get_text("score") == "2600",

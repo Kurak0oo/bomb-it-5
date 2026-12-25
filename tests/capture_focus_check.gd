@@ -88,15 +88,14 @@ func _run() -> void:
 		"twenty stepped frames advance twenty ticks across a focus change")
 	scene.queue_free()
 	await process_frame
-	# Keeping the scheduler out of the tree must not shift the clock that drives the board's
-	# animated clips (`GameBoard._portals`: the Cinema centre's film). Run the same round with
-	# and without the detached scheduler and compare every art frame the board shows over 20
-	# ticks.
-	var detached := await _board_art(true)
-	var attached := await _board_art(false)
-	_expect(detached == attached,
-		"board clips advance identically with the scheduler detached or in the tree")
-	var recorded: Dictionary = JSON.parse_string(detached)
+	# A round made under the capture's frame lock runs on the same clock as a live one: compare
+	# every art frame the board shows over 20 ticks (`GameBoard._portals`: the Cinema centre's
+	# film).
+	var locked := await _board_art(true)
+	var live := await _board_art(false)
+	_expect(locked == live,
+		"board clips advance identically in a captured and a live round")
+	var recorded: Dictionary = JSON.parse_string(locked)
 	var centre := ""
 	for path: String in recorded:
 		if path.contains("/@0#8/@0#1/@0#5"): centre = path
@@ -108,17 +107,15 @@ func _run() -> void:
 	quit(0 if failures == 0 else 1)
 
 
-## The board's art sequence for one round, with the scheduler detached (`frame_locked`) or
-## in the tree. Both runs use the same practice round and step the host's `advance_time`, so
-## the only difference is where the scheduler lives.
-func _board_art(detached: bool) -> String:
-	SwfScreen.frame_locked = detached
+## The board's art sequence for one practice round made frame-locked or live.
+func _board_art(locked: bool) -> String:
+	SwfScreen.frame_locked = locked
 	var game := Game.new()
 	root.add_child(game)
 	await process_frame
 	game.set_process(false)
 	game.start_session(true, 42)
-	# The board itself runs frame-locked in both runs; only the scheduler attachment differs.
+	# The board itself runs frame-locked in both.
 	SwfScreen.frame_locked = true
 	var screen := BoardScreen.new()
 	var layout: Dictionary = SwfScreen.layout_of(&"game")

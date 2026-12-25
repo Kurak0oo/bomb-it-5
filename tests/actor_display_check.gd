@@ -67,6 +67,9 @@ class FakeScreen extends Node2D:
 	func move_node(_path: String, _stage_matrix: Array) -> void:
 		pass
 
+	func shift_node(_path: String, _by: Vector2) -> void:
+		pass
+
 	func set_node_offset(path: String, offset: Color) -> void:
 		if recs.has(path): recs[path].color_offset = offset
 

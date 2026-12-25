@@ -154,7 +154,7 @@ static func _feature_kind(instance: String) -> StringName:
 ## scenes/swf/game.json, from tools/convert/layout.py): the template it was rolled from with
 ## the soft blocks the original rolled and every box's art choice, read back from its
 ## `_brick5` frame through `MapMaster.createRow`'s frame rules (`StageSets` begin_num and
-## fixed_prop_num). The comparison loop can start its round on it (`App.round_as_recorded`),
+## fixed_prop_num). The comparison loop can start its round on it (`RecordedPlay.start_round`),
 ## for a recording whose draws Godot does not replay.
 static func recorded(name: String, boxes: Array) -> Dictionary:
 	var layout: Dictionary = all()[name]

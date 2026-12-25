@@ -339,6 +339,7 @@ func _ai_source_item_targeting() -> void:
 	_start({&"human": {"cell": Vector2i(12, 12)}, &"ai": {"cell": Vector2i(3, 3)}},
 		{"movement": true, "drops": true, "pickups": {Vector2i(3, 4): &"speed", Vector2i(5, 3): &"capacity"}})
 	ai = AI.new(42)
+	ai.keep_observations = true
 	scheduler.set_controller(&"ai", func(): return ai.command(simulation.snapshot(), &"ai"))
 	var state := _step(4)
 	_expect(state.get("controller_observations", {}).has(&"ai"), "real round result exposes copied AI decision observations")
@@ -358,6 +359,7 @@ func _ai_random_item_and_cost() -> void:
 	_start({&"human": {"cell": Vector2i(12, 12)}, &"ai": {"cell": Vector2i(3, 8)}},
 		{"pickups": {Vector2i(4, 7): &"capacity", Vector2i(5, 9): &"power"}}, board)
 	ai = AI.new(42, [0.99, 0.99, 0.1, 0.7361214081756771])
+	ai.keep_observations = true
 	scheduler.set_controller(&"ai", func(): return ai.command(simulation.snapshot(), &"ai"))
 	var state := _step(4)
 	var observed: Dictionary = state.controller_observations[&"ai"]
@@ -369,6 +371,7 @@ func _ai_upward_danger() -> void:
 	_start({&"human": {"cell": Vector2i(3, 8)}, &"ai": {"cell": Vector2i(8, 8)}}, {})
 	_step(1, {}, {&"human": [&"down"]})
 	ai = AI.new(42)
+	ai.keep_observations = true
 	scheduler.set_controller(&"ai", func(): return ai.command(simulation.snapshot(), &"ai"))
 	var state := _step(40)
 	var perception: Dictionary = state.controller_observations[&"ai"].perception
@@ -388,6 +391,7 @@ func _ai_equipment_actions() -> void:
 		draws.resize(300)
 		draws.fill(0.04)
 		ai = AI.new(42, draws)
+		ai.keep_observations = true
 		scheduler.set_controller(&"ai", func(): return ai.command(simulation.snapshot(), &"ai"))
 		var used := false
 		var state: Dictionary = {}
@@ -498,6 +502,7 @@ func _ai_perception_rotation() -> void:
 	_start({&"human": {"cell": Vector2i(9, 5), "protected_until": 1000},
 		&"a": {"cell": Vector2i(3, 3)}, &"b": {"cell": Vector2i(4, 3)}, &"c": {"cell": Vector2i(5, 3)}}, {})
 	ai = AI.new(42)
+	ai.keep_observations = true
 	for id in [&"a", &"b", &"c"]:
 		scheduler.set_controller(id, _produce_ai.bind(id))
 	_step(15)

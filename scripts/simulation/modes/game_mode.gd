@@ -88,6 +88,11 @@ func judge(_round: RefCounted, _judgment_ready: bool, _tick: int) -> StringName:
 	return &""
 
 
+## Whether the settled outcome completes the level.
+func completes(outcome: StringName) -> bool:
+	return outcome == &"won"
+
+
 ## Level score settled after the ending cartoon; also spends a retry heart on loss.
 func settle(_round: RefCounted, _outcome: StringName, _gameplay_end_tick: int) -> int:
 	return 0

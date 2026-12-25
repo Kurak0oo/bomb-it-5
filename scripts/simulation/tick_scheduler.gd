@@ -14,7 +14,6 @@ var _tick_credit: float = 0.0
 var _directions: Dictionary = {}
 var _bomb_queues: Dictionary = {}
 var _paused: bool = false
-var _focused: bool = true
 var _controllers: Dictionary = {}
 var _pending_controllers: Dictionary = {}
 ## The original engine (Q13/Q14): logic steps from drawn frames, at most one step per frame,
@@ -57,7 +56,7 @@ func pause() -> void:
 
 
 func resume() -> bool:
-	if not _paused or not _focused:
+	if not _paused:
 		return false
 	_clear_input_and_time()
 	_paused = false
@@ -93,8 +92,8 @@ func advance_time(elapsed_seconds: float) -> Dictionary:
 		var observations := {}
 		for actor_id in _pending_controllers:
 			if _pending_controllers[actor_id].has("observation"):
-				observations[actor_id] = _pending_controllers[actor_id].observation.duplicate(true)
-		if not observations.is_empty(): result.controller_observations = observations
+				observations[actor_id] = _pending_controllers[actor_id].observation
+		if not observations.is_empty(): result.controller_observations = observations.duplicate(true)
 		for actor_id in _actor_ids:
 			_bomb_queues[actor_id].acknowledge(captures[actor_id].token, result.accepted)
 		if result.accepted:
@@ -111,14 +110,6 @@ func interpolation() -> float:
 
 func _process(delta: float) -> void:
 	advance_time(delta)
-
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		_focused = false
-		pause()
-	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
-		_focused = true
 
 
 func _clear_input_and_time() -> void:

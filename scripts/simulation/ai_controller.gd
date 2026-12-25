@@ -22,6 +22,10 @@ var _areas := {}
 const REGIONS := {&"A": [0, 10, 0, 9], &"B": [0, 10, 5, 14], &"C": [6, 16, 0, 9], &"D": [6, 16, 5, 14]}
 
 
+## Checks only: each command also carries what the robot saw and chose.
+var keep_observations := false
+
+
 func _init(seed_value: int = 5, random_draws: Array = [], ai_profile: Dictionary = {}) -> void:
 	_rng.seed = seed_value
 	_draws = random_draws.duplicate()
@@ -58,13 +62,13 @@ func command(state: Dictionary, id: StringName) -> Dictionary:
 	if ready_to_think: memory.perception = Perception.observe(state, id, _node_costs, profile.find_range, _attack_all())
 	_run_pending(state, id, memory, output, ready_to_think)
 	if not output.bomb_events.is_empty():
-		output.observation = _observation(memory, false)
+		if keep_observations: output.observation = _observation(memory, false)
 		return output
 	if actor.transit_until > 0 or actor.busy_until > state.tick:
 		memory.route = []
 		memory.orientations = 0
 		memory.complete = true
-		output.observation = _observation(memory, false)
+		if keep_observations: output.observation = _observation(memory, false)
 		return output
 	if not memory.complete and state.tick >= memory.timer: _cancel(memory)
 	if id == _selected:
@@ -81,7 +85,7 @@ func command(state: Dictionary, id: StringName) -> Dictionary:
 		_defend(state, id, memory, output, ready_to_think)
 	else:
 		_follow(state, id, memory, output)
-	output.observation = _observation(memory, id == _selected)
+	if keep_observations: output.observation = _observation(memory, id == _selected)
 	return output
 
 

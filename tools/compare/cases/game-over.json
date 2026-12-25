@@ -71,7 +71,7 @@
   },
   {
    "godot_command": "settle game-over",
-   "godot_note": "Godot cannot play the original's three rounds: the first ends here with no hearts left and the final score the original's Game Over screen showed at game-over (App.settle_as_recorded), through the app's own round-end path, and the screen opens as far into its timeline at the capture as the original's was."
+   "godot_note": "Godot cannot play the original's three rounds: the first ends here with no hearts left and the final score the original's Game Over screen showed at game-over (RecordedPlay.settle), through the app's own round-end path, and the screen opens as far into its timeline at the capture as the original's was."
   },
   {
    "fixture": {

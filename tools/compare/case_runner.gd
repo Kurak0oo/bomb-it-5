@@ -27,13 +27,14 @@ extends RefCounted
 ## the original's round, so the app ends the current round with the points the original
 ## showed at CAPTURE (its golden) and opens the score screen so that, when CAPTURE is
 ## taken, the screen is as far into its timeline as the original's was
-## (`App.settle_as_recorded`). `round CAPTURE` starts the next round on the board and robots
-## the gameplay capture CAPTURE recorded (`App.round_as_recorded`), for the same reason;
+## (`RecordedPlay.settle`). `round CAPTURE` starts the next round on the board and robots
+## the gameplay capture CAPTURE recorded (`RecordedPlay.start_round`), for the same reason;
 ## `ai-stop N` stops the round's AI robot of seat N (`Game.stop_ai`), where the case stops the
 ## original's with the `ai-control` fixture; `pickup KIND` puts a pickup on the player's cell, where
 ## the case gives the original's player one with the `pickup` fixture; `reposition X Y` puts the
 ## player on that cell, where the case uses the `reposition` fixture.
 
+const RecordedPlay = preload("res://scripts/dev/recorded_play.gd")
 const KEYS := {"left": KEY_LEFT, "right": KEY_RIGHT, "up": KEY_UP, "down": KEY_DOWN,
 	"space": KEY_SPACE, "enter": KEY_ENTER, "esc": KEY_ESCAPE, "p": KEY_P}
 
@@ -187,12 +188,12 @@ func _run_actions(case: Dictionary, start_index := 0, start_phase := "step", sta
 				"settle":
 					var golden_path := "res://tests/goldens/%s/%s.json" % [case.name, words[1]]
 					var golden: Dictionary = GoldenFile.load_json(golden_path)
-					viewport.get_child(0).settle_as_recorded(golden, words[1], frames_until(actions, step_index, words[1]),
+					RecordedPlay.new(viewport.get_child(0)).settle(golden, words[1], frames_until(actions, step_index, words[1]),
 						case.get("godot_phases", {}))
 				"round":
 					# The next round starts on the board and robots the gameplay screen's
-					# capture recorded (App.round_as_recorded).
-					viewport.get_child(0).round_as_recorded(words[1])
+					# capture recorded (RecordedPlay.start_round).
+					RecordedPlay.new(viewport.get_child(0)).start_round(words[1])
 				"ai-stop":
 					# The original's AI robot at Game.players index N stopped (the case's
 					# `ai-control stop` fixture): Godot's gives no more commands.

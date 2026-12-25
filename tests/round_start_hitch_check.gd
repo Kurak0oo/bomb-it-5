@@ -152,7 +152,7 @@ func _no_loading_round() -> void:
 	var board := GameBoard.new(screen, screen.layout.board, &"cinema", &"")
 	board.build(game.get_snapshot(), false, true)
 	var actors := GameActors.new(screen, board)
-	game.attach_swf(screen, Transform2D.IDENTITY, func(snapshot: Dictionary):
+	game.attach_swf(screen, Transform2D.IDENTITY, func(snapshot: Dictionary, _between: float):
 		board.update(snapshot)
 		actors.update(snapshot))
 	game.start_delay = 61

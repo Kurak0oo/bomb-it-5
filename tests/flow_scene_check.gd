@@ -113,7 +113,7 @@ func _run() -> void:
 	game = app.game
 	game.set_process(false)
 	app.session.level = 5
-	app._on_level_settled({"outcome": &"won", "result_score": 2500, "actors": {&"human": {"lives": 3}},
+	app.settle_level({"outcome": &"won", "result_score": 2500, "actors": {&"human": {"lives": 3}},
 		"result_breakdown": {"kills": 300, "time": 200, "difficulty": 2000}})
 	await process_frame
 	_expect(app.current == &"score" and _find_text("LEVEL 5 / 5 COMPLETE!") != null, "winning the last level shows its score")
@@ -213,8 +213,6 @@ func _run() -> void:
 		_expect(is_instance_valid(board_view) and board_view.get_parent() == first_row.get_parent()
 			and board_view.get_index() == first_row.get_index() - 1 and board_view.get_index() > 0,
 			"a %s board without art is drawn just under the first row, over the floor art" % bare)
-	_expect(app.game.swf_view.get_index() == app.game.swf_view.get_parent().get_child_count() - 1,
-		"weapon and protection effects are drawn over every row")
 	# A stage set whose board art is in the pack (record_screen.py sets) draws its own floor,
 	# boxes and features (Zoo's crocodiles, Candy Factory's machine and belt, Luxury Stores'
 	# shown centre, Magic Library's spellbook, Birthday Party's toy hands): no placeholder board.

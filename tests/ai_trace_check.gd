@@ -68,6 +68,7 @@ func _answer_gate() -> void:
 	for difficulty in [&"easy", &"hard"]:
 		var round = _round(Modes.create(&"arcade", difficulty, &"cinema"), {&"human": {"cell": Vector2i(1, 1)}, &"ai": {"cell": Vector2i(9, 7)}})
 		var ai = AI.new(1, [], AIProfiles.for_mode(&"arcade", difficulty))
+		ai.keep_observations = true
 		var first: bool = not ai.command(round.snapshot(), &"ai").observation.perception.is_empty()
 		round.advance([{"actor_id": &"human", "direction": Vector2.ZERO, "bomb_events": []},
 			{"actor_id": &"ai", "direction": Vector2.ZERO, "bomb_events": []}] as Array[Dictionary])
@@ -81,6 +82,7 @@ func _flag_and_defence() -> void:
 	var round = _round(mode, {&"human": {"cell": Vector2i(1, 1)}, &"ai": {"cell": Vector2i(5, 4)}})
 	mode.flag = Vector2i(5, 4)
 	var ai = AI.new(1, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], AIProfiles.for_mode(&"green_zone", &"easy"))
+	ai.keep_observations = true
 	ai.command(round.snapshot(), &"ai")
 	var state: Dictionary = round.snapshot()
 	state.tick += 1
@@ -99,6 +101,7 @@ func _follow() -> void:
 	round.actors()[&"human"].protected_until = 100000
 	round.actors()[&"ai"].bomb_count = 1
 	var ai = AI.new(1, [0.1, 0.0], AIProfiles.for_mode(&"pac_man", &"normal"))
+	ai.keep_observations = true
 	ai.command(round.snapshot(), &"ai")
 	var state: Dictionary = round.snapshot()
 	state.tick += 1

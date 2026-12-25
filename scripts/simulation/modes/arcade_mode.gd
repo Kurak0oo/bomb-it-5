@@ -43,10 +43,15 @@ func judge(round_state: RefCounted, judgment_ready: bool, tick: int) -> StringNa
 	return &""
 
 
+## `ArcadeMode.timeOut` completes the level too (the original profile).
+func completes(outcome: StringName) -> bool:
+	return outcome == &"won" or (outcome == &"timeout" and Fidelity.timeout_wins())
+
+
 func settle(round_state: RefCounted, outcome: StringName, gameplay_end_tick: int) -> int:
 	var human: Dictionary = round_state.human()
 	breakdown = {"kills": human.kills * 300, "time": 0, "difficulty": 0}
-	if outcome == &"won" or (outcome == &"timeout" and Fidelity.timeout_wins()):
+	if completes(outcome):
 		breakdown.time = remaining_seconds(gameplay_end_tick) * 10
 		breakdown.difficulty = DIFF_POINT.get(difficulty, 2000)
 	else:

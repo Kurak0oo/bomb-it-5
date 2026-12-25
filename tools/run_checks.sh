@@ -76,6 +76,7 @@ suites=(
 	"res://tests/swf_atlas_web_check.gd|^PASS: SwfAtlas non-Web"
 	"res://tests/transition_timing_check.gd|^PASS: transition timing probe$"
 	"res://tests/web_menu_ready_check.gd|^PASS web menu ready"
+	"res://tests/round_host_check.gd|^PASS: [0-9]+ round host checks$"
 	"res://tests/loading_wait_check.gd|^PASS: [0-9]+ loading wait checks$"
 	"res://tests/score_warm_check.gd|^PASS: [0-9]+ score warm checks$||^SKIP: score warm checks"
 	"res://tools/smoke_playthrough.gd|^PASS: smoke playthrough |--fixed-fps 35"

@@ -66,7 +66,7 @@
   },
   {
    "godot_command": "round pacman-start",
-   "godot_note": "The round this START opens takes its board and enemy robots from the golden of the pacman-start capture (App.round_as_recorded), as gameplay-cinema-start does."
+   "godot_note": "The round this START opens takes its board and enemy robots from the golden of the pacman-start capture (RecordedPlay.start_round), as gameplay-cinema-start does."
   },
   {
    "command": "click 528 475"

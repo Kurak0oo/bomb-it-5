@@ -31,6 +31,11 @@ class FakeScheduler extends Node:
 
 
 class FakeSession extends RefCounted:
+	var lives := 3
+	var total_score := 0
+	func settle(_outcome: StringName, _score: int, lives_after: int) -> int:
+		lives = lives_after
+		return 0
 	func level_text() -> String:
 		return ""
 
@@ -286,8 +291,6 @@ func _game_checks() -> void:
 	game.practice = false
 	game.session = FakeSession.new()
 	game.result_credited = false
-	game.session_lives = 3
-	game.total_score = 0
 	game.state = _human_tick(3, true)
 	fake.ticks = [_human_tick(2, false, &"lost", &"ending")]
 	game.advance_time(1.0 / 35.0)

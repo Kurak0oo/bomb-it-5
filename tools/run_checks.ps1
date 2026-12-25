@@ -78,6 +78,7 @@ $suites = @(
     @{ Script = 'res://tests/swf_atlas_web_check.gd'; Success = '^PASS: SwfAtlas non-Web' }
     @{ Script = 'res://tests/transition_timing_check.gd'; Success = '^PASS: transition timing probe$' }
     @{ Script = 'res://tests/web_menu_ready_check.gd'; Success = '^PASS web menu ready' }
+    @{ Script = 'res://tests/round_host_check.gd'; Success = '^PASS: \d+ round host checks$' }
     @{ Script = 'res://tests/loading_wait_check.gd'; Success = '^PASS: \d+ loading wait checks$' }
     @{ Script = 'res://tests/score_warm_check.gd'; Success = '^PASS: \d+ score warm checks$'; Skip = '^SKIP: score warm checks' }
     @{ Script = 'res://tools/smoke_playthrough.gd'; Success = '^PASS: smoke playthrough '; Args = @('--fixed-fps', '35') }

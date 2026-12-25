@@ -100,7 +100,7 @@ func _check_round(plan: Dictionary) -> void:
 		_expect(int(ai_before[id][0]) != robot, "AI seat %s is not the picked robot %d" % [id, robot])
 
 	app.session.level = int(plan.level)
-	app._on_level_settled({"outcome": plan.outcome, "result_score": ALL_LOOKS,
+	app.settle_level({"outcome": plan.outcome, "result_score": ALL_LOOKS,
 		"actors": {&"human": {"lives": int(plan.lives)}}, "result_breakdown": {}})
 	await process_frame
 	if plan.then == &"game_over":

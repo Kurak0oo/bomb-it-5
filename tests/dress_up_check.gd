@@ -43,7 +43,7 @@ func _run() -> void:
 		_expect_actor(look[0], look[1], look[2], "starting a level")
 		# `AbstractGameMode.winHandler`: the score screen, then its NEXT.
 		app.game.set_process(false)
-		app._on_level_settled({"outcome": &"won", "result_score": 100,
+		app.settle_level({"outcome": &"won", "result_score": 100,
 			"actors": {&"human": {"lives": 3}}, "result_breakdown": {}})
 		await process_frame
 		app._continue()

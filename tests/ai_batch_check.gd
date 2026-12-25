@@ -60,6 +60,7 @@ func _paths(state: Dictionary) -> void:
 
 func _isolation(state: Dictionary) -> void:
 	var ai := AI.new()
+	ai.keep_observations = true
 	ai.command(state, &"ai")
 	state.tick += 1
 	state.bomb_occupancy = [{"cell": Vector2i(2, 2), "power": 1, "age": 41}]

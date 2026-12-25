@@ -1,9 +1,8 @@
 extends Node2D
-## The gameplay screen's placeholder layer (App._game_screen, in the board container): what the
-## round shows that has no original art in the pack yet: for a stage set whose board art is not
-## in the pack, the board itself. Robots, bombs, blasts, pickups, the protection effects and the
-## weapons' actions and shots are the original's (scripts/ui/game_actors.gd), Green Zone's flag
-## too (scripts/ui/game_board.gd). Receives snapshots; never owns or advances gameplay.
+## The placeholder board (App._game_screen, in the board container): the boxes and features of
+## a stage set whose board art is not in the pack. Everything else on the board is the
+## original's (scripts/ui/game_actors.gd, game_board.gd). Receives snapshots; never owns or
+## advances gameplay.
 
 const PITCH := 36.0
 const ORIGIN := Vector2(334, 86)
@@ -24,48 +23,24 @@ const THEMES := {
 }
 
 var state: Dictionary = {}
-var practice := true
-var paused := false
 var skin: RefCounted = VisualSkin.new()
-## The board's boxes and features too (a stage set whose board art is not in the pack).
-var draw_board := false
-## Only the board (the layer under the row layers); the effects go on a layer over them.
-var board_only := false
 
 
-## Drawing between steps (#79): `previous` is the step before `snapshot` and `between` how far
-## drawing is from it towards the next step. Only positions are blended; state is untouched.
-var previous: Dictionary = {}
-var between := 1.0
-
-
-func present(snapshot: Dictionary, is_practice: bool, is_paused: bool, previous_step: Dictionary = {}, fraction := 1.0) -> void:
-	previous = previous_step
-	between = fraction
+func present(snapshot: Dictionary) -> void:
+	if is_same(snapshot, state): return
 	state = snapshot
-	practice = is_practice
-	paused = is_paused
 	queue_redraw()
 
 
 func _draw() -> void:
 	if state.is_empty(): return
-	if draw_board:
-		for cell in state.board:
-			_tile(cell, &"floor")
-		# Boxes after every floor, row by row, so overhanging props cover the row above.
-		for cell in state.board:
-			if state.board[cell] != &"floor": _tile(cell, state.board[cell], false)
-		_marquee()
-		_features()
-	if board_only: return
-
-
-## Where a moving thing is drawn: its previous-step position blended towards `now`, unless it
-## jumped (portal, respawn) or has no previous step.
-func _blend(was: Variant, now: Vector2) -> Vector2:
-	if between >= 1.0 or was == null or (was as Vector2).distance_to(now) > 1.5: return now
-	return (was as Vector2).lerp(now, between)
+	for cell in state.board:
+		_tile(cell, &"floor")
+	# Boxes after every floor, row by row, so overhanging props cover the row above.
+	for cell in state.board:
+		if state.board[cell] != &"floor": _tile(cell, state.board[cell], false)
+	_marquee()
+	_features()
 
 
 ## Pair 1 draws green and pair 2 purple; the recorded instance falls back to its columns.

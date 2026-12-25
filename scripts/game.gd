@@ -1,7 +1,7 @@
 extends Node2D
 ## Scene host: one scheduler, committed state, keyboard input and the round's flow. It draws
-## nothing itself: the app shows the round on the generated gameplay screen (App._game_screen),
-## with `swf_view` (scripts/game_view.gd) for what has no original art yet.
+## nothing itself: the app shows the round on the generated gameplay screen (App._game_screen).
+## `phase()` is the one answer to whether the round moves.
 
 const Simulation = preload("res://scripts/simulation/bomb_simulation.gd")
 const Scheduler = preload("res://scripts/simulation/tick_scheduler.gd")
@@ -15,6 +15,7 @@ const StageSets = preload("res://scripts/simulation/stage_sets.gd")
 const Modes = preload("res://scripts/simulation/modes/modes.gd")
 const SaveStore = preload("res://scripts/save_store.gd")
 const Fidelity = preload("res://scripts/fidelity.gd")
+const Session = preload("res://scripts/session.gd")
 const Audio = preload("res://scripts/original_audio.gd")
 const Haptics = preload("res://scripts/haptics.gd")
 const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
@@ -36,20 +37,28 @@ var _bomb_from_touch: Array[bool] = []
 
 var simulation: RefCounted
 var scheduler: Node
-## The frame-locked comparison keeps its scheduler out of the tree (see `_start_round`), so
-## `_exit_tree` has to free it itself.
-var _scheduler_detached := false
 var state: Dictionary
 var practice := true
+## Where the round is: the one answer to "may it move, may it be played, may it be paused".
+## - LOADING: the map is being built; no input, no clock.
+## - READY: the controls are on, the clock has not started (`start_delay`, the robots' art).
+## - RUNNING, PAUSED; ENDING: the end cartoon; OVER: settled, or no round.
+enum Phase { LOADING, READY, RUNNING, PAUSED, ENDING, OVER }
+## Changed by `_pause` and `toggle_pause` only, together with the scheduler.
 var paused := false
+## The player is in another app or tab (`_notification`). A round that would start meanwhile
+## starts paused.
+var _away := false
+## The step last shown whole (`_refresh`).
+var _whole_tick := -1
 var held: Array[int] = []
 ## The fixed stick and bomb button (scripts/touch_input.gd); the UI configures its areas.
 var touch := TouchInput.new()
 ## The stick direction last given to the scheduler (`_sync_touch`).
 var _touch_sent := Vector2.ZERO
 var ai: RefCounted
-var session_lives := 3
-var total_score := 0
+## Lives and total without a session (a round on its own); see `_tally`.
+var _own_tally: RefCounted = Session.new(0)
 var result_credited := false
 var visual_skin: RefCounted
 var stage_set: StringName = &""
@@ -61,7 +70,7 @@ var bindings: Dictionary = SaveStore.DEFAULT_KEYS.duplicate()
 ## The `original` fidelity profile (frame-driven steps, HitMove, the Date clock), fixed when
 ## the node is ready.
 var replica := false
-## The step before `state`, for drawing between steps (#79); never fed back to the round.
+## The step before `state`; never fed back to the round.
 var previous_state: Dictionary = {}
 ## Roster seats whose AI `stop_ai` stopped (the comparison's `ai-stop N`), until `resume_ai`.
 var stopped_ai: Dictionary = {}
@@ -78,13 +87,19 @@ var pause_after := -1
 ## Wall clock in milliseconds for paused time; checks inject one.
 static var msec_source: Callable
 var _paused_at_msec := 0
-## The generated gameplay screen (App._game_screen): its placeholder actors view, drawn in
-## the screen's board container, and what the screen reads from each snapshot (the
-## board's boxes, GameInterFace's fields).
-var swf_view: Node2D
-## The placeholder board (a stage set whose board art is not in the pack), under the row layers.
+## The placeholder board (a stage set whose board art is not in the pack), under the row
+## layers of the generated gameplay screen (App._game_screen).
 var swf_board_view: Node2D
+## What that screen shows of a snapshot, and how far drawing is from the step before it
+## (0) to its own (1).
 var _swf_present: Callable
+## The node it draws in: the round outlives its screen for a moment, and is not drawn then.
+var _swf_parent: Node2D
+## What the display was last given, and the `state` it was made from.
+var _shown: Dictionary = {}
+var _shown_state: Dictionary = {}
+## The snapshot the AI robots of one tick decide on.
+var _ai_view: Dictionary = {}
 ## While this returns true the host clock and the round's start delay are frozen: the
 ## loading screen sets it to hold the round until the actors pack is parsed, so the map's
 ## reveal and the round's first tick keep the same tick as a run without the delay. Unset,
@@ -102,15 +117,13 @@ var start_delay := 0:
 var _delay_from := -1
 ## Game.firstMapLoadOver / reMapLoadOver install input independently of the cover.
 var map_loading := false
-## A recorded board for the next round (the comparison loop's `round` action).
-var recorded_board: Dictionary = {}
+## Gives the next round its board instead of rolling one (the comparison loop's recorded
+## rounds, scripts/dev/recorded_play.gd): called with the mode, it returns `board`, `draws`
+## (the drop pool's) and `random` (what the round draws from after them).
+var board_source: Callable
 ## The original's `Math.random` (scripts/simulation/avm_random.gd) the round draws from; the
 ## app shares its own (`App.math_random`). Unset, the round uses Godot's generator.
 var math_random: RefCounted
-## The generated gameplay screen shows the original pause screen: the page's own pause
-## art and buttons stay hidden.
-var swf_pause := false
-const AvmRandom = preload("res://scripts/simulation/avm_random.gd")
 
 
 func _init() -> void:
@@ -126,8 +139,6 @@ func _ready() -> void:
 
 ## Starts the session's current level on a freshly rolled board.
 func play_level() -> void:
-	session_lives = session.lives
-	total_score = session.total_score
 	stage_set = session.current_set
 	_start_round(false, session.next_seed())
 	# `gameStartHandler` starts the round's music once the board is up.
@@ -135,8 +146,7 @@ func play_level() -> void:
 
 
 func start_session(is_practice: bool = false, seed_value: int = -1) -> void:
-	session_lives = 3
-	total_score = 0
+	_own_tally = Session.new(0)
 	stage_set = &""
 	_start_round(is_practice, seed_value)
 
@@ -145,7 +155,7 @@ func retry_round() -> void:
 	if practice:
 		start_session(true)
 	elif state.outcome != &"running":
-		if session_lives <= 0:
+		if _tally().lives <= 0:
 			start_session(false)
 		else:
 			_start_round(false)
@@ -154,7 +164,6 @@ func retry_round() -> void:
 func _start_round(is_practice: bool, seed_value: int = -1) -> void:
 	if is_instance_valid(scheduler):
 		Retire.node_now(scheduler)
-	_scheduler_detached = false
 	practice = is_practice
 	paused = false
 	pause_after = -1
@@ -176,23 +185,14 @@ func _start_round(is_practice: bool, seed_value: int = -1) -> void:
 	var rolled := false
 	if practice:
 		board = BoardData.load_instance("res://assets/maps/cinema-stage1.csv")
-	elif not recorded_board.is_empty():
-		board = Layouts.recorded(recorded_board.template, recorded_board.boxes)
-		if recorded_board.has("math_random"):
-			var place := _recorded_draws(recorded_board.math_random, board.skin, mode_name == &"pac_man", mode.soft_chance())
-			draws = place.pool
-			round_random = place.random
-			# The map rolled from the original's draws (Layouts.roll_set); it must be the
-			# recorded one.
-			if place.board.is_empty():
-				pass
-			elif place.board.layout == board.layout and place.board.cells == board.cells and place.board.variants == board.variants:
-				board = place.board
-			else:
-				push_error("the map rolled from the recorded draws is not the recorded round's")
+	elif board_source.is_valid():
+		var given: Dictionary = board_source.call(mode)
+		board_source = Callable()
+		board = given.board
+		draws = given.draws
+		if given.random != null: round_random = given.random
 		stage_set = board.skin
 		mode.stage_set = stage_set
-		recorded_board = {}
 	else:
 		rolled = true
 		var rng := RandomNumberGenerator.new()
@@ -209,7 +209,7 @@ func _start_round(is_practice: bool, seed_value: int = -1) -> void:
 			map_random = round_random
 		board = Layouts.roll_set(stage_set, mode_name == &"pac_man", mode.soft_chance(), map_random)
 	for index in roster.size():
-		actors[roster[index]] = {"cell": board.spawns[index], "lives": session_lives if index == 0 else 1, "robot": robots[index]}
+		actors[roster[index]] = {"cell": board.spawns[index], "lives": _tally().lives if index == 0 else 1, "robot": robots[index]}
 		if session != null:
 			var look: Array = [session.hat, session.body] if index == 0 else session.ai_looks[index - 1]
 			actors[roster[index]].merge({"hat": look[0], "body": look[1]})
@@ -227,12 +227,7 @@ func _start_round(is_practice: bool, seed_value: int = -1) -> void:
 			"portal_ids": board.get("portal_ids", {})}})
 	scheduler = Scheduler.new(roster, simulation)
 	scheduler.frame_driven = replica
-	# The comparison loop (`SwfScreen.frame_locked`) steps the scheduler from the capture
-	# driver, without a window the user drives. Keep it out of the tree there: application
-	# focus notifications would otherwise pause it (scripts/simulation/tick_scheduler.gd
-	# `_notification`), freezing the captured round at whatever tick the host stole focus.
-	_scheduler_detached = SwfScreen.frame_locked
-	if not _scheduler_detached: add_child(scheduler)
+	add_child(scheduler)
 	scheduler.set_process(false)
 	ai = AIController.new(session_seed, [], profile)
 	# The AI draws from the round's `Math.random` when the round has the original's.
@@ -268,57 +263,6 @@ func _create_ai_players(random: RefCounted, roster: Array[StringName]) -> void:
 		actor.hat = hat
 
 
-## Where the original's `Math.random` stands at a recorded round (tests/goldens/<case>/
-## math_random.json, tools/compare/round_draws.py): the drop pool's Vehicle entries were drawn
-## at `pool_draws` (`AbstractGameMode.initMap`), the map right after them (`MapMaster`,
-## `<Set>MapData`: rolled here with Layouts.roll_set), and the round's own draws continue after
-## `draws_before_round` (the menus' and the AI players' draws, which Godot takes from the
-## recording instead). The same seed's generator replays them (checked against the recorded
-## raw draws).
-static func _recorded_draws(record: Dictionary, set_id: StringName, pac_man: bool, soft_chance: float) -> Dictionary:
-	var random: RefCounted = AvmRandom.new(int(record.seed))
-	var pool := []
-	var pool_draws: Array = record.pool_draws.map(func(n): return int(n))
-	var raw: Array = record.get("raw", [])
-	var board := {}
-	var map_from := -1
-	for group: Dictionary in record.get("callers", []):
-		if map_from < 0 and String(group.method).ends_with("MapMaster/init()"): map_from = int(group.first)
-	# The mode's own `mapLoadOver` draws come after the AI players' (`createAIPlayer`):
-	# GreenZoneMode's flag (`AbstractMoveObject.containerMove`) and pickups
-	# (`Map.createRamdonProp`), PacManMode's `itemPosSetting` and items. The round's mode
-	# makes them itself (`begin`), so the generator stops before them.
-	var stop := int(record.draws_before_round)
-	for caller: Dictionary in record.get("callers", []):
-		if String(caller.get("method", "")).contains("AbstractGameMode/createAIPlayer"): stop = int(caller["last"])
-	var ordinal := 0
-	while ordinal < stop:
-		if board.is_empty() and ordinal + 1 == map_from:
-			var counted := CountedRandom.new(random)
-			board = Layouts.roll_set(set_id, pac_man, soft_chance, counted)
-			ordinal += counted.count
-			continue
-		var value: int = random.next_raw()
-		ordinal += 1
-		if ordinal <= raw.size() and int(raw[ordinal - 1]) != value:
-			push_error("the original's draw %d does not match the Math.random port" % ordinal)
-		if ordinal in pool_draws: pool.append(float(value) / 2147483648.0)
-	return {"pool": pool, "random": random, "board": board}
-
-
-## A `Math.random` that counts its draws (how many the map took).
-class CountedRandom extends RefCounted:
-	var source: RefCounted
-	var count := 0
-
-	func _init(from: RefCounted) -> void:
-		source = from
-
-	func random() -> float:
-		count += 1
-		return source.random()
-
-
 ## The `Math.random` the round draws from (the original's, for a recorded round from where
 ## it stood), shared by the screens made during the round (PauseUI).
 func round_random() -> RefCounted:
@@ -332,11 +276,29 @@ func _seconds_source() -> Callable:
 	return func() -> int: return Time.get_datetime_dict_from_system().second
 
 
+## The session keeps the lives and the total; a round without one keeps its own.
+func _tally() -> RefCounted:
+	return session if session != null else _own_tally
+
+
+## The round as it stands, the caller's own to change.
 func get_snapshot() -> Dictionary:
-	var result := state.duplicate(true)
+	return _with_host(state.duplicate(true))
+
+
+## The same for the display, which only reads: made once per step and shared with `state`
+## (every step's state is a new one).
+func _display_snapshot() -> Dictionary:
+	if _shown.is_empty() or not is_same(_shown_state, state) or _shown.paused != paused:
+		_shown_state = state
+		_shown = _with_host(state.duplicate())
+	return _shown
+
+
+func _with_host(result: Dictionary) -> Dictionary:
 	result.paused = paused
-	result.session = {"lives": session_lives if result_credited else state.actors[&"human"].lives,
-		"total_score": total_score, "game_over": not practice and session_lives <= 0,
+	result.session = {"lives": _tally().lives if result_credited else state.actors[&"human"].lives,
+		"total_score": _tally().total_score, "game_over": not practice and _tally().lives <= 0,
 		"level": session.level_text() if session != null else ""}
 	result.bindings = bindings
 	return result
@@ -377,12 +339,16 @@ func reposition_human(cell: Vector2i) -> void:
 	human.velocity = Vector2.ZERO
 
 
+## The AI robots all decide on the round as it stands before the tick, so they share one
+## snapshot (`advance_time` drops it).
 func _ai_command(id: StringName) -> Dictionary:
-	return ai.command(simulation.snapshot(), id)
+	if _ai_view.is_empty() or int(_ai_view.tick) != simulation.current_tick(): _ai_view = simulation.snapshot()
+	return ai.command(_ai_view, id)
 
 
 func advance_time(seconds: float) -> void:
 	var update: Dictionary = scheduler.advance_time(seconds)
+	_ai_view = {}
 	for tick in update.ticks:
 		if tick.get("accepted", false): _bomb_from_touch.clear()
 		var was_ending: bool = state.get("round_stage") == &"ending"
@@ -398,7 +364,7 @@ func advance_time(seconds: float) -> void:
 		if pause_after > 0:
 			pause_after -= 1
 			if pause_after == 0 and state.outcome == &"running":
-				_begin_original_pause()
+				_pause()
 				return
 		if state.get("round_stage") == &"ending":
 			_clear_held()
@@ -418,8 +384,8 @@ func advance_time(seconds: float) -> void:
 			_clear_human_input()
 		if not practice and state.outcome != &"running" and not result_credited:
 			result_credited = true
-			session_lives = state.actors[&"human"].lives
-			total_score += state.result_score
+			_tally().settle(&"won" if state.get("level_won", false) else &"lost", state.result_score,
+				state.actors[&"human"].lives)
 			_clear_held()
 			if session != null:
 				level_settled.emit(get_snapshot())
@@ -455,7 +421,7 @@ func _clear_human_input() -> void:
 ## GameInterFace.pauseHandle dispatches Game.gamePause, never gameResume.
 ## A repeated down leaves the first doGamePause timeout in place (#81).
 func gamePause() -> void:
-	if paused or map_loading or pause_after >= 0 or state.get("outcome") != &"running": return
+	if map_loading or pause_after >= 0 or phase() in [Phase.PAUSED, Phase.OVER]: return
 	if replica:
 		pause_after = PAUSE_DELAY_STEPS
 	else:
@@ -477,17 +443,17 @@ func toggle_pause() -> void:
 			if Audio.current != null: Audio.current.create_game_music()
 		return
 	if paused:
+		_away = false  # (whoever resumes is here, whatever the host reported)
 		if scheduler.resume():
 			paused = false
 			if replica: _credit_paused_time()
 			# `doGameResume` restarts the music 100 ms later, from the start of the track.
 			if Audio.current != null: Audio.current.restart_game_music()
+		_clear_held()
+		_refresh()
+		pause_changed.emit(false)
 	else:
-		scheduler.pause()
-		paused = true
-	_clear_held()
-	_refresh()
-	pause_changed.emit(paused)
+		_pause()
 
 
 ## The step's sounds, and the win or lose jingle when the ending begins (`win`/`lose`:
@@ -505,14 +471,16 @@ func _play_audio(was_ending: bool) -> void:
 	else: audio.create_level_failed_music()
 
 
-## The pause takes effect: the engine stops and every robot's movement stage is cleared.
-func _begin_original_pause() -> void:
+## The pause takes effect: the engine stops and, in the original, the music and every robot's
+## movement stage with it.
+func _pause() -> void:
 	pause_after = -1
 	scheduler.pause()
 	paused = true
-	if Audio.current != null: Audio.current.pause_game_music()
-	simulation.hold_movement()
-	_paused_at_msec = _now_msec()
+	if replica:
+		if Audio.current != null: Audio.current.pause_game_music()
+		simulation.hold_movement()
+		_paused_at_msec = _now_msec()
 	_clear_held()
 	_refresh()
 	pause_changed.emit(true)
@@ -529,28 +497,22 @@ func _now_msec() -> int:
 	return msec_source.call() if msec_source.is_valid() else Time.get_ticks_msec()
 
 
-## The frame-locked comparison keeps its scheduler out of the tree (see `_start_round`);
-## free it with the host, or the last capture leaks it at exit.
-func _exit_tree() -> void:
-	if _scheduler_detached and is_instance_valid(scheduler): Retire.node_now(scheduler)
-
-
+## Leaving the app pauses at once (Q15); no frames run in the background to wait 100 ms. iOS
+## sends PAUSED when the app goes to the background as well as FOCUS_OUT on resign; a browser
+## sends neither, so scripts/web_page.gd passes the page's own events on as these.
+## A round that has not started yet is not paused but held: left alone, it starts paused.
 func _notification(what: int) -> void:
-	# iOS sends PAUSED when the app goes to the background as well as FOCUS_OUT on resign.
-	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED] and is_instance_valid(scheduler) and state.get("outcome", &"running") == &"running":
-		# In the frame-locked capture the host's focus is not game input: a window that
-		# loses focus while the driver steps frames (another capture, a sleeping display)
-		# must not pause the round or open the pause screen over the board.
-		if SwfScreen.frame_locked: return
-		# Leaving the app pauses at once (Q15); no frames run in the background to wait 100 ms.
-		if replica and not paused:
-			_begin_original_pause()
-			return
-		scheduler.pause()
-		paused = true
-		_clear_held()
-		_refresh()
-		pause_changed.emit(true)
+	# In the frame-locked capture the host's focus is not game input: a window that loses
+	# focus while the driver steps frames (another capture, a sleeping display) must not
+	# pause the round or open the pause screen over the board.
+	if SwfScreen.frame_locked: return
+	if what in [NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED]:
+		_away = false
+	elif what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
+		_away = true
+		if not is_instance_valid(scheduler): return
+		if phase() in [Phase.RUNNING, Phase.ENDING]: _pause()
+		elif phase() == Phase.READY: _clear_human_input()
 
 
 func _process(delta: float) -> void:
@@ -587,6 +549,9 @@ func _host_step(delta: float) -> void:
 		# between the original's frames, so its next frame is the first (as SwfScreen).
 		if Engine.get_process_frames() != _delay_from: start_delay -= 1
 		return
+	if _away and not paused:
+		_pause()
+		return
 	if is_instance_valid(scheduler):
 		advance_time(delta)
 
@@ -601,39 +566,27 @@ func _clock_held() -> bool:
 
 ## Before a new round's screen: the previous one's placeholder layer goes.
 func detach_swf() -> void:
-	if is_instance_valid(swf_view): Retire.node(swf_view)
-	swf_view = null
 	if is_instance_valid(swf_board_view): Retire.node(swf_board_view)
 	swf_board_view = null
 	_swf_present = Callable()
 	start_delay = 0
-	swf_pause = false
 
 
-## Draw the round on the generated gameplay screen: `present` is called with every snapshot,
-## and the placeholder layer (scripts/game_view.gd: what has no original art yet; the board
-## itself for a stage set whose art is not in the pack) sits in `parent`, the screen's board
-## container, through `transform`. `first_row`: the board's first row layer; a board drawn
-## here goes just under it, over the stage's floor art (the container's earlier children).
+## Draw the round on the generated gameplay screen: `present` is called with every snapshot
+## and the drawing fraction. With `draw_board` (a stage set whose art is not in the pack) the
+## placeholder board (scripts/game_view.gd) sits in `parent`, the screen's board container,
+## through `transform`, just under the board's first row layer `first_row`, over the stage's
+## floor art (the container's earlier children).
 func attach_swf(parent: Node2D, transform_in_parent: Transform2D, present: Callable, draw_board := false, first_row: Node = null) -> void:
-	swf_view = GameView.new()
-	swf_view.name = "PlaceholderLayer"
-	swf_view.skin = visual_skin
-	swf_view.transform = transform_in_parent
-	parent.add_child(swf_view)
-	# A board drawn here goes on a layer of its own under the row layers (its boxes, robots
-	# and bombs) but over the floor art (the container's children before the first row);
-	# the effects stay on the layer over every row.
 	if draw_board:
 		swf_board_view = GameView.new()
 		swf_board_view.name = "PlaceholderBoard"
 		swf_board_view.skin = visual_skin
-		swf_board_view.draw_board = true
-		swf_board_view.board_only = true
 		swf_board_view.transform = transform_in_parent
 		parent.add_child(swf_board_view)
 		parent.move_child(swf_board_view, first_row.get_index() if is_instance_valid(first_row) and first_row.get_parent() == parent else 0)
 	_swf_present = present
+	_swf_parent = parent
 	_refresh()
 
 
@@ -740,17 +693,27 @@ func _can_release() -> bool:
 
 
 func _refresh() -> void:
-	if is_instance_valid(swf_view) and not state.is_empty():
-		var snapshot := get_snapshot()
-		var between: float = scheduler.interpolation() if replica and not paused and is_instance_valid(scheduler) else 1.0
-		swf_view.present(snapshot, practice, paused, previous_state, between)
-		if is_instance_valid(swf_board_view): swf_board_view.present(snapshot, practice, paused, previous_state, between)
-		_swf_present.call(snapshot)
+	if not is_instance_valid(_swf_parent) or not _swf_present.is_valid() or state.is_empty(): return
+	var snapshot := _display_snapshot()
+	if is_instance_valid(swf_board_view): swf_board_view.present(snapshot)
+	# The comparison shows whole steps, as the original does. So does a round that stands still,
+	# and a resumed one until its next step: nothing jumps back.
+	if SwfScreen.frame_locked or not phase() in [Phase.RUNNING, Phase.ENDING]: _whole_tick = int(state.tick)
+	var between: float = 1.0 if int(state.tick) == _whole_tick or not is_instance_valid(scheduler) else scheduler.interpolation()
+	_swf_present.call(snapshot, between)
+
+
+func phase() -> Phase:
+	if state.is_empty() or state.get("outcome") != &"running": return Phase.OVER
+	if paused: return Phase.PAUSED
+	if _waiting_for_map(): return Phase.LOADING
+	if state.get("round_stage") == &"ending": return Phase.ENDING
+	if start_delay > 0 or _clock_held(): return Phase.READY
+	return Phase.RUNNING
 
 
 func _can_control() -> bool:
-	if _waiting_for_map() or paused or state.is_empty() or state.outcome != &"running" or state.get("round_stage") == &"ending":
-		return false
+	if phase() not in [Phase.READY, Phase.RUNNING]: return false
 	var human: Dictionary = state.actors.get(&"human", {})
 	# `HorseProp.frog` calls `robotMoveStop` / `robotBombStop` while the jump runs, so the
 	# movement and bomb listeners are off until `robotMoveStart` on landing.

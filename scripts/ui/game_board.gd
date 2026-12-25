@@ -191,7 +191,7 @@ func stopped_art(cls: String) -> Dictionary:
 
 
 ## Lay out the round's map. `recorded`: the boxes and features as the layout recorded
-## them (the comparison loop's round, `App.round_as_recorded`); otherwise from the round's
+## them (the comparison loop's round, `RecordedPlay.start_round`); otherwise from the round's
 ## own board (`snapshot.board`, `board_meta`).
 func build(snapshot: Dictionary, recorded: bool, all_rows := true) -> void:
 	sync_actor_art()

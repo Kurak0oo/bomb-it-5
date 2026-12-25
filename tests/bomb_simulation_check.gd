@@ -20,7 +20,7 @@ func _initialize() -> void:
 	_caller_mutation_cannot_rewrite_the_simulation()
 	_expiry_tick_input_is_consumed_before_capacity_is_freed()
 	_scheduler_drives_the_real_simulation_from_buffered_input()
-	_focus_pause_freezes_the_fuse_and_discards_queued_input()
+	_pause_freezes_the_fuse_and_discards_queued_input()
 	_stall_catch_up_ages_only_the_five_processed_ticks()
 	_a_blast_chains_a_newer_bomb_in_the_same_tick()
 	for scheduler in _schedulers:
@@ -197,7 +197,7 @@ func _scheduler_drives_the_real_simulation_from_buffered_input() -> void:
 		"accepted gameplay input is acknowledged and not replayed next tick")
 
 
-func _focus_pause_freezes_the_fuse_and_discards_queued_input() -> void:
+func _pause_freezes_the_fuse_and_discards_queued_input() -> void:
 	var scheduler := Scheduler.new([&"human"], _new_simulation())
 	_schedulers.append(scheduler)
 	scheduler.enqueue_bomb_event(&"human", &"down")
@@ -206,12 +206,9 @@ func _focus_pause_freezes_the_fuse_and_discards_queued_input() -> void:
 		scheduler.advance_time(5.0 / 35.0)
 	scheduler.enqueue_bomb_event(&"human", &"down")
 	scheduler.advance_time(0.5 / 35.0)
-	scheduler.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	scheduler.pause()
 	_expect(scheduler.advance_time(60.0), {"paused": true, "ticks": []},
-		"focus pause processes no simulation time while a bomb is about to expire")
-	scheduler.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
-	_expect(scheduler.advance_time(1.0 / 35.0), {"paused": true, "ticks": []},
-		"focus return alone cannot advance a live fuse")
+		"a pause processes no simulation time while a bomb is about to expire")
 	scheduler.resume()
 	_expect(scheduler.advance_time(0.5 / 35.0).ticks, [],
 		"resuming a live fuse discards pre-pause partial time")

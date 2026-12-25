@@ -59,6 +59,13 @@ const BLEND_MODES := {"Multiply": 1, "Screen": 2, "Lighten": 3, "Darken": 4, "Di
 ## Set by the comparison loop (tools/compare/godot_capture.gd): advance one SWF frame per
 ## Godot frame instead of by elapsed time, as the reference player is stepped.
 static var frame_locked := false
+
+
+## The packed (web) build as it is played: art made a little at a time, screens opened early.
+static func packed_live() -> bool:
+	return not frame_locked and WebPacks.enabled()
+
+
 const Atlas = preload("res://scripts/ui/swf_atlas.gd")
 ## Explicit experiment. Absolute HTTP directory plus the binary index SHA-256.
 static var atlas_url := ""
@@ -1196,6 +1203,19 @@ func move_node(path: String, stage_matrix: Array) -> void:
 	_queue_apply(rec)
 
 
+## Draw a run-time node, with all it holds, `by` away from its place, in its parent's units and
+## whole device pixels. Its place stays: only `move_node` and the timeline change that.
+func shift_node(path: String, by: Vector2) -> void:
+	var rec: Dictionary = _by_path_rec.get(path, {})
+	if rec.is_empty(): return
+	var px: float = absf(rec.node.get_parent().get_global_transform_with_canvas().x.x)
+	if px > 0.0: by = (by * px).round() / px
+	var was: Vector2 = rec.get("shift", Vector2.ZERO)
+	if by == was: return
+	rec.shift = by
+	rec.node.position += by - was
+
+
 ## A run-time node shows another image (a robot's clip at another frame): `art` as for
 ## `add_node` (an image of the local pack and the stage matrix it was rendered at), or none.
 ## `frame` is the clip frame it reports.
@@ -1970,12 +1990,12 @@ func _emit_stage_down(press: int) -> void:
 
 
 func _web_menu() -> bool:
-	return not frame_locked and WebPacks.enabled() and screen_name in [
+	return packed_live() and screen_name in [
 		&"title", &"menu", &"settings", &"controls", &"powerups"]
 
 
 func _coalesce_web_art() -> bool:
-	return live_game or _web_menu() or (screen_name == &"character" and not frame_locked and WebPacks.enabled())
+	return live_game or _web_menu() or (screen_name == &"character" and packed_live())
 
 
 func _process(delta: float) -> void:
@@ -2115,7 +2135,7 @@ func _global_at(rec: Dictionary, i: int) -> Transform2D:
 
 
 func _clockless_game() -> bool:
-	return live_game and not frame_locked and screen_name == &"game" and WebPacks.enabled() \
+	return live_game and packed_live() and screen_name == &"game" \
 		and _timeline.is_empty() and layout.get("extra_timelines", {}).is_empty() \
 		and _extra_shown_at.is_empty() and not advance_gate.is_valid()
 
@@ -2204,6 +2224,7 @@ func _apply(i_screen: int) -> void:
 			rec.live_shown = vis and parent_shown
 		var node: Node2D = rec.node
 		node.transform = parent_g.affine_inverse() * g
+		if rec.has("shift"): node.position += rec.shift
 		node.visible = vis or (present and rec.shown and not parent_shown)
 		globals[rec.path] = g
 		shown[rec.path] = vis and parent_shown
@@ -2341,7 +2362,7 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	# First placement must survive the opening tick even when the shared
 	# decode budget is exhausted. Subsequent samples keep the previous texture. What a
 	# packed screen shows already is not made again when the cache drops it.
-	if (coalesce or (WebPacks.enabled() and not frame_locked)) and rec.get("placed", -1) == pick \
+	if (coalesce or packed_live()) and rec.get("placed", -1) == pick \
 			and is_equal_approx(rec.placed_px, _px_of(rec)):
 		return
 	if atlas != null and not atlas.ready:
@@ -2515,7 +2536,7 @@ func _show_ready() -> void:
 	# The web pump runs on this thread. Once requested urgently, another
 	# waiter for that exact fit is pending too. Never cache a placement.
 	var pending := {}
-	var share := live_game and not frame_locked and WebPacks.enabled()
+	var share := live_game and packed_live()
 	for path in _waiting.keys():
 		var rec: Dictionary = _waiting[path]
 		var pick: int = rec.get("want_art", -1)
@@ -2650,7 +2671,7 @@ func _undo_art_alpha(rec: Dictionary, at: int) -> Color:
 ## at its initial index and let the deferred refresh warm later frames as usual.
 func present_opening() -> void:
 	_live_static = false
-	if frame_locked or not WebPacks.enabled(): return
+	if not packed_live(): return
 	_px = pixels_per_unit()
 	_apply(index)
 
@@ -2994,7 +3015,7 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 ## frame, at the size `fit` will give them in a window of `size`. `live` is the screen showing
 ## now: its frames make the images and its end drops those not made. Needs the page's pack.
 static func warm_opening(screen: StringName, live: Node2D, size: Vector2, covered: bool) -> void:
-	if frame_locked or not WebPacks.enabled(): return
+	if not packed_live(): return
 	var pieces: Dictionary = _manifest_of(screen).get("pieces", {})
 	var page := layout_of(screen)
 	var viewport := live.get_viewport()
