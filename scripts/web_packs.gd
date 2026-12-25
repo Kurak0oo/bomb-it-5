@@ -12,6 +12,12 @@ signal prefetch_finished
 signal art_missing(file: String)
 var _pending := ""
 var _downloaded := {}
+## Early bytes staged while the player is in the menus, one pack at a time.
+var _prefetch_queue: Array = []
+var _prefetch_running := false
+var _foreground := ""
+## Set while prepare() mounts a screen or round: early downloads stay stopped.
+var _foreground_hold := false
 var _wait_time := 0.0
 var busy := false
 var label := Label.new()
@@ -86,25 +92,77 @@ func _can_prefetch() -> bool:
 	return OS.has_feature("web") and test_root.is_empty()
 
 
-## Start downloading the pack of the screen that comes next, if it is not here yet.
+## Packs every round needs before its seats are drawn: the shared gameplay data, the
+## selected mode's art and a fixed arena. Bytes only; never sheets or outfits.
+static func round_prefetch(mode: StringName, stage_set: StringName) -> Array:
+	var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
+	if MODE_ART.has(mode): packs.append(MODE_ART[mode])
+	if stage_set != &"cinema" and stage_set != &"random": packs.append(String(stage_set))
+	return packs
+
+
+func _round_prefetch() -> Array:
+	var mode := &"arcade"
+	var stage_set := &"random"
+	var owner := get_parent()
+	if owner != null and owner.get("session") != null:
+		var s = owner.session
+		if s.get("mode") != null: mode = s.mode
+		if s.get("stage") != null: stage_set = s.stage
+	return round_prefetch(mode, stage_set)
+
+
+## Start downloading the pack of the screen that comes next, if it is not here yet: ahead of
+## everything else that is only staged early.
 func prefetch_next(name: String) -> void:
-	if _can_prefetch(): _prefetch(name)
+	_prefetch_queue.erase(name)
+	_enqueue_prefetch([name], true)
 
 
-# Only stage bytes. The foreground transition owns mounting and retry.
-func _prefetch(name: String) -> void:
-	if not _pending.is_empty() or mounted.has(name) or _downloaded.has(name): return
-	_pending = name
-	if await _download(name, "user://" + name + ".pck"):
-		_downloaded[name] = true
-	_pending = ""
-	prefetch_finished.emit()
+## Queue bytes to stage in the background, one at a time. The foreground transition
+## still owns mounting and retry.
+func _enqueue_prefetch(names: Array, first := false) -> void:
+	if not _can_prefetch(): return
+	for name in names:
+		if mounted.has(name) or _downloaded.has(name) or name == _pending: continue
+		if _prefetch_queue.has(name): continue
+		if first: _prefetch_queue.push_front(name)
+		else: _prefetch_queue.append(name)
+	_run_prefetch()
+
+
+func _run_prefetch() -> void:
+	if _prefetch_running or not _can_prefetch(): return
+	_prefetch_running = true
+	while not _prefetch_queue.is_empty() and _foreground == "" and not _foreground_hold:
+		var name: String = _prefetch_queue.pop_front()
+		if mounted.has(name) or _downloaded.has(name): continue
+		_pending = name
+		if await _download(name, "user://" + name + ".pck"):
+			_downloaded[name] = true
+		_pending = ""
+		prefetch_finished.emit()
+	_prefetch_running = false
 
 
 func _fetch(name: String, file: String) -> bool:
-	if _pending == name: await prefetch_finished
-	if _downloaded.erase(name): return true
-	return await _download(name, file)
+	_prefetch_queue.erase(name)
+	if _pending == name:
+		await prefetch_finished
+	elif not _pending.is_empty():
+		# The player is waiting for this pack: it goes before the queued prefetches.
+		# The prefetch loop stops while _foreground is set, and a prepare call keeps it
+		# stopped after this pack until the whole prepare call is done (_foreground_hold).
+		_foreground = name
+		await prefetch_finished
+	if _downloaded.erase(name):
+		_foreground = ""
+		if not _foreground_hold: _run_prefetch()
+		return true
+	var ok: bool = await _download(name, file)
+	_foreground = ""
+	if not _foreground_hold: _run_prefetch()
+	return ok
 
 
 ## Bring in the pack of a screen that is about to open, without the overlay or a pause.
@@ -118,8 +176,9 @@ func stage(name: String) -> bool:
 	if local:
 		if not FileAccess.file_exists(file): return false
 	else:
-		_prefetch(name)
-		while _pending == name: await prefetch_finished
+		# Behind the pack that is downloading, ahead of the queue.
+		prefetch_next(name)
+		while _pending == name or _prefetch_queue.has(name): await get_tree().process_frame
 		if busy or mounted.has(name) or not _downloaded.erase(name): return mounted.has(name)
 	if not _load_pack(file): return false
 	mounted[name] = true
@@ -271,6 +330,7 @@ static func round_art(seats: Array, looks: Array, sheets: bool) -> Array:
 func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	if busy: return false
 	busy = true
+	_foreground_hold = true
 	label.text = "Loading…"
 	_wait_time = 0.0
 	if not _can_prefetch(): show()
@@ -310,8 +370,11 @@ func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	get_tree().paused = false
 	hide()
 	busy = false
+	_foreground_hold = false
 	if ok and _can_prefetch():
 		match first:
-			"title": _prefetch("menu")
-			"menu": _prefetch("settings")
+			"title": prefetch_next("menu")
+			"menu": prefetch_next("settings")
+			"settings": _enqueue_prefetch(["character"] + _round_prefetch())
+	_run_prefetch()
 	return ok
