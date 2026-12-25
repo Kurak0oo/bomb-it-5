@@ -2,7 +2,7 @@ extends RefCounted
 ## Fetches atlas sheets several at a time through the page's `gameSheets` and hands
 ## them over in order. HTTPRequest reads one chunk per frame, 64 KiB by default, so a
 ## 1 MiB sheet needs at least 16 frames there. At most one sheet body enters the game's
-## memory per process frame. The caller still owns the upload slot (SwfAtlas.claim_upload).
+## memory per process frame. The caller still claims the upload slot.
 static var _taken_frame := -1
 
 ## Set once a sheet is missing, late or corrupt. The queue is then closed.
