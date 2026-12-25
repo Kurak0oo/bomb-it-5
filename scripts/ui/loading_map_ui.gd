@@ -34,6 +34,15 @@ var _bar := 0.0
 ## The round's art was handed to `GameActors` while this screen still covers it.
 var _round_art_prepared := false
 const FPS := 35.0
+## The longest the map waits for the round's opening art, in frames: a device too slow for it
+## starts the round with images still arriving rather than never.
+const MAX_WAIT := 280
+var _waited := 0
+## The share of the map that is built, and of the opening art that is made: the bar shows the
+## smaller, so it cannot run ahead of the loading.
+var _map := 0.0
+var _art := 1.0
+var _share := -1.0
 
 
 ## `init`
@@ -102,6 +111,32 @@ func schedule() -> Dictionary:
 func progress(param1: float) -> void:
 	if _tween.is_empty(): _bar = float(_mc.get_frame(_processBarMc))
 	_tween = {"from": _bar, "to": float(int(param1 * 100.0)), "t": 0.0}
+
+
+## The map's clock at this screen's frame `shown`: the recorded one, but it stops on the frame
+## before the robots until the round's opening art is made. The robots, the controls and the
+## round's start then follow at their recorded distances.
+func map_time(shown: int, robots: int, art: float) -> int:
+	var t := shown - _waited
+	if t >= robots and art < 1.0 and _waited < MAX_WAIT:
+		_waited += t - robots + 1
+		t = robots - 1
+	_art = art
+	_fill()
+	return t
+
+
+## `Game.mapProgress`, as far as the opening art allows.
+func map_progress(share: float) -> void:
+	_map = share
+	_fill()
+
+
+func _fill() -> void:
+	var share := minf(_map, _art)
+	if share <= _share: return
+	_share = share
+	progress(share)
 
 
 ## One frame of the tween (the screen's frame clock).

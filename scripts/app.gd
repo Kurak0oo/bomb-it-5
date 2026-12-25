@@ -677,14 +677,15 @@ func _game_screen(recorded: bool) -> void:
 		var hud_path := _hud_path(swf)
 		swf.add_ui_child(hud_path)
 		var cover: RefCounted = loading.get_meta("controller")
-		loading.advanced.connect(func(t: int):
+		loading.advanced.connect(func(shown: int):
 			cover.tick()
+			var t: int = cover.map_time(shown, plan.robots, swf.opening_progress())
 			if not SwfScreen.frame_locked:
 				game.start_delay = maxi(0, plan.closed - t)
 			for row in plan.rows:
 				if t >= int(plan.rows[row]) and not board.has_row(int(row)):
 					# `MapMaster.createRow`: `mapProgress(row / MAP_HEIGHT)`, then the row.
-					cover.progress(float(row) / float(plan.rows.size()))
+					cover.map_progress(float(row) / float(plan.rows.size()))
 					board.show_row(int(row))
 			if t >= plan.robots and not _robots_made.done:
 				_robots_made.done = true

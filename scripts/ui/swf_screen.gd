@@ -115,6 +115,12 @@ static var _warned := {}
 const PIN_PRIORITY_NORMAL := 1
 const PIN_PRIORITY_LAST := 2
 static var _pinned := {}
+## The pinned `last` art a round opens on, by key, until it is made: the loading screen stays
+## up for it (`opening_progress`). Its size with nothing made yet, and the art not keyed yet.
+static var _opening := {}
+static var _opening_total := 0
+static var _opening_unkeyed := 0
+static var _opening_round := 0
 static var _pin_owner := 0
 ## 3× sources kept for hit tests only (`_image`).
 static var _sources := {}
@@ -1298,9 +1304,14 @@ func pin(art: Dictionary, last := false) -> void:
 func prefetch_arts(arts: Array, pin := false, last := false) -> void:
 	if frame_locked: return
 	var owner := get_instance_id()
+	var opens := pin and last and _pin_owner == owner
 	for art in arts:
 		if art is Dictionary:
-			_prefetch_queue.append({"art": art, "pin": pin, "last": last, "owner": owner})
+			_prefetch_queue.append({"art": art, "pin": pin, "last": last, "owner": owner,
+				"opens": _opening_round if opens else -1})
+			if opens:
+				_opening_total += 1
+				_opening_unkeyed += 1
 
 
 ## Start a round's pin set: release the previous owner's pins even when this round pins no
@@ -1311,6 +1322,7 @@ func take_pin_ownership() -> void:
 	_pinned.clear()
 	_pin_owner = get_instance_id()
 	_cache_lock.unlock()
+	_forget_opening()
 	if live_game:
 		# GameInterFace.initData keeps "--" until firstMapLoadOver. Load the
 		# recorded counter images at their final scale under the cover.
@@ -1323,6 +1335,24 @@ func take_pin_ownership() -> void:
 				_request(art.file, fit, true, get_instance_id())
 
 
+## How much of the art this round opens on is made, 0 to 1. Art that cannot be made counts
+## as made.
+func opening_progress() -> float:
+	if _pin_owner != get_instance_id() or _opening_total == 0: return 1.0
+	_cache_lock.lock()
+	for key in _opening.keys():
+		if not _queued.has(key): _opening.erase(key)
+	_cache_lock.unlock()
+	return 1.0 - float(_opening.size() + _opening_unkeyed) / _opening_total
+
+
+static func _forget_opening() -> void:
+	_opening_round += 1  # (art still queued for the last round does not count in this one)
+	_opening.clear()
+	_opening_total = 0
+	_opening_unkeyed = 0
+
+
 ## Stop exempting this screen's prefetched images (its round is over). Returns whether it
 ## held the pins, so a teardown only clears the round's own residue.
 func unpin() -> bool:
@@ -1333,6 +1363,7 @@ func unpin() -> bool:
 		_pin_owner = 0
 		owned = true
 	_cache_lock.unlock()
+	if owned: _forget_opening()
 	return owned
 
 
@@ -1427,7 +1458,10 @@ func _pump_prefetch() -> void:
 				continue
 			budget -= 1
 			job = _prefetch_job(entry.art)
+			var opens: bool = entry.opens == _opening_round
+			if opens: _opening_unkeyed -= 1
 			if job.is_empty(): continue
+			if opens: _opening[job.key] = true
 			job["owner"] = int(entry.get("owner", get_instance_id()))
 			if bool(entry.get("pin", false)):
 				_cache_lock.lock()
@@ -1950,7 +1984,8 @@ func _process(delta: float) -> void:
 	_pump_prefetch()
 	if WebPacks.enabled() and _pump_frame != Engine.get_process_frames():
 		_pump_frame = Engine.get_process_frames()
-		_pump_art(Time.get_ticks_usec() + 5000)
+		# (The loading screen is all that moves while a round's opening art is made.)
+		_pump_art(Time.get_ticks_usec() + (5000 if _opening.is_empty() else 12000))
 	_show_ready()
 	# A screen made by input (a click) during this frame has not run a frame yet: in the
 	# original, input lands between frames and the next frame is the screen's first.

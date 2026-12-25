@@ -321,10 +321,11 @@ func _create_robots(snapshot: Dictionary) -> bool:
 ## (the round's seats) on every ride the board's vehicles use, in all four directions and
 ## the death clip; the weapon, bomb, explosion, effect and loop clips the round can show
 ## come from the actors pack. Called by the loading screen while it still covers the round
-## (`LoadingMapUI`), so the resamples finish before the first tick; without a loading screen
-## it runs once when the display is built. The art list is handed to the screen deferred
-## (`SwfScreen.prefetch_arts`): keys and resamples spread over frames, so this call does not
-## scan a round's 2,000 files in one frame.
+## (`LoadingMapUI`), which stays up until the opening art (what the first seconds show: each
+## robot's four directions with their loops, the bombs, blasts and effects) is made; the rest
+## follows during the round. Without a loading screen it runs once when the display is built.
+## The art list is handed to the screen deferred (`SwfScreen.prefetch_arts`): keys and
+## resamples spread over frames, so this call does not scan a round's 2,000 files in one frame.
 func prepare_round(snapshot: Dictionary) -> bool:
 	if _prefetched: return true
 	var set_id := &""
@@ -365,14 +366,17 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		if seats.all(func(s): return s.robot in [0, 1, 6, 3] and s.look == [0, 0]):
 			return true
 	var seen := {}
-	# The four directions of each seat's look first: they are the images the first turn
-	# shows, and the last pinned images evicted.
+	# The opening art first: the images the first turn and the first bomb show, and the last
+	# pinned images evicted.
 	var directions: Array = []
 	for entry: Dictionary in seats:
 		for suffix in DIRECTIONS.values():
 			_collect_clip("_r%d%s" % [entry.robot, suffix], entry.look, seen, directions)
 	if _screen is SwfScreen and _screen.live_game:
 		_prepare_opening(seats, directions)
+	for name in _loops_of(directions): _collect_arts(_art.get("loop_art", {}).get(name, {}), seen, directions)
+	_collect_arts({"bomb": _bomb_art, "exp": _exp_art, "still": _art.get("still", {}),
+		"effects": _art.get("effects", {})}, seen, directions)
 	_queue_arts(directions, true, true)
 	# Then every ride's directions and the death clip.
 	var rest: Array = []
@@ -384,8 +388,7 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		_collect_clip("_r%d_Dead" % entry.robot, entry.look, seen, rest)
 	for bucket in ["held", "play", "played", "aged"]:
 		_collect_arts(_art.get("weapons", {}).get(bucket, {}), seen, rest)
-	_collect_arts({"bomb": _bomb_art, "exp": _exp_art, "still": _art.get("still", {}),
-		"effects": _art.get("effects", {}), "loop_art": _art.get("loop_art", {})}, seen, rest)
+	_collect_arts(_art.get("loop_art", {}), seen, rest)
 	_queue_arts(rest, true, false)
 	return true
 
@@ -417,14 +420,19 @@ func _prepare_opening(seats: Array, directions: Array) -> void:
 		var key := resolve_look_key(clip, entry.look[0], entry.look[1])
 		var first := _first_frame(clip, entry.look[0], entry.look[1])
 		_screen.prepare_opening(clip.looks.get(key, {}).get(str(first), {}))
-	var loops := {}
-	for art in directions:
-		for loop in art.get("loops", []): loops[loop.art] = true
-	for name in loops:
+	for name in _loops_of(directions):
 		var frames: Dictionary = _art.get("loop_art", {}).get(name, {})
 		if frames.is_empty(): continue
 		for age in [1, ROUND_START_LOOP_AGE]:
 			_screen.prepare_opening(frames.get(str((age - 1) % frames.size() + 1), {}))
+
+
+## The names of the loops these images carry.
+static func _loops_of(arts: Array) -> Array:
+	var loops := {}
+	for art in arts:
+		for loop in art.get("loops", []): loops[loop.art] = true
+	return loops.keys()
 
 
 ## One robot clip's current-look frames (`RobotView.setRobotMc`'s `bodyMc`/`hatMc` frames).
