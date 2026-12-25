@@ -48,6 +48,8 @@ suites=(
 	"res://tests/avm_random_check.gd|^PASS: [0-9]+ avm random checks$"
 	"res://tools/playthrough_check.gd|^PASS: [0-9]+ full-board playthrough checks "
 	"res://tests/playground_check.gd|^PASS: [0-9]+ playground checks$|--fixed-fps 35"
+	"res://tests/playground_features_check.gd|^PASS: [0-9]+ playground feature checks$|--fixed-fps 35"
+	"res://tests/unlock_tip_timeline_check.gd|^PASS: [0-9]+ unlock tip timeline checks$|--fixed-fps 35"
 	"res://tests/playground_plugins_check.gd|^PASS: [0-9]+ playground plugin checks$|--fixed-fps 35"
 	"res://tests/playground_tools_check.gd|^PASS: [0-9]+ playground tool checks$|--fixed-fps 35"
 	"res://tests/playground_screen_check.gd|^PASS: [0-9]+ playground screen checks$|--fixed-fps 35"

@@ -74,7 +74,7 @@ func _run() -> void:
 			var human: Dictionary = roster[roster.keys()[0]]
 			var cell := _cell_of(human.get("cell", Vector2i.ZERO))
 			var picked: Dictionary = inspector.pick(BoardGeometry.cell_centre(board, cell))
-			_expect(not picked.is_empty() and String(picked.get("path", "")) != "",
+			_expect_art(not picked.is_empty() and String(picked.get("path", "")) != "",
 				"inspector.pick at the human's cell finds a node (got %s)" % picked.get("path", ""))
 
 	await playground.load_case(CASE, "blast")
@@ -112,6 +112,13 @@ func _expect(condition: bool, label: String) -> void:
 	if not condition:
 		failures += 1
 		printerr("FAIL: " + label)
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _finish() -> void:

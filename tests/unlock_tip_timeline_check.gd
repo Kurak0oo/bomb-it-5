@@ -221,7 +221,7 @@ func _check_robot(robot: int) -> void:
 	var arts := []
 	for sample: Dictionary in samples:
 		if not arts.has(int(sample.button_art)): arts.append(int(sample.button_art))
-	_expect(arts.size() > 1,
+	_expect_art(arts.size() > 1,
 		"robot %d's P1 button plays its recorded frames (art indices %s)" % [robot, arts])
 	# 5. The button also pops up with the pane, like the tip's recorded button.
 	_expect(float(first.button) < 0.75,
@@ -231,7 +231,7 @@ func _check_robot(robot: int) -> void:
 		var from := String(preview_rec.get("entry", {}).get("from_capture", ""))
 		_expect(from.begins_with("results-robot%d/" % robot),
 			"robot %d's preview is the tip's own clip from its own capture (from %s)" % [robot, from])
-		_expect(_subtree_drawn(score, preview),
+		_expect_art(_subtree_drawn(score, preview),
 			"robot %d's preview draws its own clip art at the pane's opening" % robot)
 
 
@@ -296,6 +296,13 @@ func _click(control: Control) -> void:
 
 func _find(node_name: String) -> Node:
 	return app.find_child(node_name, true, false)
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _expect(condition: bool, label: String) -> void:

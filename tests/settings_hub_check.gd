@@ -50,7 +50,7 @@ func _run() -> void:
 	await process_frame
 	await pg.start_free(SEED)
 	pg.set_playing(false)
-	_expect(FileAccess.file_exists(PHONE_ART), "the pack holds the SETTINGS render (record_screen.py phone main-menu)")
+	_expect_art(FileAccess.file_exists(PHONE_ART), "the pack holds the SETTINGS render (record_screen.py phone main-menu)")
 	for index in [1, 2, 3, 4, 0]:
 		await pg.set_screen(index, true)
 		pg.set_playing(false)
@@ -131,7 +131,7 @@ func _check_shape(index: int) -> void:
 	var relabelled := files.size() > 0
 	for f in files: relabelled = relabelled and String(f).begins_with("settings-")
 	if phone:
-		_expect(relabelled and files.size() == 2, "%s: the button shows the SETTINGS render, rest and hover (%s)" % [label, files])
+		_expect_art(relabelled and files.size() == 2, "%s: the button shows the SETTINGS render, rest and hover (%s)" % [label, files])
 	else:
 		_expect(not relabelled, "%s: the original label stays (%s)" % [label, files])
 	# A click where the button draws.
@@ -337,11 +337,12 @@ func _check_guide(label: String, hub: Control) -> void:
 	_expect(page.part == &"basics" and page.cards[0].visible and not page.power_ups.visible, "%s: GUIDE opens on BASICS" % label)
 	await _click_part(page.tabs, 1)
 	_expect(page.part == &"power_ups" and page.power_ups.visible and not page.cards[0].visible, "%s: POWER-UPS shows the list" % label)
-	_expect(page.power_ups.texture != null, "%s: the list is the original's image" % label)
+	_expect_art(page.power_ups.texture != null, "%s: the list is the original's image" % label)
 	await _click_part(page.tabs, 2)
 	_expect(page.part == &"modes" and page.mode_cards[0].visible, "%s: MODES shows the cards" % label)
 	for i in page.mode_cards.size():
-		_expect(page.mode_cards[i].texture != null and page.mode_texts[i] != "", "%s: mode %d has its card and description (%s)" % [label, i, page.mode_texts[i]])
+		_expect(page.mode_texts[i] != "", "%s: mode %d has its description" % [label, i])
+		_expect_art(page.mode_cards[i].texture != null, "%s: mode %d has its card" % [label, i])
 	await _click_part(page.tabs, 0)
 	await _click(page.try_button.get_global_rect().get_center())
 	_expect(hub.tab == &"controls", "%s: TRY CONTROLS opens CONTROLS (%s)" % [label, hub.tab])
@@ -419,3 +420,10 @@ func _expect(ok: bool, message: String) -> bool:
 		push_error("FAIL: " + message)
 		print("FAIL: " + message)
 	return ok
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)

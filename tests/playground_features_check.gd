@@ -99,7 +99,7 @@ func _run() -> void:
 
 	# Inspector pick on the human prefers the small actor over the board behind it.
 	var picked: Dictionary = inspector.pick(BoardGeometry.cell_centre(board, running.get_snapshot().actors[&"human"].cell))
-	_expect(not picked.is_empty(), "the inspector picks a node on the human's cell")
+	_expect_art(not picked.is_empty(), "the inspector picks a node on the human's cell")
 	if not picked.is_empty():
 		_expect(NodeRectsArea.of(picked.node) < 300.0 * 300.0,
 			"the pick is smaller than the board (%s)" % String(picked.path))
@@ -282,6 +282,13 @@ func _next_floor(snapshot: Dictionary, from: Vector2i, avoid := Vector2i(-1, -1)
 				func(bomb): return bomb is Dictionary and bomb.get("cell") == cell):
 			return cell
 	return Vector2i(-1, -1)
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
 
 
 func _expect(condition: bool, label: String) -> void:

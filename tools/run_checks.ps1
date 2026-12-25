@@ -55,6 +55,8 @@ $suites = @(
     @{ Script = 'res://tests/touch_input_check.gd'; Success = '^PASS: \d+ touch input checks$' }
     @{ Script = 'res://tests/unlock_tip_outfit_check.gd'; Success = '^PASS: \d+ unlock tip outfit checks \(\d+ combinations\)$' }
     @{ Script = 'res://tests/playground_check.gd'; Success = '^PASS: \d+ playground checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/playground_features_check.gd'; Success = '^PASS: \d+ playground feature checks$'; Args = @('--fixed-fps', '35') }
+    @{ Script = 'res://tests/unlock_tip_timeline_check.gd'; Success = '^PASS: \d+ unlock tip timeline checks$'; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/playground_plugins_check.gd'; Success = '^PASS: \d+ playground plugin checks$'; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/playground_tools_check.gd'; Success = '^PASS: \d+ playground tool checks$'; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/playground_screen_check.gd'; Success = '^PASS: \d+ playground screen checks$'; Args = @('--fixed-fps', '35') }

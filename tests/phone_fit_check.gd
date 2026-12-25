@@ -428,7 +428,7 @@ func _touch_controls(start: int, close: int) -> void:
 	_expect(touch.bomb_area.has_area() and touch.stick_area.has_area(), "16:9: resuming restores them")
 	# A gameplay screen replacing this one (a retry) sets its own areas before this one goes:
 	# this one leaving must not clear them; the new one leaving does.
-	_expect(controls._icon.texture != null, "16:9: the button shows the board's bomb")
+	_expect_art(controls._icon.texture != null, "16:9: the button shows the board's bomb")
 	var Controls: GDScript = controls.get_script()
 	var made := Time.get_ticks_usec()
 	var next: Node2D = Controls.new(swf, pg.app.game)
@@ -517,7 +517,7 @@ func _check_menus(index: int) -> void:
 		_check_cover("%s %s" % [label, pair[0]], swf, index != 0, Vector2(pg.viewport.size))
 		var paths: PackedStringArray = swf.background_paths()
 		match pair[0]:
-			&"title": _expect(paths.size() > 2 and paths[-1].ends_with("/@1147"),
+			&"title": _expect_art(paths.size() > 2 and paths[-1].ends_with("/@1147"),
 				"%s title: its background ends at the opaque sky @1147 (%s)" % [label, paths[-1] if paths.size() > 0 else ""])
 			&"menu": _expect(paths.size() == 1 and paths[0].ends_with("/bg"), "%s menu: its background is bg (%s)" % [label, paths])
 			&"settings": _expect(paths.size() == 1 and not paths[0].ends_with("/@711"),
@@ -741,3 +741,10 @@ func _expect(ok: bool, message: String) -> bool:
 		failures += 1
 		printerr("FAIL: " + message)
 	return ok
+
+
+## An expectation about the original's own images: it holds when any local art is present,
+## and is noted as skipped when there is none.
+func _expect_art(ok: bool, message: String) -> void:
+	if DirAccess.dir_exists_absolute("res://original"): _expect(ok, message)
+	else: print("SKIP (no local art): " + message)
