@@ -57,6 +57,7 @@ suites=(
 	"res://tests/sheet_fetch_check.gd|^PASS: [0-9]+ sheet fetch checks$"
 	"res://tests/swf_atlas_web_path_check.gd|^PASS: [0-9]+ swf atlas web path checks$"
 	"res://tests/web_pack_check.gd|^PASS: web pack checks$"
+	"res://tests/web_prefetch_check.gd|^PASS: web prefetch |--fixed-fps 35"
 	"res://tests/phone_fit_check.gd|^PASS: [0-9]+ phone fit checks$|--fixed-fps 35"
 	"res://tests/settings_hub_check.gd|^PASS: [0-9]+ settings hub checks$|--fixed-fps 35"
 	"res://tests/playground_free_play_check.gd|^PASS: [0-9]+ playground free play checks$|--fixed-fps 35"

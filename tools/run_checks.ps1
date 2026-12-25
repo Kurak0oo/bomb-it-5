@@ -43,7 +43,10 @@ $suites = @(
     @{ Script = 'res://tests/audio_check.gd'; Success = '^PASS: \d+ audio checks$' }
     @{ Script = 'res://tests/audio_exit_check.gd'; Success = '^PASS: audio exit checks$' }
     @{ Script = 'res://tests/web_phone_check.gd'; Success = '^PASS: web phone checks$' }
+    @{ Script = 'res://tests/sheet_fetch_check.gd'; Success = '^PASS: \d+ sheet fetch checks$' }
+    @{ Script = 'res://tests/swf_atlas_web_path_check.gd'; Success = '^PASS: \d+ swf atlas web path checks$' }
     @{ Script = 'res://tests/web_pack_check.gd'; Success = '^PASS: web pack checks$' }
+    @{ Script = 'res://tests/web_prefetch_check.gd'; Success = '^PASS: web prefetch '; Args = @('--fixed-fps', '35') }
     @{ Script = 'res://tests/settings_data_check.gd'; Success = '^PASS: \d+ settings data checks$' }
     @{ Script = 'res://tests/quality_check.gd'; Success = '^PASS: \d+ quality checks$' }
     @{ Script = 'res://tests/ai_trace_check.gd'; Success = '^PASS: \d+ ai trace checks$' }

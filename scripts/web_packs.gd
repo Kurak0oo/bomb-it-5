@@ -170,8 +170,8 @@ func _fetch(name: String, file: String) -> bool:
 ## the pack itself, and a failed download is fetched again there.
 func stage(name: String) -> bool:
 	if mounted.has(name): return true
-	if busy or not enabled(): return false
 	var local := not test_root.is_empty()
+	if busy or not (local or _can_prefetch()): return false
 	var file := (test_root if local else "user://").path_join(name + ".pck")
 	if local:
 		if not FileAccess.file_exists(file): return false
