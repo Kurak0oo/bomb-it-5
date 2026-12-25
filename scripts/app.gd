@@ -162,6 +162,7 @@ func seed_math_random(seed: int) -> void:
 
 
 func _exit_tree() -> void:
+	SwfScreen.drop_ahead()
 	SwfScreen.finish_warming()
 
 
@@ -189,7 +190,7 @@ func show_title() -> void:
 	# Decode the menu's art in the background now, so PLAY (and every later return to the
 	# menu) does not wait on disk.
 	if WebPacks.enabled():
-		_prime_tables.call_deferred(swf, [&"menu"])
+		_warm_next.call_deferred(swf, &"menu")
 		return
 	(func(): SwfScreen.warm(&"menu", swf.pixels_per_unit())).call_deferred()
 
@@ -197,19 +198,19 @@ func show_title() -> void:
 ## Parse mounted destinations while their predecessor is live. Only the fixed route's
 ## screen tables are cached, never the controllers, their session data or the hit tree.
 ## WebPacks owns downloads and clears these tables on a cold load or exit.
-func _prime_tables(source, names: Array) -> void:
+func _prime_tables(source, names: Array, then := Callable()) -> void:
 	if not WebPacks.enabled() or not is_instance_valid(source) or source.get_parent() != screen: return
-	for i in names.size():
-		var id: StringName = names[i]
+	for id: StringName in names:
 		if not WebPacks.mounted.has(id): continue
-		if WebPacks.layouts.has(id) and WebPacks.manifests.has(id): continue
-		WebPacks.layouts[id] = SwfScreen.layout_of(id)
-		WebPacks.manifests[id] = SwfScreen._manifest_of(id)
-		# One destination per frame. A bound connection goes away with App
-		# even if the viewport closes before the next frame.
-		if i + 1 < names.size():
-			get_tree().process_frame.connect(_prime_tables.bind(source, names.slice(i + 1)), CONNECT_ONE_SHOT)
+		if not WebPacks.layouts.has(id): WebPacks.layouts[id] = SwfScreen.layout_of(id)
+		elif not WebPacks.manifests.has(id): WebPacks.manifests[id] = SwfScreen._manifest_of(id)
+		else: continue
+		# One table per frame. A bound connection goes away with App even if the viewport
+		# closes before the next frame.
+		var rest := _prime_tables.bind(source, names, then)
+		if not get_tree().process_frame.is_connected(rest): get_tree().process_frame.connect(rest, CONNECT_ONE_SHOT)
 		return
+	if then.is_valid(): then.call()
 
 
 ## MainMenuUI.startHandle, GameSettingsUI.confirmHandle and PauseUI.onMainClickHandler
@@ -246,7 +247,7 @@ func show_main_menu(from_title := false) -> void:
 	audio.null_game_music()
 	audio.create_ui_music()
 	swf.present_opening()
-	_prime_tables.call_deferred(swf, [&"settings"])
+	_warm_next.call_deferred(swf, &"settings")
 
 
 ## On phones HOW TO PLAY opens the Settings hub, so it reads SETTINGS: the button rendered
@@ -498,7 +499,8 @@ func show_settings() -> void:
 	# `GameSettingsUI`, ported: it drives the screen's clips and writes the session.
 	swf.set_meta("controller", GameSettingsUI.new(swf, self))
 	swf.present_opening()
-	_prime_tables.call_deferred(swf, [&"character", &"menu"])
+	_prime_tables.call_deferred(swf, [&"menu"])
+	_warm_next.call_deferred(swf, &"character")
 	audio.null_game_music()
 
 ## `CharacterSelectUI` + `ClothesPanel`, ported: robots, outfits and hats on the original
@@ -510,6 +512,7 @@ func show_character_select() -> void:
 	swf.set_meta("controller", CharacterSelectUI.new(swf, self))
 	swf.present_opening()
 	_prime_tables.call_deferred(swf, [&"loading_map", &"game", &"pause", &"settings"])
+	_warm_next.call_deferred(swf, &"loading_map")
 
 
 func start_session() -> void:
@@ -667,7 +670,7 @@ func _game_screen(recorded: bool) -> void:
 		if not game.pause_changed.is_connected(_pause_screen): game.pause_changed.connect(_pause_screen)
 	if swf.live_game:
 		cartoon.started.connect(WebPacks.active.prefetch_next.bind("score"))
-		cartoon.still.connect(_warm_score.bind(swf))
+		cartoon.still.connect(_warm_next.bind(swf, &"score"))
 	if loading != null:
 		var plan: Dictionary = loading.get_meta("controller").schedule()
 		# UI_reading is the UI container's second child while it shows: the HUD is `@0#0`.
@@ -801,16 +804,18 @@ static func _hud_path(game_swf: Node2D) -> String:
 	return ""
 
 
-## Packed builds make art on the main thread. The end cartoon holds its last image for over two
-## seconds with the outcome decided, so the score screen's pack, tables and first images are
-## made ready under it, a few milliseconds a frame, instead of all at once when it closes. Not
-## sooner: the cartoon's own images would push these out of the cache. Whatever is not ready in
-## time is made on opening, as before.
-func _warm_score(swf: SwfScreen) -> void:
-	if not await WebPacks.active.stage("score"): return
-	if not is_instance_valid(swf) or swf != _game_swf or swf.get_parent() != screen: return
-	_prime_tables(swf, [&"score"])
-	SwfScreen.warm_opening(&"score", swf, screen.size, SafeArea.phone())
+## Packed builds make art on the main thread, so a page that makes its images as it opens
+## freezes. While `swf` shows and little happens, bring in the pack, tables and first images of
+## the page that comes next, a few milliseconds a frame. Whatever is not ready in time is made
+## on opening. For the score that is under the end cartoon's last image, which holds for two
+## seconds: any sooner, and the cartoon's own images push these out of the cache.
+func _warm_next(swf, id: StringName, wait := 2) -> void:
+	if not WebPacks.enabled() or not is_instance_valid(swf) or swf.get_parent() != screen: return
+	if wait > 0:  # The frame that opens `swf` is long enough already.
+		get_tree().process_frame.connect(_warm_next.bind(swf, id, wait - 1), CONNECT_ONE_SHOT)
+		return
+	if not await WebPacks.active.stage(String(id)): return
+	_prime_tables(swf, [id], func(): SwfScreen.warm_opening(id, swf, screen.size, SafeArea.phone()))
 
 
 func _on_level_settled(snapshot: Dictionary, delay := 0) -> void:
@@ -844,6 +849,7 @@ func show_score(snapshot: Dictionary, delay := 0) -> void:
 	swf.set_meta("controller", OnePScoreUI.new(swf, self, OnePScoreUI.game_result(session.last_result), round_state))
 	swf.present_opening()
 	_prime_tables.call_deferred(swf, [&"loading_map", &"game", &"pause"])
+	_warm_next.call_deferred(swf, &"loading_map")
 
 
 ## The comparison loop (tools/compare/godot_capture.gd `settle`) and `--screen score` only.

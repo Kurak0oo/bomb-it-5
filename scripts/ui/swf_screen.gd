@@ -81,6 +81,12 @@ const ART_BUDGET := 256 * 1024 * 1024
 ## beyond that, pinned art is evicted least recently shown first (the round's normal frames),
 ## keeping the current robots' four direction clips last.
 const PIN_BUDGET := ART_BUDGET / 2
+## ART_BUDGET of a packed build.
+const WEB_ART_BUDGET := 48 * 1024 * 1024
+## How far ahead of its animation a packed build's screen makes its own art, in SWF frames.
+## Its whole timeline is many times the budget, and would push out what shows next: so the
+## art made and not yet reached also stays within half of it.
+const WEB_FILL_AHEAD := 70
 ## Resample requests `prefetch`/`pin` start per frame (round load), so a round's images do
 ## not queue all at once.
 const PREFETCH_PER_FRAME := 256
@@ -118,6 +124,16 @@ static var _fonts := {}
 # speculative work. Drop unstarted work with its screen.
 static var _visible_jobs := []
 static var _background_jobs := {}
+## The live screens' own later art (`_plan_fill`): {owner, px, base, rows, at, next, made, bytes}.
+static var _fills: Array[Dictionary] = []
+## The images `warm_opening` asked for, by key: they stay cached until the screen that asked
+## goes away, and their jobs take every second frame of a screen whose own art never stops.
+static var _next_page := {}
+static var _next_owner := 0
+## The page that comes next, built a little each frame outside the tree until `create` takes
+## it, and its id while entries are left.
+static var _ahead: Node2D = null
+static var _ahead_screen := &""
 static var _pump_frame := -1
 static var _warm_tasks: Array[int] = []
 ## The actors pack parsed once (`actor_art`); `_actors_task` is its background parse and
@@ -143,6 +159,9 @@ static var _cancel_warm := false
 
 var live_game := false  # Web gameplay only, never a recorded round or frame-locked comparison.
 var screen_name: StringName
+var _building := {}  # the pack manifest while entries are left to build
+var _built := 0
+var _pack_dir := ""  # this screen's pack folder, for `_add_art`
 var layout: Dictionary
 var by_path: Dictionary = {}
 var art_loaded := 0
@@ -202,10 +221,37 @@ var cover_scale := 1.0
 
 
 static func create(screen: StringName, delay := 0) -> Node2D:
-	var node: Node2D = load("res://scripts/ui/swf_screen.gd").new()
+	var node: Node2D = _ahead if is_instance_valid(_ahead) and _ahead.screen_name == screen else null
+	if node == null:
+		node = load("res://scripts/ui/swf_screen.gd").new()
+		node._begin_build(screen)
+	else:
+		_ahead = null
+	drop_ahead()
 	node.open_delay = delay
-	node.build(screen)
+	node._finish_build()
 	return node
+
+
+## Free the page being built ahead: another one opens, or the app closes.
+static func drop_ahead() -> void:
+	if is_instance_valid(_ahead):
+		_ahead._hits.free()  # not its child until the page is finished
+		_ahead.free()
+	_ahead = null
+	_ahead_screen = &""
+
+
+## Build some of the page `warm_opening` was asked for, up to the time `until`. True when
+## there is nothing left to build.
+static func _build_ahead(until: int) -> bool:
+	if _ahead_screen == &"": return true
+	if _ahead == null:
+		_ahead = load("res://scripts/ui/swf_screen.gd").new()
+		_ahead._begin_build(_ahead_screen)
+	if not _ahead._build_entries(until): return false
+	_ahead_screen = &""
+	return true
 
 
 static func layout_of(screen: StringName) -> Dictionary:
@@ -264,13 +310,19 @@ func _atlas_id(art: Dictionary) -> String:
 
 
 func build(screen: StringName) -> void:
+	_begin_build(screen)
+	_finish_build()
+
+
+func _begin_build(screen: StringName) -> void:
 	if screen != &"game" or not _records.is_empty(): release_atlas()
-	_created_frame = Engine.get_process_frames()
 	screen_name = screen
+	_pack_dir = ""
 	name = "Swf_" + String(screen)
 	layout = layout_of(screen)
 	_timeline = layout.get("timeline") if layout.get("timeline") is Dictionary else {}
-	var manifest := _manifest()
+	_building = _manifest()
+	_built = 0
 	var background := Node2D.new()
 	background.name = "StageBackground"
 	background.set_meta("swf_art", true)
@@ -280,7 +332,16 @@ func build(screen: StringName) -> void:
 	_hits = Node2D.new()
 	_hits.name = "Hits"
 	_hits.set_meta("swf_art", true)
-	for entry: Dictionary in layout.nodes:
+
+
+## Make the nodes and records of the entries not built yet, up to the time `until` (0: all).
+## True once none is left.
+func _build_entries(until := 0) -> bool:
+	var manifest := _building
+	while _built < layout.nodes.size():
+		if until > 0 and Time.get_ticks_usec() >= until: return false
+		var entry: Dictionary = layout.nodes[_built]
+		_built += 1
 		var path: String = entry.path
 		if by_path.has(path):
 			push_error("duplicate layout path %s: re-record the golden with the current reference player" % path)
@@ -321,6 +382,13 @@ func build(screen: StringName) -> void:
 			_by_name.get_or_add(String(entry.name).split("@")[0], rec)
 		var relative := _relative(path)
 		if not relative.is_empty(): _by_name[relative] = rec
+	return true
+
+
+func _finish_build() -> void:
+	_build_entries()
+	_building = {}
+	_created_frame = Engine.get_process_frames()
 	add_child(_hits)
 	# `UIManager.init`: `_mainMC.scrollRect = new Rectangle(0, 0, 700, 510)`: nothing shows
 	# outside the stage (the menus' balloons and sweets drift off its sides). The letterbox
@@ -1272,6 +1340,8 @@ func _exit_tree() -> void:
 	release_atlas()
 	_live_static = false
 	if WebPacks.enabled():
+		_drop_fill()
+		if _next_owner == get_instance_id(): _next_page = {}
 		for key in _background_jobs.keys():
 			if _background_jobs[key].owner == get_instance_id():
 				_queued.erase(key)
@@ -1880,19 +1950,7 @@ func _process(delta: float) -> void:
 	_pump_prefetch()
 	if WebPacks.enabled() and _pump_frame != Engine.get_process_frames():
 		_pump_frame = Engine.get_process_frames()
-		var until := Time.get_ticks_usec() + 5000
-		while Time.get_ticks_usec() < until:
-			var job: Dictionary
-			if not _visible_jobs.is_empty():
-				job = _visible_jobs.pop_front()
-			elif not _background_jobs.is_empty():
-				for key in _background_jobs:
-					job = _background_jobs[key]
-					break
-				_background_jobs.erase(job.key)
-			else:
-				break
-			_make(job.file, job.fit.w, job.fit.h, job.fit.pads, job.key, job.owner)
+		_pump_art(Time.get_ticks_usec() + 5000)
 	_show_ready()
 	# A screen made by input (a click) during this frame has not run a frame yet: in the
 	# original, input lands between frames and the next frame is the screen's first.
@@ -2246,8 +2304,10 @@ func _switch_art(rec: Dictionary, pick: int) -> void:
 	if _px <= 0.0 and not frame_locked: return
 	var art: Dictionary = rec.art[pick]
 	# First placement must survive the opening tick even when the shared
-	# decode budget is exhausted. Subsequent samples keep the previous texture.
-	if coalesce and rec.get("placed", -1) == pick and is_equal_approx(rec.placed_px, _px_of(rec)):
+	# decode budget is exhausted. Subsequent samples keep the previous texture. What a
+	# packed screen shows already is not made again when the cache drops it.
+	if (coalesce or (WebPacks.enabled() and not frame_locked)) and rec.get("placed", -1) == pick \
+			and is_equal_approx(rec.placed_px, _px_of(rec)):
 		return
 	if atlas != null and not atlas.ready:
 		_waiting[rec.path] = rec
@@ -2469,9 +2529,7 @@ func _add_piece_art(rec: Dictionary, manifest: Dictionary) -> void:
 		if frames is Dictionary:
 			if WebPacks.enabled() and manifest.get("phone_sequences", {}).has(path):
 				rec.phone_px = float(manifest.phone_sequences[path])
-			var keys: Array = frames.keys()
-			keys.sort_custom(func(a, b): return int(a) < int(b))
-			for key in keys: _add_art(rec, frames[key], int(key), -1)
+			for key in _by_number(frames): _add_art(rec, frames[key], int(key), -1)
 		else:
 			_add_outline(rec, entry.get("render_bounds", entry.get("stage_bounds", [])))
 	# Art per clip frame: recorded hover/press states, and every frame of a widget.
@@ -2493,15 +2551,29 @@ func _add_piece_art(rec: Dictionary, manifest: Dictionary) -> void:
 				art["at"] = _global_at(rec, capture)
 
 
+## A sequence's frame keys in number order: the packs are written that way, so sorting them,
+## the slow part of building a page, is only for one that is not.
+static func _by_number(frames: Dictionary) -> Array:
+	var keys := frames.keys()
+	var last := -1
+	for key: String in keys:
+		if int(key) < last:
+			keys.sort_custom(func(a, b): return int(a) < int(b))
+			break
+		last = int(key)
+	return keys
+
+
 ## One rendered image of a piece. It was rendered in stage space at timeline `at`: its sprite
 ## undoes the node's transform at that frame, so later motion of the node carries the art.
 ## The image is decoded and resampled only when the art is first shown (or by `warm`).
 func _add_art(rec: Dictionary, piece: Dictionary, at: int, state: int) -> Dictionary:
 	# The screen's own pack, or another screen's when the art comes from its capture (the
 	# picked robot's head, rendered once on the score screen and placed on both end screens).
-	var base := (PACK % screen_name).get_base_dir()
-	if piece.get("pack") is String: base = "res://original/screens/" + String(piece.pack)
-	var file := WebPacks.path(base.path_join(piece.file))
+	if _pack_dir.is_empty(): _pack_dir = WebPacks.path((PACK % screen_name).get_base_dir()) + "/"
+	var file: String = _pack_dir + piece.file
+	if piece.get("pack") is String: file = WebPacks.path(("res://original/screens/" + String(piece.pack)).path_join(piece.file))
+	elif file.contains(".."): file = WebPacks.path(file)
 	if atlas == null and not WebPacks.enabled() and not FileAccess.file_exists(file): return {}
 	var size: Array = piece.get("pixel_size", [])
 	var art := {"file": file, "scale": float(piece.scale), "index": at,
@@ -2559,7 +2631,8 @@ func _refresh_art() -> void:
 	# frames and other robots show without waiting.
 	if atlas == null and not frame_locked and not _warm_started:
 		_warm_started = true
-		warm(screen_name, _px, get_instance_id())
+		if not WebPacks.enabled(): warm(screen_name, _px, get_instance_id())
+		elif is_inside_tree(): _plan_fill()
 
 
 ## Whether the art's image is ready at the screen scale, or being resampled, or cannot be:
@@ -2764,9 +2837,9 @@ static func _cache_put(key: String, image: Image) -> void:
 		# Least recently shown first, but never a pinned image (the round's prefetch): the
 		# clip a turn or ride change shows must stay ready.
 		var i := 0
-		while _resized_bytes > (48 * 1024 * 1024 if WebPacks.enabled() else ART_BUDGET) and i < _resized_order.size():
+		while _resized_bytes > (WEB_ART_BUDGET if WebPacks.enabled() else ART_BUDGET) and i < _resized_order.size():
 			var old: String = _resized_order[i]
-			if _pinned.has(old):
+			if _pinned.has(old) or _next_page.has(old):
 				i += 1
 				continue
 			_resized_order.remove_at(i)
@@ -2856,23 +2929,12 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 		for by_frame in manifest.get(source, {}).values():
 			for piece in by_frame.values(): jobs.append([int(piece.get("index", 0)), piece])
 	for path in manifest.get("sequences", {}):
-		if WebPacks.enabled() and manifest.get("phone_sequences", {}).has(path): continue
 		var frames: Dictionary = manifest.sequences[path]
 		for at in frames: jobs.append([int(at), frames[at]])
 	for by_frame in manifest.get("frame_sequences", {}).values():
 		for seq in by_frame.values():
 			for at in seq.frames: jobs.append([int(at), seq.frames[at]])
 	jobs.sort_custom(func(a, b): return a[0] < b[0])
-	if WebPacks.enabled():
-		for job in jobs:
-			var piece: Dictionary = job[1]
-			var size: Array = piece.get("pixel_size", [])
-			var path := base.path_join(piece.file).simplify_path()
-			if size.size() != 2 or not FileAccess.file_exists(path): continue
-			var fit := _fit(path, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]),
-				Vector2(size[0], size[1]), float(piece.scale), px)
-			_request(path, fit, false, owner)
-		return
 	_warm_tasks.append(WorkerThreadPool.add_task(func():
 		for job in jobs:
 			if _cancel_warm: return
@@ -2893,7 +2955,7 @@ static func warm(screen: StringName, px: float, owner := 0) -> void:
 			if not known: _make(path, fit.w, fit.h, fit.pads, fit.key, owner), false))
 
 
-## Queue, behind anything on screen now, the still pieces that page `screen` shows on its first
+## Queue, behind what shows now, the still pieces that page `screen` shows on its first
 ## frame, at the size `fit` will give them in a window of `size`. `live` is the screen showing
 ## now: its frames make the images and its end drops those not made. Needs the page's pack.
 static func warm_opening(screen: StringName, live: Node2D, size: Vector2, covered: bool) -> void:
@@ -2908,6 +2970,14 @@ static func warm_opening(screen: StringName, live: Node2D, size: Vector2, covere
 	var base := (PACK % screen).get_base_dir()
 	var shown := {}
 	var backdrop := {}
+	_next_page = {}
+	_next_owner = live.get_instance_id()
+	drop_ahead()
+	_ahead_screen = screen
+	# Beside a round's pinned art a quarter of the cache still turns over.
+	_cache_lock.lock()
+	var room := mini(WEB_ART_BUDGET / 2, WEB_ART_BUDGET * 3 / 4 - _pinned_bytes_locked())
+	_cache_lock.unlock()
 	var leading := true  # still among the stage-covering clips at the bottom (`background_paths`)
 	for entry: Dictionary in page.nodes:
 		var path: String = entry.path
@@ -2929,8 +2999,97 @@ static func warm_opening(screen: StringName, live: Node2D, size: Vector2, covere
 		if not shown[path] or entry.role != "piece" or pixels.size() != 2: continue
 		var file := WebPacks.path(base.path_join(piece.file))
 		if not FileAccess.file_exists(file): continue
-		_request(file, _fit(file, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]), Vector2(pixels[0], pixels[1]),
-			float(piece.scale), enlarged if covered and backdrop[path] else px), false, live.get_instance_id())
+		var fit := _fit(file, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]), Vector2(pixels[0], pixels[1]),
+			float(piece.scale), enlarged if covered and backdrop[path] else px)
+		if _next_page.has(fit.key): continue
+		room -= int(fit.w) * int(fit.h) * 4
+		if room < 0: break
+		_next_page[fit.key] = true
+		_request(file, fit, false, live.get_instance_id())
+
+
+## Packed builds: make art on the main thread up to the time `until`. What shows comes first,
+## then this round's requests, the live screens' next two seconds, and the page that comes
+## next. A screen whose own art never stops (the menu) gives that page every second frame once
+## its first second is over.
+func _pump_art(until: int) -> void:
+	var yields := _next_owner == get_instance_id() and _pump_frame % 2 == 0 and frames_since_created > FPS
+	while Time.get_ticks_usec() < until:
+		var job := _take_job(true) if yields else {}
+		if job.is_empty() and yields and not _build_ahead(until): continue
+		if job.is_empty() and not _visible_jobs.is_empty(): job = _visible_jobs.pop_front()
+		if job.is_empty(): job = _take_job(false)
+		if job.is_empty(): job = _take_fill()
+		if job.is_empty(): job = _take_job(true)
+		if not job.is_empty(): _make(job.file, job.fit.w, job.fit.h, job.fit.pads, job.key, job.owner)
+		elif _build_ahead(until): return
+
+
+## The first background job that is, or is not, an image of the page that comes next.
+static func _take_job(next_page: bool) -> Dictionary:
+	for key in _background_jobs:
+		if _next_page.has(key) != next_page: continue
+		var job: Dictionary = _background_jobs[key]
+		_background_jobs.erase(key)
+		return job
+	return {}
+
+
+## The next image a live screen's animation comes to, if it is near.
+static func _take_fill() -> Dictionary:
+	for fill in _fills:
+		var now: int = instance_from_id(fill.owner).index
+		while not fill.made.is_empty() and fill.made[0][0] <= now: fill.bytes -= fill.made.pop_front()[1]
+		while fill.at <= now + WEB_FILL_AHEAD and fill.bytes < WEB_ART_BUDGET / 2:
+			var row: Array = fill.rows.get(fill.at, [])
+			if fill.next >= row.size():
+				fill.at += 1
+				fill.next = 0
+				continue
+			var piece: Dictionary = row[fill.next]
+			fill.next += 1
+			var size: Array = piece.get("pixel_size", [])
+			var file: String = fill.base.path_join(piece.file).simplify_path()
+			if size.size() != 2 or not FileAccess.file_exists(file): continue
+			var fit := _fit(file, Vector2(piece.pixel_origin[0], piece.pixel_origin[1]),
+				Vector2(size[0], size[1]), float(piece.scale), fill.px)
+			if _queued.has(fit.key) or _failed.has(fit.key): continue
+			if fill.at > now:
+				var bytes := int(fit.w) * int(fit.h) * 4
+				fill.made.append([fill.at, bytes])
+				fill.bytes += bytes
+			if _cached(fit.key) != null: continue  # and now the last to be dropped
+			return {"file": file, "fit": fit, "key": fit.key, "owner": fill.owner}
+	return {}
+
+
+## Packed builds: the screen's art by the timeline index it first shows at, for `_take_fill`.
+func _plan_fill() -> void:
+	var manifest := _manifest_of(screen_name)
+	var rows := {}
+	for path in manifest.get("pieces", {}):
+		var piece: Dictionary = manifest.pieces[path]
+		# A still that shows is there from the start: its own index is when it was rendered.
+		var shows: bool = _by_path_rec.has(path) and _by_path_rec[path].entry.effective_visible
+		rows.get_or_add(0 if shows else int(piece.get("index", 0)), []).append(piece)
+	for source in ["states", "frames"]:
+		for by_frame in manifest.get(source, {}).values():
+			for piece in by_frame.values(): rows.get_or_add(int(piece.get("index", 0)), []).append(piece)
+	for path in manifest.get("sequences", {}):
+		if manifest.get("phone_sequences", {}).has(path): continue
+		var frames: Dictionary = manifest.sequences[path]
+		for at in frames: rows.get_or_add(int(at), []).append(frames[at])
+	for by_frame in manifest.get("frame_sequences", {}).values():
+		for seq in by_frame.values():
+			for at in seq.frames: rows.get_or_add(int(at), []).append(seq.frames[at])
+	_drop_fill()
+	_fills.append({"owner": get_instance_id(), "px": _px, "rows": rows, "at": 0, "next": 0, "made": [], "bytes": 0,
+		"base": WebPacks.path((PACK % screen_name).get_base_dir())})
+
+
+func _drop_fill() -> void:
+	for i in range(_fills.size() - 1, -1, -1):
+		if _fills[i].owner == get_instance_id(): _fills.remove_at(i)
 
 
 ## Collect finished background tasks (each must be waited for once).
