@@ -107,6 +107,28 @@ def inventory(source, work):
             groups["actors"].discard(path)
             groups.setdefault("actors_r%d" % next(iter(owners)), set()).add(path)
     assert "actors_r6" not in groups and "actors_r7" not in groups
+    # Frames shared between several robots are tiny; keep them out of the effect art so an
+    # uncovered robot's round does not fetch 25 MB of covered effects for 14 pictures.
+    shared_robot = {p for p in groups["actors"] if len(owner_of.get(p, ())) > 1}
+    assert len(shared_robot) == 14, len(shared_robot)
+    groups["actors"] -= shared_robot
+    groups["actors_shared_art"] = shared_robot
+    # Split the gameplay packs into data (JSON) and art (PNG/WebP). Robot-only art
+    # packs are art already; look tables and the actors index are data. Packs that
+    # only show outside the sheets' coverage (loading map, pause, menus, arenas) stay whole.
+    for name in list(groups):
+        if name in ("game", "items", "cartoons", "actors") or name.startswith("look_") or name.startswith("actors_r"):
+            files = groups[name]
+            data = {p for p in files if p.suffix not in (".png", ".webp")}
+            art = files - data
+            if name.startswith("actors_r"):
+                assert not data and art, name
+                groups[name + "_art"] = art
+                del groups[name]
+            else:
+                groups[name] = data
+                assert data, name
+                if art: groups[name + "_art"] = art
     result = {}
     for name, files in groups.items():
         entries = {}

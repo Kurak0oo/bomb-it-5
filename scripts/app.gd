@@ -21,6 +21,7 @@ const Audio = preload("res://scripts/original_audio.gd")
 const Haptics = preload("res://scripts/haptics.gd")
 const Quality = preload("res://scripts/quality.gd")
 const SwfScreen = preload("res://scripts/ui/swf_screen.gd")
+const SwfAtlas = preload("res://scripts/ui/swf_atlas.gd")
 const GameSettingsUI = preload("res://scripts/ui/game_settings_ui.gd")
 const CharacterSelectUI = preload("res://scripts/ui/character_select_ui.gd")
 const HowToPlayUI = preload("res://scripts/ui/how_to_play_ui.gd")
@@ -103,10 +104,18 @@ var recorded_round: Dictionary = {}
 var _recorded_mode: StringName = &""
 ## The generated gameplay screen of the current round (its pause screen goes over it).
 var _game_swf: Node2D
+## The round art packs to fetch if the sheets fail while loading, and the round seats.
+var _fallback_art: Array = []
+var _round_seats: Array = []
+## idle: not fetched; busy: fetch running; done: every pack mounted; failed: prepare false.
+var _fallback_state := "idle"
 
 
 func _ready() -> void:
-	if WebPacks.enabled(): add_child(WebPacks.new())
+	if WebPacks.enabled():
+		var web_packs := WebPacks.new()
+		add_child(web_packs)
+		web_packs.art_missing.connect(_on_art_missing)
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	skin = VisualSkin.new()
 	store = SaveStore.new(save_path)
@@ -545,20 +554,83 @@ func _start_level() -> void:
 	game.touch.reset()
 	if WebPacks.enabled():
 		var seats: Array = game.get_snapshot().actors.values()
-		# From the seats and the mode: shared packs, the mode's art, the arena's pack
-		# outside Cinema and each seated robot's own art pack.
+		# The sheets cover only Cinema's gameplay screen: game, items, cartoons, actors
+		# and the look packs. A known sheet index, ASTC and a Cinema round let covered
+		# original pictures stay on the server; anything else fetches the art as before.
+		var sheets: bool = not recorded and game.stage_set == &"cinema" and SwfScreen.atlas_url != "" \
+				and SwfAtlas.supports_astc() and WebPacks.sheet_index() == SwfScreen.atlas_url.get_file()
 		var packs := WebPacks.round_packs(seats, session.mode, game.stage_set)
-		# UIManager.gamePlay / gameReStart: a mounted round starts loading on
-		# the accepted press. Never construct a board with an absent pack or look table.
-		# The same pack list prepare mounts is tested here, or a mode change in one
-		# session (Arcade to Green Zone) would skip the flag's art.
 		var mounted := func(id): return WebPacks.mounted.has(id)
-		if not packs.all(mounted) or not WebPacks.looks_for(seats, GameActors.resolve_look_key).all(mounted):
+		# Data first: the look tables and the actors index decide which art the sheets cover.
+		if not packs.all(mounted) or not WebPacks.actors.has("robots"):
 			if not await WebPacks.active.prepare(packs, seats, GameActors.resolve_look_key): return
+		var looks := WebPacks.looks_for(seats, GameActors.resolve_look_key)
+		var art := WebPacks.round_art(seats, looks, sheets)
+		# UIManager.gamePlay / gameReStart: a mounted round starts loading on the accepted
+		# press. Never construct a board with an absent pack or look table; the same lists
+		# are tested here and mounted by prepare, or a mode or outfit change in one
+		# session would skip its art.
+		if not art.all(mounted) or not looks.all(mounted):
+			if not await WebPacks.active.prepare(art, seats, GameActors.resolve_look_key): return
+		# If the sheets fail while loading, every art pack is fetched before the round starts.
+		_fallback_art = WebPacks.round_art(seats, looks, false) if sheets else []
+		_round_seats = seats
+		_fallback_state = "idle"
 	_game_screen(recorded)
+	if is_instance_valid(_game_swf):
+		_game_swf.fallback_ready = _fallback_art.is_empty()
+		if not _fallback_art.is_empty(): _watch_atlas_fallback.call_deferred()
 	current = &"playing"
 	_prime_tables.call_deferred(_game_swf, [&"menu", &"score"])
 	queue_redraw()
+
+
+## The sheets failed while loading: fetch every original art pack, then let the loading
+## screen release the atlas and draw the source pictures. The round waits for the art; it
+## never starts on missing pictures and never hangs.
+func _watch_atlas_fallback() -> void:
+	var swf := _game_swf
+	while is_instance_valid(swf) and swf.atlas == null: await get_tree().process_frame
+	while is_instance_valid(swf) and swf.atlas != null and swf.atlas.loading and swf.atlas.failure == "":
+		await get_tree().process_frame
+	if not is_instance_valid(swf) or swf.atlas == null or swf.atlas.failure == "": return
+	# Release the loading screen only when every fallback pack is mounted: a fetch already
+	# running (started by a missing picture) is awaited, and a failed pack never opens it.
+	var ok: bool = await _fetch_fallback_art()
+	if ok and is_instance_valid(swf): swf.fallback_ready = true
+
+
+## Fetch every original art pack of the round. Idempotent: a second caller waits for the
+## fetch already running and gets its result. True only when every one of these packs is
+## mounted; a prepare that reports false leaves the state failed and is not ignored.
+func _fetch_fallback_art() -> bool:
+	match _fallback_state:
+		"done": return true
+		"failed": return false
+		"busy":
+			while _fallback_state == "busy": await get_tree().process_frame
+			return _fallback_state == "done"
+	if _fallback_art.is_empty():
+		_fallback_state = "done"
+		return true
+	_fallback_state = "busy"
+	var packs := _fallback_art
+	_fallback_art = []
+	var ok: bool = await WebPacks.active.prepare(packs, _round_seats, GameActors.resolve_look_key)
+	for name in packs:
+		if not WebPacks.mounted.has(name): ok = false
+	_fallback_state = "done" if ok else "failed"
+	if ok:
+		for file in WebPacks.missing.keys():
+			if FileAccess.file_exists(file): WebPacks.missing.erase(file)
+		if is_instance_valid(_game_swf): _game_swf.retry_missing_art()
+	return ok
+
+
+## A picture the screen wants is missing on disk: fetch the round's art and try again.
+func _on_art_missing(_file: String) -> void:
+	if _fallback_state != "idle": return
+	if is_instance_valid(_game_swf) and current == &"playing": _fetch_fallback_art.call_deferred()
 
 
 ## The gameplay screen (scenes/swf/game.json): `GameInterFace` on its HUD, the round's map

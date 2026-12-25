@@ -2,6 +2,7 @@ extends SceneTree
 const Packs = preload("res://scripts/web_packs.gd")
 const Actors = preload("res://scripts/ui/game_actors.gd")
 const Safe = preload("res://scripts/ui/safe_area.gd")
+const Screen = preload("res://scripts/ui/swf_screen.gd")
 const SOURCE := "/Users/eiji/Github/projectstar/original"
 const GAME := "res://original/screens/game/"
 # C6-WEB0 native GameActors.prepare_round, LF joined sorted unique paths.
@@ -16,6 +17,23 @@ class Sink extends Node2D:
 	var files := {}
 	func prefetch_arts(arts, _pin, _last):
 		for art in arts: files[art.file] = true
+
+class NoArt extends Node2D:
+	func _atlas_id(_art: Dictionary) -> String:
+		return ""
+	func _image(_file: String) -> Image:
+		return null
+
+class FakeAtlas extends RefCounted:
+	var loading := false
+	var failure := "missing or corrupt sheet"
+
+class FakeSwf extends Node2D:
+	var atlas: Variant = FakeAtlas.new()
+	var fallback_ready := false
+	var retried := 0
+	func retry_missing_art() -> void:
+		retried += 1
 
 var failures := 0
 var files := {}
@@ -91,6 +109,27 @@ func flow() -> void:
 	check(not await Packs.active.prepare(["menu"]), "missing pack")
 	check(Packs.missing.erase("menu") and not Packs.mounted.has("menu"), "pending menu")
 	Packs.test_root = folder
+	# Missing art is recorded and asks for the round's art packs (never left invisible).
+	var missing_file := "res://original/screens/game/actors/p3-missing.png"
+	var seen_missing := []
+	var on_missing := func(file): seen_missing.append(file)
+	Packs.active.art_missing.connect(on_missing)
+	Packs.missing.erase(missing_file)
+	Screen._make(missing_file, 10, 10, [Vector2.ZERO, Vector2.ZERO], "p3-missing-key", 0)
+	check(seen_missing == [missing_file] and Packs.missing.has(missing_file), "missing art triggers a fetch")
+	Packs.missing.erase(missing_file)
+	# An unknown hit (no mask and no source image) is not a click; a placeholder still is.
+	var no_art := NoArt.new()
+	root.add_child(no_art)
+	var hit := Screen.HitArea.new()
+	hit.screen = no_art
+	hit.size = Vector2(40, 40)
+	hit.rec = {"entry": {}, "art": [{"file": "actors/p3-missing.png", "origin": Vector2.ZERO, "scale": 1.0}], "shown_art": 0}
+	check(not hit._has_point(Vector2(10, 10)), "unknown hit is not a click")
+	hit.rec = {"entry": {}, "art": [{}], "shown_art": 0}
+	check(hit._has_point(Vector2(10, 10)), "placeholder hit keeps its bounds")
+	hit.free()
+	no_art.free()
 	await app.show_main_menu(true)
 	check(app.current == &"menu", "menu")
 	await app.show_settings_hub(&"guide")
@@ -132,11 +171,85 @@ func flow() -> void:
 		await app.show_end(won)
 		check(app.current == (&"game_win" if won else &"game_over"), "ending")
 		await app.show_main_menu()
+	await review_tables()
 	await coverage()
 	check(Packs.missing.is_empty(), "missing " + str(Packs.missing.keys().slice(0, 5)))
+	await review_fallback(app)
 	view.queue_free()
 	await process_frame
 	await process_frame
+
+
+## P3-DLS1 review: trailing newlines, the empty-names prepare and the art-only second
+## prepare keeping the screen tables; then the fallback race.
+func review_tables() -> void:
+	check(FileAccess.get_file_as_string("res://scripts/web_packs.gd").ends_with("\n"), "web_packs.gd ends with a newline")
+	check(FileAccess.get_file_as_string("res://tools/web/pack_inventory.py").ends_with("\n"), "pack_inventory.py ends with a newline")
+	# (2) a screen prepare parses game/loading_map/pause; the art-only second prepare keeps them.
+	check(await Packs.active.prepare(["game", "items", "modes", "cartoons", "loading_map", "pause", "actors", "actors_shared_art"], [], Actors.resolve_look_key), "round data prepare")
+	check(Packs.layouts.has(&"game") and Packs.manifests.has(&"game") and Packs.layouts.has(&"loading_map") and Packs.layouts.has(&"pause"), "data prepare caches game, loading_map and pause tables")
+	check(await Packs.active.prepare(["actors_r0_art"], [], Actors.resolve_look_key), "art prepare")
+	check(Packs.layouts.has(&"game") and Packs.manifests.has(&"game") and Packs.layouts.has(&"loading_map") and Packs.layouts.has(&"pause"), "art-only second prepare keeps game, loading_map and pause tables")
+	# (1) second round in one session: data and art mounted, all outfits covered, one look table new.
+	var seat := {"robot": 7, "body": 1, "hat": 0}
+	var new_looks: Array = Packs.looks_for([seat], Actors.resolve_look_key)
+	check(not new_looks.is_empty() and new_looks.all(func(n): return manifest.has(n)), "new look tables exist: " + str(new_looks))
+	for name in new_looks: Packs.mounted.erase(name)
+	var ok_empty: Variant = await Packs.active.prepare([], [seat], Actors.resolve_look_key)
+	var stuck: bool = paused or Packs.active.busy
+	if stuck:
+		paused = false
+		Packs.active.busy = false
+		Packs.active.hide()
+	check(ok_empty == true and new_looks.all(func(n): return Packs.mounted.has(n)) and not stuck, "empty-names prepare mounts the new look tables and leaves the game running: ok=" + str(ok_empty) + " stuck=" + str(stuck))
+
+
+func review_fallback(app) -> void:
+	var old_swf = app._game_swf
+	var old_current = app.current
+	var fake := FakeSwf.new()
+	root.add_child(fake)
+	app._game_swf = fake
+	app.current = &"playing"
+	app._round_seats = [{"robot": 7, "body": 1, "hat": 0}]
+	# (3a) a second caller waits for the fallback fetch already running.
+	var pack1 := "look_r7_1_0_art"
+	Packs.mounted.erase(pack1)
+	app._fallback_art = [pack1]
+	if app.get("_fallback_state") != null: app.set("_fallback_state", "idle")
+	app._fetch_fallback_art()
+	var got: Variant = await app._fetch_fallback_art()
+	for frame in 10: await process_frame
+	check(got == true and Packs.mounted.has(pack1), "fallback fetch waits for a fetch already running: got=" + str(got) + " mounted=" + str(Packs.mounted.has(pack1)))
+	# (3b) a fetch started by a missing picture is awaited by the atlas watcher.
+	Packs.mounted.erase("look_r7_-1_-1_art")
+	app._fallback_art = ["look_r7_-1_-1_art"]
+	if app.get("_fallback_state") != null: app.set("_fallback_state", "idle")
+	app._on_art_missing("res://original/screens/game/actors/robot-00032.png")
+	await process_frame
+	var got2: Variant = await app._fetch_fallback_art()
+	for frame in 10: await process_frame
+	check(got2 == true and Packs.mounted.has("look_r7_-1_-1_art"), "fallback fetch joins the fetch a missing picture started: got=" + str(got2) + " mounted=" + str(Packs.mounted.has("look_r7_-1_-1_art")))
+	# (3c) a failed fallback prepare must not open the loading screen.
+	var fake2 := FakeSwf.new()
+	fake2.fallback_ready = false
+	root.add_child(fake2)
+	app._game_swf = fake2
+	app._round_seats = []
+	app._fallback_art = ["p3_missing_art_pack"]
+	if app.get("_fallback_state") != null: app.set("_fallback_state", "idle")
+	app._watch_atlas_fallback()
+	for frame in 40: await process_frame
+	check(fake2.fallback_ready == false and app.get("_fallback_state") == "failed", "failed fallback leaves fallback_ready false: ready=" + str(fake2.fallback_ready) + " state=" + str(app.get("_fallback_state")))
+	app._fallback_art = []
+	if app.get("_fallback_state") != null: app.set("_fallback_state", "idle")
+	app._game_swf = old_swf if is_instance_valid(old_swf) else null
+	app.current = old_current
+	fake.queue_free()
+	fake2.queue_free()
+	paused = false
+	Packs.active.busy = false
+	Packs.active.hide()
 
 
 func coverage() -> void:
@@ -144,16 +257,31 @@ func coverage() -> void:
 	var board := Board.new()
 	# The round pack list comes from the seats and the mode (the same list App uses).
 	var packs := Packs.round_packs(roster.values(), &"arcade", &"cinema")
-	await Packs.active.prepare(packs, roster.values(), Actors.resolve_look_key)
+	var roster_looks := Packs.looks_for(roster.values(), Actors.resolve_look_key)
+	await Packs.active.prepare(packs + Packs.round_art(roster.values(), roster_looks, false), roster.values(), Actors.resolve_look_key)
 	board.actor_art = Packs.actors
 	var first := 0
-	for name in packs + ["common", "title", "menu", "settings", "character", "birthday_party"] + Packs.looks_for(roster.values(), Actors.resolve_look_key):
+	for name in packs + ["common", "title", "menu", "settings", "character", "birthday_party"] + roster_looks + Packs.round_art(roster.values(), roster_looks, true):
 		first += int(manifest[name].bytes)
 	print("Birthday Party default first play packs ", first)
 	check(not files.has(GAME + "actors/actors.json"), "full actors table shipped")
 	for name in ["controls", "powerups", "settings", "menu", "pause", "score", "game_over", "game_win", "cartoons",
-			"loading_map", "character", "game", "items", "modes", "title", "modes_green_zone_art", "modes_pac_man_art"]:
+			"loading_map", "character", "game", "items", "modes", "title", "modes_green_zone_art", "modes_pac_man_art",
+			"game_art", "items_art", "cartoons_art", "actors_art", "actors_shared_art"]:
 		check(manifest.has(name), name)
+	# Data packs hold no pictures; art packs hold only pictures; every gameplay pack is split.
+	for name in manifest:
+		var data_pack: bool = name in ["game", "items", "cartoons", "actors", "modes"] or name.begins_with("look_") and not name.ends_with("_art")
+		var art_pack: bool = name.ends_with("_art")
+		if data_pack:
+			for file in manifest[name]["files"]:
+				check(not file.ends_with(".png") and not file.ends_with(".webp"), name + " data holds " + file)
+		if art_pack:
+			for file in manifest[name]["files"]:
+				check(file.ends_with(".png") or file.ends_with(".webp"), name + " art holds " + file)
+	check(manifest["actors"]["files"].size() == 1 and manifest["actors"]["files"][0].ends_with("index.json"), "actors data is the index")
+	check(manifest["actors_art"]["files"].size() == 1789, "actors_art holds the effect art: " + str(manifest["actors_art"]["files"].size()))
+	check(manifest["actors_shared_art"]["files"].size() == 14, "actors_shared_art holds the 14 shared robot frames")
 	for cls in Packs.actors.robots:
 		var clip: Dictionary = Packs.actors.robots[cls]
 		for key in clip.looks:
@@ -163,11 +291,11 @@ func coverage() -> void:
 	var robot_packs := []
 	for name in manifest:
 		if name.begins_with("actors_r"):
-			robot_packs.append(int(name.substr(8)))
+			robot_packs.append(int(name.substr(8).get_slice("_", 0)))
 			for file in manifest[name]["files"]:
 				check(file.ends_with(".png") and file.begins_with(GAME + "actors/robot-"), name + " " + file)
 	robot_packs.sort()
-	check(robot_packs == Packs.ROBOT_ART, "actors_r packs match ROBOT_ART: " + str(robot_packs))
+	check(robot_packs == Packs.ROBOT_ART, "actors_r*_art packs match ROBOT_ART: " + str(robot_packs))
 	# Mode art: the data manifest alone, Green Zone's flag and progress, Pac-Man's coins.
 	check(manifest["modes"]["files"] == [GAME + "modes/manifest.json"], "modes holds only the manifest")
 	check(manifest["modes_green_zone_art"]["files"].size() == 1086 and manifest["modes_pac_man_art"]["files"].size() == 22,
@@ -176,7 +304,23 @@ func coverage() -> void:
 		check(file.ends_with(".png") and files.get(file) == "modes_green_zone_art", file)
 	for file in manifest["modes_pac_man_art"]["files"]:
 		check(file.ends_with(".png") and files.get(file) == "modes_pac_man_art", file)
-	check(Packs.round_packs([{"robot": 0}], &"arcade", &"cinema") == ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors", "actors_r0"], "arcade round packs")
+	check(Packs.round_packs([{"robot": 0}], &"arcade", &"cinema") == ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"], "arcade round packs")
+	# Coverage from the sheet index: the baked table pins the atlas; recorded outfits fetch
+	# no art pack, an uncovered outfit or robot fetches its own and the shared art.
+	check(Packs.sheet_index() == "f1828cbc9be34efa25ec4815c95bd70517894120d9604c6832832db18b30eb8c", "sheet coverage pins the atlas index")
+	check(Packs.coverage().get("actors_robots", []).map(func(x): return int(x)) == [2, 6, 7], "shared actors_art robots")
+	check(Packs.coverage().get("looks", {}).size() == 8, "8 covered looks")
+	var recorded := [{"robot": 0, "body": 0, "hat": 0}, {"robot": 1, "body": 0, "hat": 0}, {"robot": 6, "body": 0, "hat": 0}, {"robot": 3, "body": 0, "hat": 0}]
+	check(Packs.round_art(recorded, Packs.looks_for(recorded, Actors.resolve_look_key), true) == [], "recorded outfits fetch no art")
+	check(Packs.round_art(recorded, Packs.looks_for(recorded, Actors.resolve_look_key), false).size() == 16, "all art for 4 seats: 5 shared + 3 actors_r + 8 looks")
+	var random := [{"robot": 0, "body": 2, "hat": 3}]
+	var random_art := Packs.round_art(random, Packs.looks_for(random, Actors.resolve_look_key), true)
+	check("look_r0_2_3_art" in random_art and "actors_r0_art" in random_art and "game_art" not in random_art and "actors_art" not in random_art and "actors_shared_art" not in random_art, "random robot 0 art: " + str(random_art))
+	var shared := [{"robot": 6, "body": 1, "hat": 1}, {"robot": 2, "body": 0, "hat": 0}]
+	var shared_art := Packs.round_art(shared, Packs.looks_for(shared, Actors.resolve_look_key), true)
+	check("actors_shared_art" in shared_art and "look_r6_1_1_art" in shared_art and "look_r2_0_0_art" in shared_art and "actors_art" not in shared_art, "uncovered r6/r2 fetch the shared robot art, not the covered effects: " + str(shared_art))
+	var r2_art := Packs.round_art([{"robot": 2, "body": 1, "hat": 1}], Packs.looks_for([{"robot": 2, "body": 1, "hat": 1}], Actors.resolve_look_key), true)
+	check("actors_shared_art" in r2_art and "look_r2_1_1_art" in r2_art and "actors_r2_art" in r2_art and "game_art" not in r2_art and "actors_art" not in r2_art, "uncovered r2 fetches its look, shared robot art and not the covered effects: " + str(r2_art))
 	check("modes_green_zone_art" in Packs.round_packs([{"robot": 2}], &"green_zone", &"cinema") and "modes_pac_man_art" not in Packs.round_packs([{"robot": 2}], &"green_zone", &"cinema"), "green zone art")
 	check("modes_pac_man_art" in Packs.round_packs([{"robot": 2}], &"pac_man", &"cinema") and "modes_green_zone_art" not in Packs.round_packs([{"robot": 2}], &"pac_man", &"cinema"), "pac-man art")
 	check("modes_green_zone_art" not in Packs.round_packs([{"robot": 2}], &"kill", &"cinema") and "modes_pac_man_art" not in Packs.round_packs([{"robot": 2}], &"kill", &"cinema"), "kill round art")
@@ -200,7 +344,9 @@ func coverage() -> void:
 	for name in manifest:
 		# Inspect unused look packs one table at a time without retaining a full
 		# actors dictionary. The live flow above must pass before this broad mount.
-		if name.begins_with("look_") and not Packs.mounted.has(name):
+		if (name.begins_with("look_") and not name.ends_with("_art")) and not Packs.mounted.has(name):
+			check(ProjectSettings.load_resource_pack(folder.path_join(manifest[name].name)), name)
+		elif name.begins_with("look_") and name.ends_with("_art") and not Packs.mounted.has(name):
 			check(ProjectSettings.load_resource_pack(folder.path_join(manifest[name].name)), name)
 		else:
 			check(await Packs.active._mount(name), name)
@@ -239,7 +385,8 @@ func coverage() -> void:
 				for h in 7:
 					var seat := {"robot": r, "body": b, "hat": h}
 					var looks := Packs.looks_for([seat], Actors.resolve_look_key)
-					var chosen: Array = Packs.round_packs([seat], mode, &"cinema") + looks + ["common"]
+					var art := Packs.round_art([seat], looks, true)
+					var chosen: Array = Packs.round_packs([seat], mode, &"cinema") + looks + art + ["common"]
 					var held := {}
 					var named := {}
 					for pack in chosen:
@@ -248,8 +395,13 @@ func coverage() -> void:
 							held[file] = true
 							if tables.has(file):
 								for ref in tables[file]: named[GAME + ref] = true
+					# Pictures of art packs the sheets cover may stay on the server.
+					var covered := {}
+					for pack in Packs.round_art([seat], looks, false):
+						if not art.has(pack):
+							for file in manifest[pack]["files"]: covered[file] = true
 					for ref in named:
-						check(held.has(ref), "seat %s r%d %d|%d names %s" % [mode, r, b, h, ref])
+						check(held.has(ref) or covered.has(ref), "seat %s r%d %d|%d names %s" % [mode, r, b, h, ref])
 					for pack in looks:
 						check(held.has(GAME + "actors/" + pack + ".json"), "seat r%d %d|%d table %s" % [r, b, h, pack])
 					if mode_refs.has(String(mode)):
@@ -290,4 +442,4 @@ func check_pngs(value, base: String, look := "") -> void:
 		check(files.has(base + value), base + value)
 		if look != "":
 			var owner: String = files.get(base + value, "")
-			check(owner in [look, "actors", "common"] or owner.begins_with("actors_r"), look + " " + value)
+			check(owner in [look, look + "_art", "actors", "actors_art", "actors_shared_art", "common"] or owner.begins_with("actors_r"), look + " " + value)

@@ -71,6 +71,8 @@ const Atlas = preload("res://scripts/ui/swf_atlas.gd")
 static var atlas_url := ""
 var atlas: Atlas
 var _atlas_attempted := false
+## Set once the fallback art packs are mounted after the sheets failed while loading.
+var fallback_ready := true
 var _premultiplied: CanvasItemMaterial
 ## Optional functional probe for the synchronous and web source paths.
 static var image_probe: Callable
@@ -310,11 +312,20 @@ func prepare_atlas(set_id: StringName) -> bool:
 	if atlas == null: return true
 	atlas.pump()
 	if atlas.failure != "":
+		# Hold the loading screen until the original art is mounted: never build or
+		# show a board with missing pictures, and never hang on a failed sheet.
+		if not fallback_ready: return false
 		_atlas_attempted = true
 		release_atlas()
 		_queue_apply()
 		return true
 	return atlas.ready
+
+
+## The missing art packs are mounted: forget failed resamples and apply the screen again.
+func retry_missing_art() -> void:
+	clear_failed(get_instance_id())
+	_queue_apply()
 
 
 func _atlas_id(art: Dictionary) -> String:
@@ -2821,8 +2832,22 @@ static func _resample(source: Image, w: int, h: int, pads: Array, file := "") ->
 ## screen whose request made the resample, so a failure is cleared with that screen.
 static func _make(file: String, w: int, h: int, pads: Array, key: String, owner := 0) -> void:
 	if WebPacks.enabled() and not FileAccess.file_exists(file):
+		# Missing art is a failure, not an invisible node waiting forever: record it,
+		# ask for the round's art packs, and let a later retry show the picture.
 		_queued.erase(key)
-		WebPacks.missing[file] = true
+		_cache_lock.lock()
+		_failed[key] = file
+		var missing_owners: Dictionary = _failed_owners.get_or_add(key, {})
+		missing_owners[owner] = true
+		if _failed_order.size() > FAILED_LIMIT:
+			var old: String = _failed_order.pop_front()
+			_failed.erase(old)
+			_failed_owners.erase(old)
+		_failed_order.append(key)
+		_cache_lock.unlock()
+		if not WebPacks.missing.has(file):
+			WebPacks.missing[file] = true
+			if WebPacks.active != null: WebPacks.active.art_missing.emit(file)
 		return
 	var source := _decode(file) if not _cancel_warm else null
 	if source:
@@ -3221,7 +3246,8 @@ class HitArea extends Button:
 		if id != "" and screen.atlas.store.data.index.masks.has(art.source_piece.file):
 			return screen.atlas.store.data.hit(id, Vector2i(pixel))
 		var image: Image = screen._image(art.file)
-		if image == null: return true
+		# An unknown hit (no mask and no source image) is not a click anywhere.
+		if image == null: return false
 		if pixel.x < 0 or pixel.y < 0 or pixel.x >= image.get_width() or pixel.y >= image.get_height():
 			return false
 		return image.get_pixelv(Vector2i(pixel)).a >= 0.5

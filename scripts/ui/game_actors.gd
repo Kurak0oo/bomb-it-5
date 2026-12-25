@@ -385,9 +385,15 @@ func prepare_round(snapshot: Dictionary) -> bool:
 		seats.append({"look": look, "robot": int(actor.get("robot", seat))})
 		seat += 1
 	if _screen is SwfScreen and _screen.atlas != null and _screen.atlas.ready:
-		# RobotView.setRobotMc uses the default body and hat. Other looks
-		# still use the existing per-piece source fallback.
-		if seats.all(func(s): return s.robot in [0, 1, 6, 3] and s.look == [0, 0]):
+		if WebPacks.actors.has("robots"):
+			# Every look this round shows is on the sheets: no original picture to prefetch.
+			var covering: Array = []
+			for entry: Dictionary in seats:
+				covering.append({"robot": entry.robot, "body": entry.look[0], "hat": entry.look[1]})
+			if WebPacks.covers_looks(WebPacks.looks_for(covering, resolve_look_key)):
+				return true
+		elif seats.all(func(s): return s.robot in [0, 1, 6, 3] and s.look == [0, 0]):
+			# Native checks may run without the actors packs mounted: the baked default seats.
 			return true
 	var seen := {}
 	# The opening art first: the images the first turn and the first bomb show, and the last

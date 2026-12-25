@@ -8,6 +8,8 @@ static var manifests := {}
 static var mounted := {}
 static var missing := {}
 signal prefetch_finished
+## A picture a screen needs is not on disk: the round fetches its art packs.
+signal art_missing(file: String)
 var _pending := ""
 var _downloaded := {}
 var _wait_time := 0.0
@@ -149,7 +151,7 @@ func _mount(name: String) -> bool:
 	label.text = "Loading…"
 	mounted[name] = true
 	await get_tree().process_frame
-	if name == "actors" or name.begins_with("look_"):
+	if name == "actors" or (name.begins_with("look_") and not name.ends_with("_art")):
 		var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
 			"res://original/screens/game/actors/%s.json" % ("index" if name == "actors" else name)))
 		if name == "actors":
@@ -164,6 +166,7 @@ func _mount(name: String) -> bool:
 ## Resolve against the complete key index, including clips with no body or hat.
 static func looks_for(seats: Array, resolve: Callable) -> Array:
 	var names := {}
+	if not actors.has("robots"): return []
 	for seat in seats:
 		var robot := "r%d" % int(seat.robot)
 		for cls: String in actors.robots:
@@ -193,13 +196,76 @@ static func round_packs(seats: Array, mode: StringName, stage: StringName) -> Ar
 	var packs := ["game", "items", "modes", "cartoons", "loading_map", "pause", "actors"]
 	if MODE_ART.has(mode): packs.append(MODE_ART[mode])
 	if stage != &"cinema": packs.append(String(stage))
-	var seen := {}
+	return packs
+
+
+const COVERAGE := "res://scripts/art/atlas/sheet_coverage.json"
+static var _coverage := {}
+static var _coverage_read := false
+
+
+## Which pictures of the pinned sheets cover, generated from the atlas index by
+## tools/web/sheet_coverage.gd: packs, robots whose shared frames stay in actors_art, and
+## the robot looks the sheets hold. Empty or another index means unknown: fetch the art.
+static func coverage() -> Dictionary:
+	if not _coverage_read:
+		_coverage_read = true
+		var text := FileAccess.get_file_as_string(COVERAGE)
+		var data: Variant = JSON.parse_string(text) if text != "" else null
+		if data is Dictionary: _coverage = data
+	return _coverage
+
+
+static func sheet_index() -> String:
+	return String(coverage().get("index", ""))
+
+
+static func covers_looks(looks: Array) -> bool:
+	var cov := coverage()
+	if cov.is_empty(): return false
+	var table: Dictionary = cov.get("looks", {})
+	for look in looks:
+		if not bool(table.get(look, false)): return false
+	return true
+
+
+## The art packs a round needs. With usable sheets, pictures the sheets cover are left
+## out and anything uncovered or unknown is fetched; without them every art pack is.
+static func round_art(seats: Array, looks: Array, sheets: bool) -> Array:
+	var all := ["game_art", "items_art", "cartoons_art", "actors_art", "actors_shared_art"]
+	var robots := {}
 	for seat in seats:
 		var robot: int = int(seat.get("robot", 0))
-		if robot in ROBOT_ART and not seen.has(robot):
-			seen[robot] = true
-			packs.append("actors_r%d" % robot)
-	return packs
+		robots[robot] = true
+		if robot in ROBOT_ART: all.append("actors_r%d_art" % robot)
+	for look in looks: all.append(String(look) + "_art")
+	if not sheets: return all
+	var cov := coverage()
+	if cov.is_empty(): return all
+	var covered: Dictionary = cov.get("looks", {})
+	var packs: Dictionary = cov.get("packs", {})
+	# Every look pack a seated robot shows must be covered to skip its share of the art.
+	var robot_ok := {}
+	for robot in robots:
+		var ok := true
+		for look in looks:
+			if String(look).begins_with("look_r%d_" % robot) and not bool(covered.get(look, false)): ok = false
+		robot_ok[robot] = ok
+	var needed := []
+	for pack in ["game_art", "items_art", "cartoons_art"]:
+		if not bool(packs.get(pack, false)): needed.append(pack)
+	# Effect art is covered whenever the index says so; the 14 shared robot frames are
+	# only needed when a seated robot 2/6/7 shows an outfit the sheets do not cover.
+	if not bool(packs.get("actors_art", false)): needed.append("actors_art")
+	var shared_ok := true
+	for robot in cov.get("actors_robots", []):
+		if robots.has(int(robot)) and not robot_ok.get(int(robot), false): shared_ok = false
+	if not shared_ok: needed.append("actors_shared_art")
+	for look in looks:
+		if not bool(covered.get(look, false)): needed.append(String(look) + "_art")
+	for robot in robots:
+		if robot in ROBOT_ART and not robot_ok[robot]: needed.append("actors_r%d_art" % robot)
+	return needed
 
 
 func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
@@ -221,7 +287,15 @@ func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 				ok = false
 				break
 	# Parse each screen once before synchronous constructors, yielding between tables.
-	if ok and not String(names[0]).begins_with("robotIcon"):
+	# Only a screen prepare refreshes them: a call that mounts only art packs, or only a
+	# new look table (empty names), keeps the round's game/loading_map/pause tables.
+	var first := String(names[0]) if not names.is_empty() else ""
+	var screen := false
+	for name in names:
+		if FileAccess.file_exists("res://scenes/swf/%s.json" % name) or FileAccess.file_exists("res://original/screens/%s/manifest.json" % name):
+			screen = true
+			break
+	if ok and screen and not first.begins_with("robotIcon"):
 		layouts.clear()
 		manifests.clear()
 		for name in names:
@@ -237,7 +311,7 @@ func prepare(names: Array, seats := [], resolve := Callable()) -> bool:
 	hide()
 	busy = false
 	if ok and _can_prefetch():
-		match String(names[0]):
+		match first:
 			"title": _prefetch("menu")
 			"menu": _prefetch("settings")
 	return ok

@@ -1,0 +1,24 @@
+{
+ "actors_robots": [
+  2,
+  6,
+  7
+ ],
+ "index": "f1828cbc9be34efa25ec4815c95bd70517894120d9604c6832832db18b30eb8c",
+ "looks": {
+  "look_r0_-1_-1": true,
+  "look_r0_0_0": true,
+  "look_r1_-1_-1": true,
+  "look_r1_0_0": true,
+  "look_r3_-1_-1": true,
+  "look_r3_0_0": true,
+  "look_r6_-1_-1": true,
+  "look_r6_0_0": true
+ },
+ "packs": {
+  "actors_art": true,
+  "cartoons_art": true,
+  "game_art": true,
+  "items_art": true
+ }
+}
